@@ -1,4 +1,5 @@
 """Generates the Macroprocessor art (requires Pillow): python graphics/generate.py
+Only the thumbnail: python graphics/generate.py thumbnail [SOURCE]
 
 All output is drawn from scratch. The vanilla arithmetic combinator is not copied: the mod
 layers these PNGs on top of __base__ sprites (see prototypes/graphics.lua).
@@ -8,10 +9,12 @@ Outputs:
                                      combinator displays (same bezel/grid/green); replaces the operator symbols
   icons/macroprocessor-overlay.png   64px + 32/16/8 mipmaps (120x64), layered on the vanilla icon
   icons/signal-{run,stop,reset}.png  control signal icons (120x64 with mipmaps)
-  ../thumbnail.png                   144x144 mod portal thumbnail
+  ../thumbnail.png                   288x288 mod portal thumbnail, scaled from ../thumbnail.webp
+                                     (or SOURCE); skipped if the source is missing
 """
 import os
 import random
+import sys
 from PIL import Image, ImageDraw, ImageFilter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -159,34 +162,33 @@ def signal_icon(kind):
     return out
 
 
-PCB = (44, 112, 52)
+THUMB_SRC = os.path.join(HERE, "..", "thumbnail.webp")
+THUMB_SIZE = 288
 
 
-def thumbnail():
-    """144x144 mod portal thumbnail, drawn from scratch: a PCB-green board with traces and the
-    ">_" display."""
-    S = 4
-    size = 144 * S
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle([4 * S, 4 * S, 140 * S, 140 * S], radius=18 * S, fill=PCB + (255,),
-                        outline=(24, 64, 30, 255), width=3 * S)
-    rnd = random.Random(7)
-    trace = (120, 170, 90, 255)
-    for i in range(9):
-        y = (22 + i * 13) * S
-        x0 = rnd.choice([10, 14, 18]) * S
-        x1 = rnd.choice([28, 34, 40]) * S
-        d.line([x0, y, x1, y], fill=trace, width=2 * S)
-        d.ellipse([x1 - 3 * S, y - 3 * S, x1 + 3 * S, y + 3 * S], fill=(200, 180, 90, 255))
-        d.line([size - x1, y, size - x0, y], fill=trace, width=2 * S)
-        d.ellipse([size - x1 - 3 * S, y - 3 * S, size - x1 + 3 * S, y + 3 * S], fill=(200, 180, 90, 255))
-    d.rounded_rectangle([40 * S, 36 * S, 104 * S, 108 * S], radius=6 * S, fill=(30, 32, 34, 255),
-                        outline=(12, 14, 16, 255), width=2 * S)
-    img = img.resize((144, 144), Image.LANCZOS)
-    screen = display(seed=3).crop((1, 1, 28, 20)).resize((56, 40), Image.NEAREST)
-    img.alpha_composite(screen, (44, 52))
-    return img
+def thumbnail(src=THUMB_SRC):
+    """288x288 mod portal thumbnail from the source image (any size; a non-square one is centred
+    on a transparent square, never stretched). Returns None if the source is missing."""
+    if not os.path.exists(src):
+        return None
+    img = Image.open(src).convert("RGBA")
+    w, h = img.size
+    if w != h:
+        side = max(w, h)
+        square = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+        square.paste(img, ((side - w) // 2, (side - h) // 2))
+        img = square
+    return img.resize((THUMB_SIZE, THUMB_SIZE), Image.LANCZOS)
+
+
+def save_thumbnail(src=THUMB_SRC):
+    img = thumbnail(src)
+    if img is None:
+        print("skipped thumbnail.png: no source image at " + os.path.normpath(src))
+        return
+    if img.getchannel("A").getextrema() == (255, 255):  # fully opaque: save as RGB
+        img = img.convert("RGB")
+    img.save(os.path.join(HERE, "..", "thumbnail.png"), optimize=True)
 
 
 def main():
@@ -196,8 +198,12 @@ def main():
     icon().save(os.path.join(HERE, "icons", "macroprocessor-overlay.png"), optimize=True)
     for kind in ("run", "stop", "reset"):
         signal_icon(kind).save(os.path.join(HERE, "icons", "signal-" + kind + ".png"), optimize=True)
-    thumbnail().save(os.path.join(HERE, "..", "thumbnail.png"), optimize=True)
+    save_thumbnail()
 
 
 if __name__ == "__main__":
-    main()
+    # python graphics/generate.py thumbnail [SOURCE]  regenerates only the thumbnail
+    if len(sys.argv) > 1 and sys.argv[1] == "thumbnail":
+        save_thumbnail(sys.argv[2] if len(sys.argv) > 2 else THUMB_SRC)
+    else:
+        main()

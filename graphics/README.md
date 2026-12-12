@@ -9,6 +9,9 @@ layers its own art on top. No vanilla PNGs are shipped here.
 - `icons/macroprocessor-overlay.png`: 64px icon with 32/16/8 mipmaps, layered on the vanilla icon.
 - `icons/signal-{run,stop,reset}.png`: control signal icons (64px + mipmaps), white ▶ ■ ↻ on a
   PCB-green tile shaped like the vanilla letter/symbol signals.
+- `../thumbnail.png`: 288x288 mod portal thumbnail, scaled down from `thumbnail.webp` in the mod
+  root (Lanczos; a non-square source is centred on a transparent square). Swap the webp and run
+  `python graphics/generate.py thumbnail` (or pass another image: `... thumbnail path/to/art.png`).
 
 All are generated: `python graphics/generate.py` (needs Pillow). Wiring is in
 `prototypes/graphics.lua`; set `USE_CUSTOM = false` there to go back to the tinted placeholder.
