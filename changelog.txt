@@ -1,0 +1,112 @@
+---------------------------------------------------------------------------------------------------
+Version: 1.0.0
+Date: 2026-12-12
+  Major Features:
+    - First release.
+  Graphics:
+    - PCB-green combinator body, a ">_" dot-matrix display in place of the operator symbols, and a matching icon.
+    - Mod portal thumbnail.
+  Changes:
+    - One step may do at most 250,000 elements of work (was 2,000,000); error messages are cut at 500 characters.
+    - Only death and undo ghosts get a removed processor's program; ghosts placed later start empty.
+  Bugfixes:
+    - Remote interface console calls can no longer raise a Lua error.
+---------------------------------------------------------------------------------------------------
+Version: 0.5.2
+Date: 2026-12-12
+  Bugfixes:
+    - Scroll to end is a plain toggle: moving the mouse over the console no longer turns it off.
+    - While following, the console re-pins to the bottom on every refresh, so it keeps following past 200 lines.
+---------------------------------------------------------------------------------------------------
+Version: 0.5.1
+Date: 2026-12-12
+  Bugfixes:
+    - A stopped (or halted / errored) program stays stopped when the processor is rebuilt from undo, a death
+      ghost, a blueprint, a clone or a settings paste. Running programs still start again.
+---------------------------------------------------------------------------------------------------
+Version: 0.5.0
+Date: 2026-12-12
+  Features:
+    - print(input), print(output.red) etc. show the wire like a dict: {'iron-plate': 50, 'signal-A': 7}.
+    - print(..., end="") continues the same console line.
+    - Programs survive death ghosts, and mining + undo (rebuilt ghosts carry the program).
+  Bugfixes:
+    - A program can no longer freeze the game or exhaust memory in one tick: string +, replace, join,
+      str()/repr()/f-strings of big collections, deep ==/in/</sorting, dict/set deletion and whole-wire
+      operations are size-capped and cost steps; one step is limited to 2,000,000 elements of work.
+    - Self-referencing lists/dicts print as [...] instead of crashing; deep nesting is an error, not a Lua crash.
+    - Lua errors inside a running or console program stop that program with a message instead of crashing.
+    - dict.get(k, False) / setdefault(k, False) returned None.
+    - Default argument values now see top-level names, not the caller's variables.
+    - a += [x] (and |= on sets/dicts) changes the object in place, like Python.
+    - list +, insert, split and str.format results respect the 100,000 limits; sum() of strings is rejected.
+    - Unsaved editor text no longer replaces the running program in blueprints, copy/paste or mod updates.
+    - clone_area no longer duplicates the hidden output combinators.
+    - Console lines longer than 2,000 characters are cut.
+    - String escapes \r, \0, \xHH; unknown escapes keep the backslash like Python.
+    - math.gcd(-2**31) overflow, math.isnan/isinf/isclose type checks, float % inf, set < and >.
+    - Per-player GUI state is cleared when a player is removed.
+---------------------------------------------------------------------------------------------------
+Version: 0.4.4
+Date: 2026-12-12
+  Changes:
+    - Console is now a list of lines that new output is appended to, so it no longer jumps when lines arrive.
+    - Scroll to end turns on following (button shows pressed); pointing the mouse at the console turns it off.
+---------------------------------------------------------------------------------------------------
+Version: 0.4.3
+Date: 2026-12-12
+  Changes:
+    - Console: "Scroll to end" button (right of Run/Stop) replaces the Autoscroll checkbox.
+    - Scrolling to the end now runs a tick after the text updates, so it lands on the last line.
+---------------------------------------------------------------------------------------------------
+Version: 0.4.2
+Date: 2026-12-12
+  Changes:
+    - Console: Autoscroll checkbox replaces the hover pause.
+    - Clear output button removed; cls() clears the console.
+    - Console is as tall as the program editor (both 360 high), so help text fits.
+    - Editors left open in a save are closed on mod update so they reopen with the new layout.
+---------------------------------------------------------------------------------------------------
+Version: 0.4.0
+Date: 2026-12-11
+  Features:
+    - f-strings with format specs: f"{x:>6.2f}", f"{x!r}", f"{x=}", nested {w} in specs.
+    - format(x, spec) and str.format().
+    - cls() clears the console; "Clear output" button next to the console title.
+  Changes:
+    - The console is kept across Run, Stop and compile errors (last 200 lines); Run adds a "started" line.
+    - Console expressions show their repr like the Python REPL (no tick prefix; None is hidden).
+    - help() output is wrapped to 80 columns and has no tick prefix.
+    - Console follows new lines and holds still while the mouse is over it.
+---------------------------------------------------------------------------------------------------
+Version: 0.3.0
+Date: 2026-12-11
+  Features:
+    - Floats, true division, math module (math.sqrt, math.pi, ...).
+    - for loops and range(); for sig, value in input.red iterates a wire.
+    - Lists, tuples, dicts, sets, strings with common methods; comprehensions; slicing.
+    - def / return / global, keyword arguments and defaults, recursion.
+    - clear(output), clear(output.red), clear(output.green) replace out_clear().
+    - Dynamic signal names: input[name], output[name] = v; output = {"iron-plate": 5}.
+  Changes:
+    - Comparisons give True/False; reading a variable before assigning it is an error.
+    - Instructions-per-tick setting description explains the UPS tradeoff.
+---------------------------------------------------------------------------------------------------
+Version: 0.2.0
+Date: 2026-12-11
+  Features:
+    - Circuit names input / input.red / input.green / output / output.red / output.green; red and green outputs can differ.
+    - help() and help(name).
+    - Editor: console with a command line, auto-indent on Enter, smart Backspace, tabs become spaces.
+  Changes:
+    - Old names red / green / inp / out are gone; existing programs need updating.
+---------------------------------------------------------------------------------------------------
+Version: 0.1.0
+Date: 2026-12-11
+  Features:
+    - Initial scaffold: macroprocessor entity, hidden output combinator, item, recipe, technology unlock.
+    - Compiler (lexer, parser, codegen) and VM for the v0.1 language, state kept across save/load.
+    - Whole-wire operations (out = red + green, out = inp * 2, ...) at one instruction each.
+    - Program source is kept in blueprints, copy-paste and clones.
+  Changes:
+    - Licence changed to MIT.

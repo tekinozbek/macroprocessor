@@ -1,0 +1,12 @@
+{
+  "name": "macroprocessor",
+  "version": "1.0.0",
+  "title": "Macroprocessor",
+  "author": "Tekin",
+  "homepage": "https://github.com/tekinozbek/macroprocessor",
+  "description": "A programmable combinator that runs a small Python-like language.",
+  "factorio_version": "2.1",
+  "dependencies": [
+    "base >= 2.1"
+  ]
+}

@@ -1,0 +1,62 @@
+-- Resolve "[type:]name[@quality]" signal strings against loaded prototypes.
+-- Control stage only (uses the `prototypes` global).
+
+local M = {}
+
+local ORDER = { "item", "fluid", "virtual", "entity", "recipe", "space-location", "asteroid-chunk", "quality" }
+local PROTO = {
+  item = "item", fluid = "fluid", virtual = "virtual_signal", entity = "entity", recipe = "recipe",
+  ["space-location"] = "space_location", ["asteroid-chunk"] = "asteroid_chunk", quality = "quality",
+}
+local WILDCARDS = { ["signal-each"] = true, ["signal-anything"] = true, ["signal-everything"] = true }
+
+local function exists(typ, name)
+  local group = prototypes[PROTO[typ]]
+  return group ~= nil and group[name] ~= nil
+end
+
+-- Returns key, SignalID  or  nil, error message.
+function M.resolve(s)
+  local body, quality = s:match("^(.*)@([^@]*)$")
+  if not body then body = s end
+  if quality == "" then return nil, "empty quality in signal '" .. s .. "'" end
+  quality = quality or "normal"
+  if not prototypes.quality[quality] then
+    return nil, "unknown quality '" .. quality .. "' in signal '" .. s .. "'"
+  end
+
+  local typ, name = body:match("^([%a%-]+):(.+)$")
+  if typ then
+    if not PROTO[typ] then return nil, "unknown signal type '" .. typ .. "'" end
+    if not exists(typ, name) then return nil, "unknown " .. typ .. " signal '" .. name .. "'" end
+  else
+    name = body
+    for _, t in ipairs(ORDER) do
+      if exists(t, name) then typ = t break end
+    end
+    if not typ then return nil, "unknown signal '" .. name .. "'" end
+  end
+  if typ == "virtual" and WILDCARDS[name] then
+    return nil, "wildcard signal '" .. name .. "' is not supported yet"
+  end
+  return typ .. ":" .. name .. "@" .. quality, { type = typ, name = name, quality = quality }
+end
+
+-- Shortest name that resolves back to the same signal: "iron-plate", "signal-A",
+-- "water", "recipe:iron-plate", "iron-plate@rare". Pure function of prototypes.
+local short_cache = {}
+function M.name_of(key, sig)
+  local cached = short_cache[key]
+  if cached then return cached end
+  local quality = (sig and sig.quality) or key:match("@([^@]+)$") or "normal"
+  local typ = (sig and sig.type) or key:match("^([^:]+):") or "item"
+  local name = (sig and sig.name) or key:match("^[^:]+:(.+)@[^@]+$")
+  local suffix = quality ~= "normal" and ("@" .. quality) or ""
+  local candidate = name .. suffix
+  local k2 = M.resolve(candidate)
+  if k2 ~= key then candidate = typ .. ":" .. name .. suffix end
+  short_cache[key] = candidate
+  return candidate
+end
+
+return M

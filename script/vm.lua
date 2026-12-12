@@ -1,0 +1,961 @@
+-- Stack VM for compiled Macroprocessor programs. All state lives in a plain
+-- table (storage-safe); nothing is kept in upvalues between calls.
+--
+-- host = {
+--   read = function(wire, SignalID) -> int            -- wire: "red" | "green" | "both"
+--   read_all = function(wire) -> array of {signal = SignalID, count = int} | nil
+--   resolve = function(name) -> key, SignalID  or  nil, error   (signal name at runtime)
+--   signal_name = function(key, SignalID) -> string     (optional; name shown to programs)
+--   tick = function() -> int
+-- }
+--
+-- Values: see script/values.lua. Outputs: vm.outputs.red / .green = {signal key -> int}.
+
+local int32 = require("script.int32")
+local V = require("script.values")
+local builtins = require("script.builtins")
+
+local M = {}
+
+M.LOG_LINES = 200
+M.MAX_DEPTH = 200
+
+local floor = math.floor
+local typename = V.typename
+local truthy = V.truthy
+
+function M.new(program)
+  return {
+    version = program.version,
+    code = program.code,
+    lines = program.lines,
+    consts = program.consts,
+    var_names = program.var_names,
+    functions = program.functions or {},
+    pc = 1,
+    stack = {},
+    sp = 0,
+    vars = {},
+    frames = {},
+    wake_tick = nil,
+    outputs = { red = {}, green = {} }, -- per output wire: signal key -> value (non-zero only)
+    out_signals = {},  -- signal key -> SignalID (for every key on either wire)
+    dirty = true,
+    status = "running",
+    error = nil,
+    log = {},
+    debt = 0,
+  }
+end
+
+-- Console lines. lines.seq counts every line ever added and lines.clears
+-- every cls(), so the GUI can append only what is new.
+M.MAX_LINE = 2000 -- console lines are cut at this many characters
+
+function M.append(log, line)
+  if #line > M.MAX_LINE then line = line:sub(1, M.MAX_LINE) .. "..." end
+  log.open = nil
+  log[#log + 1] = line
+  log.seq = (log.seq or 0) + 1
+  while #log > M.LOG_LINES do table.remove(log, 1) end
+end
+
+function M.clear_log(log)
+  for i = #log, 1, -1 do log[i] = nil end
+  log.clears = (log.clears or 0) + 1
+end
+
+function M.log(vm, line)
+  M.append(vm.log, line)
+end
+
+-- Console line prefix: the game tick.
+function M.stamp(tick)
+  return "[" .. tick .. "]"
+end
+
+local function signal_key(sig)
+  return (sig.type or "item") .. ":" .. sig.name .. "@" .. (sig.quality or "normal")
+end
+M.signal_key = signal_key
+
+local function table_size(t)
+  local n = 0
+  for _ in pairs(t) do n = n + 1 end
+  return n
+end
+
+local function copy(t)
+  local r = {}
+  for k, v in pairs(t) do r[k] = v end
+  return r
+end
+
+local function vec_read(vm, host, wire)
+  if wire == "out_both" or wire == "out_red" or wire == "out_green" then
+    V.touch(table_size(vm.out_signals))
+  end
+  if wire == "out_both" or wire == "out_red" then
+    return { t = "vec", v = copy(vm.outputs.red), s = copy(vm.out_signals) }
+  elseif wire == "out_green" then
+    return { t = "vec", v = copy(vm.outputs.green), s = copy(vm.out_signals) }
+  end
+  local v, s = {}, {}
+  local entries = host.read_all(wire) or {}
+  V.touch(#entries)
+  for _, entry in ipairs(entries) do
+    local key = signal_key(entry.signal)
+    local value = int32.wrap((v[key] or 0) + entry.count)
+    if value == 0 then
+      v[key], s[key] = nil, nil
+    else
+      v[key] = value
+      s[key] = { type = entry.signal.type or "item", name = entry.signal.name, quality = entry.signal.quality or "normal" }
+    end
+  end
+  return { t = "vec", v = v, s = s }
+end
+
+-- Set one output signal on one wire table; returns true if it changed.
+local function set_out(wire_tbl, key, v)
+  local old = wire_tbl[key]
+  if v == 0 then
+    if old ~= nil then wire_tbl[key] = nil return true end
+  elseif old ~= v then
+    wire_tbl[key] = v
+    return true
+  end
+  return false
+end
+
+local function write_signal(vm, chan, key, sig, v)
+  local outs = vm.outputs
+  local changed = false
+  if chan ~= "green" then changed = set_out(outs.red, key, v) end
+  if chan ~= "red" then changed = set_out(outs.green, key, v) or changed end
+  if changed then
+    vm.dirty = true
+    if v ~= 0 then
+      vm.out_signals[key] = sig
+    elseif outs.red[key] == nil and outs.green[key] == nil then
+      vm.out_signals[key] = nil
+    end
+  end
+end
+
+local function rebuild_out_signals(vm, extra)
+  local sigs = {}
+  for _, w in ipairs({ vm.outputs.red, vm.outputs.green }) do
+    for k in pairs(w) do sigs[k] = (extra and extra[k]) or vm.out_signals[k] end
+  end
+  vm.out_signals = sigs
+end
+
+-- index helpers -----------------------------------------------------------
+
+local function seq_index(obj, idx, n)
+  if not V.intlike(idx) then
+    return nil, typename(obj) .. " indices must be integers, not " .. typename(idx)
+  end
+  local i = V.num(idx)
+  if i < 0 then i = i + n end
+  if i < 0 or i >= n then return nil, typename(obj) .. " index out of range" end
+  return i + 1
+end
+
+local function slice_indices(n, lo, hi, step)
+  local function int_or_none(x, what)
+    if V.is_none(x) then return nil end
+    if not V.intlike(x) then return false, "slice " .. what .. " must be an int" end
+    return V.num(x)
+  end
+  local s, e = int_or_none(step, "step")
+  if s == false then return nil, e end
+  s = s or 1
+  if s == 0 then return nil, "slice step cannot be zero" end
+  local a, e1 = int_or_none(lo, "start")
+  if a == false then return nil, e1 end
+  local b, e2 = int_or_none(hi, "stop")
+  if b == false then return nil, e2 end
+  local function clamp(x, default, low, high)
+    if x == nil then return default end
+    if x < 0 then x = x + n end
+    if x < low then return low end
+    if x > high then return high end
+    return x
+  end
+  local idx = {}
+  if s > 0 then
+    a = clamp(a, 0, 0, n)
+    b = clamp(b, n, 0, n)
+    local i = a
+    while i < b do idx[#idx + 1] = i + 1; i = i + s end
+  else
+    a = clamp(a, n - 1, -1, n - 1)
+    b = clamp(b, -1, -1, n - 1)
+    local i = a
+    while i > b do idx[#idx + 1] = i + 1; i = i + s end
+  end
+  return idx
+end
+
+local function get_item(ctx, obj, idx)
+  local t = typename(obj)
+  if t == "list" or t == "tuple" then
+    local i, e = seq_index(obj, idx, obj.n)
+    if not i then return nil, e end
+    return obj[i]
+  elseif t == "str" then
+    local i, e = seq_index(obj, idx, #obj)
+    if not i then return nil, e end
+    return obj:sub(i, i)
+  elseif t == "dict" then
+    local v, e = V.dict_get(obj, idx)
+    if e then return nil, e end
+    if v == nil then return nil, "KeyError: " .. V.repr(idx) end
+    return v
+  elseif t == "range" then
+    local n = V.range_len(obj)
+    local i, e = seq_index(obj, idx, n)
+    if not i then return nil, e end
+    return obj.start + (i - 1) * obj.step
+  elseif t == "signals" then
+    if type(idx) ~= "string" then return nil, "signal names are strings, e.g. \"iron-plate\"" end
+    local key, e = ctx.resolve(idx)
+    if not key then return nil, e end
+    return obj.v[key] or 0
+  end
+  return nil, "'" .. t .. "' object is not subscriptable"
+end
+
+local function set_item(obj, idx, value)
+  local t = typename(obj)
+  if t == "list" then
+    local i, e = seq_index(obj, idx, obj.n)
+    if not i then return nil, e end
+    obj[i] = value
+    return true
+  elseif t == "dict" then
+    return V.dict_set(obj, idx, value)
+  end
+  return nil, "'" .. t .. "' object does not support item assignment"
+end
+
+local function del_item(ctx, obj, idx)
+  local t = typename(obj)
+  if t == "list" then
+    local i, e = seq_index(obj, idx, obj.n)
+    if not i then return nil, e end
+    for j = i, obj.n - 1 do obj[j] = obj[j + 1] end
+    obj[obj.n] = nil
+    obj.n = obj.n - 1
+    ctx.cost = ctx.cost + floor((obj.n - i) / 4)
+    return true
+  elseif t == "dict" then
+    local v, e = V.dict_del(obj, idx)
+    if e then return nil, e end
+    if v == nil then return nil, "KeyError: " .. V.repr(idx) end
+    return true
+  end
+  return nil, "'" .. t .. "' object does not support item deletion"
+end
+
+local function get_slice(ctx, obj, lo, hi, step)
+  local t = typename(obj)
+  local n
+  if t == "list" or t == "tuple" then n = obj.n
+  elseif t == "str" then n = #obj
+  else return nil, "'" .. t .. "' object can't be sliced" end
+  local idx, e = slice_indices(n, lo, hi, step)
+  if not idx then return nil, e end
+  ctx.cost = ctx.cost + floor(#idx / 4)
+  if t == "str" then
+    local parts = {}
+    for k, i in ipairs(idx) do parts[k] = obj:sub(i, i) end
+    return table.concat(parts)
+  end
+  local r = { t = t, n = #idx }
+  for k, i in ipairs(idx) do r[k] = obj[i] end
+  return r
+end
+
+local function set_slice(ctx, obj, lo, hi, value)
+  if typename(obj) ~= "list" then return nil, "only lists support slice assignment" end
+  local idx, e = slice_indices(obj.n, lo, hi, V.none())
+  if not idx then return nil, e end
+  local arr, e2 = builtins.array_of(ctx, value)
+  if not arr then return nil, e2 end
+  local first = idx[1]
+  if not first then
+    -- empty range: insert at the clamped start
+    local a = V.is_none(lo) and 0 or V.num(lo)
+    if a < 0 then a = a + obj.n end
+    if a < 0 then a = 0 end
+    if a > obj.n then a = obj.n end
+    first = a + 1
+  end
+  local new = { }
+  for i = 1, first - 1 do new[#new + 1] = obj[i] end
+  for i = 1, arr.n do new[#new + 1] = arr[i] end
+  for i = first + #idx, obj.n do new[#new + 1] = obj[i] end
+  for i = 1, obj.n do obj[i] = nil end
+  for i, v in ipairs(new) do obj[i] = v end
+  obj.n = #new
+  ctx.cost = ctx.cost + floor(obj.n / 4)
+  return true
+end
+
+local function make_iter(ctx, x)
+  local t = typename(x)
+  if t == "list" or t == "tuple" then return { t = "iter", k = "list", src = x, i = 0 } end
+  if t == "range" then return { t = "iter", k = "range", cur = x.start, stop = x.stop, step = x.step } end
+  local arr, e = builtins.array_of(ctx, x)
+  if not arr then return nil, e end
+  return { t = "iter", k = "arr", a = arr, i = 0 }
+end
+
+-- Signal value from a dict / signals value for VWRITE.
+local function to_output_table(ctx, value)
+  local t = typename(value)
+  if t == "signals" then
+    V.touch(table_size(value.v))
+    return value.v, value.s
+  end
+  if t == "dict" then
+    local v, s = {}, {}
+    for _, en in ipairs(value.order) do
+      local name = value.keys[en]
+      if type(name) ~= "string" then return nil, "output dict keys must be signal names (strings)" end
+      local key, sig = ctx.resolve(name)
+      if not key then return nil, sig end
+      local n, e = V.to_signal_int(value.vals[en])
+      if n == nil then return nil, e end
+      n = int32.wrap((v[key] or 0) + n)
+      if n == 0 then v[key], s[key] = nil, nil else v[key], s[key] = n, sig end
+    end
+    ctx.cost = ctx.cost + floor(value.n / 4)
+    return v, s
+  end
+  return nil, "output needs a set of signals (e.g. input * 2) or a dict like {\"iron-plate\": 5}"
+end
+
+---------------------------------------------------------------------------
+-- Run
+---------------------------------------------------------------------------
+
+local MAX_ERROR = 500
+
+local function fail(vm, pc, msg, host)
+  msg = tostring(msg)
+  if #msg > MAX_ERROR then msg = msg:sub(1, MAX_ERROR) .. "..." end
+  vm.status = "error"
+  vm.pc = pc
+  local line = vm.lines[pc]
+  local where = "line " .. tostring(line)
+  local frame = vm.frames[#vm.frames]
+  if frame then where = where .. " in " .. vm.functions[frame.fi].name .. "()" end
+  vm.error = where .. ": " .. msg
+  M.log(vm, M.stamp(host.tick()) .. " error: " .. vm.error)
+end
+
+local function make_ctx(vm, host)
+  local ctx = { vm = vm, host = host, cost = 0 }
+  V.name_of = host.signal_name
+  ctx.resolve = function(name)
+    if host.resolve then return host.resolve(name) end
+    return nil, "signal names can't be resolved here"
+  end
+  ctx.name_of = function(key, sig)
+    if host.signal_name then return host.signal_name(key, sig) end
+    return V.short_signal(key)
+  end
+  ctx.print = function(text, ending)
+    -- print(..., end=""): the next print continues the same console line
+    local log = vm.log
+    if log.open and #log > 0 then
+      log[#log] = log[#log] .. text
+      if #log[#log] > M.MAX_LINE then log[#log] = log[#log]:sub(1, M.MAX_LINE) .. "..." end
+      log.edits = (log.edits or 0) + 1 -- changed in place: the GUI redraws
+    else
+      M.log(vm, M.stamp(host.tick()) .. " " .. text)
+    end
+    log.open = nil
+    if ending ~= nil then
+      local lines = {}
+      for l in (ending .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = l end
+      -- text after the last newline in `end` starts the next line; no newline keeps it open
+      log[#log] = log[#log] .. lines[1]
+      log.edits = (log.edits or 0) + 1
+      for i = 2, #lines - 1 do M.append(log, lines[i]) end
+      if #lines == 1 then log.open = true
+      elseif lines[#lines] ~= "" then M.append(log, lines[#lines]); log.open = true end
+    end
+  end
+  ctx.print_raw = function(text)
+    M.log(vm, text)
+  end
+  return ctx
+end
+
+local function kw_from_stack(stack, sp, names)
+  -- names[i] values are the top #names stack entries, in order
+  local kw = {}
+  local n = #names
+  for i = 1, n do kw[names[i]] = stack[sp - n + i] end
+  return kw
+end
+
+local run_inner
+
+-- Runs up to `budget` instruction steps. Returns the number executed.
+-- Errors raised deep inside an operation (too much work, too deep nesting,
+-- or a Lua error) stop the program with a message instead of escaping.
+function M.run(vm, host, budget)
+  if vm.status ~= "running" then return 0 end
+  V.ops = 0
+  local ok, r = pcall(run_inner, vm, host, budget)
+  V.ops = 0
+  V.name_of = nil
+  if ok then return r end
+  local msg
+  if type(r) == "table" and r.vm_error then
+    msg = r.vm_error
+  else
+    msg = "internal error: " .. tostring(r)
+  end
+  vm.debt = 0
+  fail(vm, vm.cur or vm.pc, msg, host)
+  return budget
+end
+
+run_inner = function(vm, host, budget)
+  if vm.status ~= "running" then return 0 end
+  budget = budget - (vm.debt or 0)
+  if budget <= 0 then
+    vm.debt = -budget
+    return 0
+  end
+  vm.debt = 0
+
+  local code, consts, vars, stack = vm.code, vm.consts, vm.vars, vm.stack
+  local frames = vm.frames
+  local pc, sp = vm.pc, vm.sp
+  local frame = frames[#frames]
+  local locals = frame and frame.locals
+  local ctx = make_ctx(vm, host)
+  local executed = 0
+
+  local function err_out(msg)
+    vm.sp = sp
+    fail(vm, pc, msg, host)
+  end
+
+  while executed < budget do
+    if ctx.cost > 0 then
+      executed = executed + ctx.cost
+      ctx.cost = 0
+    end
+    local w = V.ops
+    if w > 0 then
+      executed = executed + floor(w / 4)
+      V.ops = 0
+    end
+    vm.cur = pc
+    local ins = code[pc]
+    executed = executed + 1
+    if not ins then
+      vm.status = "halted"
+      break
+    end
+    local op = ins[1]
+
+    if op == "PUSH" then
+      sp = sp + 1
+      stack[sp] = ins[2]
+      pc = pc + 1
+    elseif op == "LOAD_L" then
+      local v = locals[ins[2]]
+      if v == nil then
+        err_out("local variable '" .. vm.functions[frame.fi].local_names[ins[2]] .. "' used before it was assigned")
+        return executed
+      end
+      sp = sp + 1
+      stack[sp] = v
+      pc = pc + 1
+    elseif op == "LOAD_G" then
+      local v = vars[ins[2]]
+      if v == nil then
+        err_out("name '" .. vm.var_names[ins[2]] .. "' is not defined yet")
+        return executed
+      end
+      sp = sp + 1
+      stack[sp] = v
+      pc = pc + 1
+    elseif op == "STORE_L" then
+      locals[ins[2]] = stack[sp]
+      stack[sp] = nil
+      sp = sp - 1
+      pc = pc + 1
+    elseif op == "STORE_G" then
+      vars[ins[2]] = stack[sp]
+      stack[sp] = nil
+      sp = sp - 1
+      pc = pc + 1
+    elseif op == "POP" then
+      stack[sp] = nil
+      sp = sp - 1
+      pc = pc + 1
+    elseif op == "JMP" then
+      pc = ins[2]
+    elseif op == "JZ" then
+      local v = stack[sp]
+      stack[sp] = nil
+      sp = sp - 1
+      if truthy(v) then pc = pc + 1 else pc = ins[2] end
+    elseif op == "BIN" then
+      local b = stack[sp]
+      stack[sp] = nil
+      sp = sp - 1
+      local r, e = V.binop(ins[2], stack[sp], b)
+      if r == nil then
+        err_out(e)
+        return executed
+      end
+      if e then executed = executed + floor(e / 4) end
+      stack[sp] = r
+      pc = pc + 1
+    elseif op == "BIN_I" then
+      -- augmented assignment: lists, sets and dicts change in place (a += [x])
+      local b = stack[sp]
+      stack[sp] = nil
+      sp = sp - 1
+      local r, e = V.inplace(ins[2], stack[sp], b, ctx)
+      if r == nil then
+        err_out(e)
+        return executed
+      end
+      if e then executed = executed + floor(e / 4) end
+      stack[sp] = r
+      pc = pc + 1
+    elseif op == "CMP" then
+      local b = stack[sp]
+      stack[sp] = nil
+      sp = sp - 1
+      local r, e = V.compare(ins[2], stack[sp], b, ctx.resolve)
+      if r == nil then
+        err_out(e)
+        return executed
+      end
+      stack[sp] = r
+      pc = pc + 1
+    elseif op == "CMPK" then
+      -- a b -> b result
+      local a, b = stack[sp - 1], stack[sp]
+      local r, e = V.compare(ins[2], a, b, ctx.resolve)
+      if r == nil then
+        err_out(e)
+        return executed
+      end
+      stack[sp - 1] = b
+      stack[sp] = r
+      pc = pc + 1
+    elseif op == "UN" then
+      local r, e = V.unop(ins[2], stack[sp])
+      if r == nil then
+        err_out(e)
+        return executed
+      end
+      stack[sp] = r
+      pc = pc + 1
+    elseif op == "JZ_KEEP" then
+      if truthy(stack[sp]) then pc = pc + 1 else pc = ins[2] end
+    elseif op == "JNZ_KEEP" then
+      if truthy(stack[sp]) then pc = ins[2] else pc = pc + 1 end
+    elseif op == "DUP" then
+      sp = sp + 1
+      stack[sp] = stack[sp - 1]
+      pc = pc + 1
+    elseif op == "DUP2" then
+      stack[sp + 1] = stack[sp - 1]
+      stack[sp + 2] = stack[sp]
+      sp = sp + 2
+      pc = pc + 1
+    elseif op == "SWAP" then
+      stack[sp], stack[sp - 1] = stack[sp - 1], stack[sp]
+      pc = pc + 1
+    elseif op == "ROT3" then
+      -- a b c -> c a b
+      local c = stack[sp]
+      stack[sp] = stack[sp - 1]
+      stack[sp - 1] = stack[sp - 2]
+      stack[sp - 2] = c
+      pc = pc + 1
+    elseif op == "PUSH_NONE" then
+      sp = sp + 1
+      stack[sp] = V.none()
+      pc = pc + 1
+    elseif op == "GETITER" then
+      local it, e = make_iter(ctx, stack[sp])
+      if not it then
+        err_out(e)
+        return executed
+      end
+      stack[sp] = it
+      pc = pc + 1
+    elseif op == "FORITER" then
+      local it = stack[sp]
+      local k, v = it.k, nil
+      if k == "list" then
+        local i = it.i + 1
+        if i <= it.src.n then it.i = i; v = it.src[i] end
+      elseif k == "range" then
+        local cur = it.cur
+        if (it.step > 0 and cur < it.stop) or (it.step < 0 and cur > it.stop) then
+          v = cur
+          it.cur = cur + it.step
+        end
+      else
+        local i = it.i + 1
+        if i <= it.a.n then it.i = i; v = it.a[i] end
+      end
+      if v == nil then
+        stack[sp] = nil
+        sp = sp - 1
+        pc = ins[2]
+      else
+        sp = sp + 1
+        stack[sp] = v
+        pc = pc + 1
+      end
+    elseif op == "GETITEM" then
+      local idx = stack[sp]
+      stack[sp] = nil
+      sp = sp - 1
+      local r, e = get_item(ctx, stack[sp], idx)
+      if r == nil then
+        err_out(e)
+        return executed
+      end
+      stack[sp] = r
+      pc = pc + 1
+    elseif op == "SETITEM" then
+      -- value obj idx
+      local idx, obj, value = stack[sp], stack[sp - 1], stack[sp - 2]
+      stack[sp], stack[sp - 1], stack[sp - 2] = nil, nil, nil
+      sp = sp - 3
+      local ok, e = set_item(obj, idx, value)
+      if not ok then
+        err_out(e)
+        return executed
+      end
+      pc = pc + 1
+    elseif op == "DELITEM" then
+      local idx, obj = stack[sp], stack[sp - 1]
+      stack[sp], stack[sp - 1] = nil, nil
+      sp = sp - 2
+      local ok, e = del_item(ctx, obj, idx)
+      if not ok then
+        err_out(e)
+        return executed
+      end
+      pc = pc + 1
+    elseif op == "SLICE" then
+      local step, hi, lo = stack[sp], stack[sp - 1], stack[sp - 2]
+      stack[sp], stack[sp - 1], stack[sp - 2] = nil, nil, nil
+      sp = sp - 3
+      local r, e = get_slice(ctx, stack[sp], lo, hi, step)
+      if r == nil then
+        err_out(e)
+        return executed
+      end
+      stack[sp] = r
+      pc = pc + 1
+    elseif op == "SETSLICE" then
+      -- value obj lo hi
+      local hi, lo, obj, value = stack[sp], stack[sp - 1], stack[sp - 2], stack[sp - 3]
+      for i = sp - 3, sp do stack[i] = nil end
+      sp = sp - 4
+      local ok, e = set_slice(ctx, obj, lo, hi, value)
+      if not ok then
+        err_out(e)
+        return executed
+      end
+      pc = pc + 1
+    elseif op == "UNPACK" then
+      local n = ins[2]
+      local arr, e = builtins.array_of(ctx, stack[sp])
+      if not arr then
+        err_out("cannot unpack: " .. e)
+        return executed
+      end
+      if arr.n ~= n then
+        err_out(arr.n < n and ("not enough values to unpack (expected " .. n .. ", got " .. arr.n .. ")")
+          or ("too many values to unpack (expected " .. n .. ")"))
+        return executed
+      end
+      sp = sp - 1
+      for i = n, 1, -1 do
+        sp = sp + 1
+        stack[sp] = arr[i]
+      end
+      pc = pc + 1
+    elseif op == "BUILD_LIST" or op == "BUILD_TUPLE" then
+      local n = ins[2]
+      local r = { t = op == "BUILD_LIST" and "list" or "tuple", n = n }
+      for i = 1, n do
+        r[i] = stack[sp - n + i]
+        stack[sp - n + i] = nil
+      end
+      sp = sp - n + 1
+      stack[sp] = r
+      pc = pc + 1
+    elseif op == "BUILD_SET" then
+      local n = ins[2]
+      local r = V.new_set()
+      for i = 1, n do
+        local ok, e = V.set_add(r, stack[sp - n + i])
+        if not ok then
+          err_out(e)
+          return executed
+        end
+        stack[sp - n + i] = nil
+      end
+      sp = sp - n + 1
+      stack[sp] = r
+      pc = pc + 1
+    elseif op == "BUILD_DICT" then
+      local n = ins[2]
+      local r = V.new_dict()
+      local base = sp - 2 * n
+      for i = 1, n do
+        local ok, e = V.dict_set(r, stack[base + 2 * i - 1], stack[base + 2 * i])
+        if not ok then
+          err_out(e)
+          return executed
+        end
+      end
+      for i = base + 1, sp do stack[i] = nil end
+      sp = base + 1
+      stack[sp] = r
+      pc = pc + 1
+    elseif op == "LIST_APPEND" then
+      local lst = stack[sp - ins[2]]
+      if lst.n >= 100000 then
+        err_out("list too long")
+        return executed
+      end
+      lst.n = lst.n + 1
+      lst[lst.n] = stack[sp]
+      stack[sp] = nil
+      sp = sp - 1
+      pc = pc + 1
+    elseif op == "SET_ADD" then
+      local ok, e = V.set_add(stack[sp - ins[2]], stack[sp])
+      if not ok then
+        err_out(e)
+        return executed
+      end
+      stack[sp] = nil
+      sp = sp - 1
+      pc = pc + 1
+    elseif op == "MAP_ADD" then
+      local ok, e = V.dict_set(stack[sp - 1 - ins[2]], stack[sp - 1], stack[sp])
+      if not ok then
+        err_out(e)
+        return executed
+      end
+      stack[sp], stack[sp - 1] = nil, nil
+      sp = sp - 2
+      pc = pc + 1
+    elseif op == "READ" then
+      local c = consts[ins[3]]
+      sp = sp + 1
+      stack[sp] = host.read(ins[2], c.signal) or 0
+      pc = pc + 1
+    elseif op == "READ_DYN" then
+      local name = stack[sp]
+      if type(name) ~= "string" then
+        err_out("signal names are strings, e.g. \"iron-plate\", got " .. typename(name))
+        return executed
+      end
+      local key, sig = ctx.resolve(name)
+      if not key then
+        err_out(sig)
+        return executed
+      end
+      stack[sp] = host.read(ins[2], sig) or 0
+      pc = pc + 1
+    elseif op == "OUT_READ" then
+      local wire_tbl = ins[3] == "green" and vm.outputs.green or vm.outputs.red
+      sp = sp + 1
+      stack[sp] = wire_tbl[consts[ins[2]].key] or 0
+      pc = pc + 1
+    elseif op == "OUT_READ_DYN" then
+      local name = stack[sp]
+      if type(name) ~= "string" then
+        err_out("signal names are strings, e.g. \"iron-plate\", got " .. typename(name))
+        return executed
+      end
+      local key, sig = ctx.resolve(name)
+      if not key then
+        err_out(sig)
+        return executed
+      end
+      local wire_tbl = ins[2] == "green" and vm.outputs.green or vm.outputs.red
+      stack[sp] = wire_tbl[key] or 0
+      pc = pc + 1
+    elseif op == "WRITE" then
+      local c = consts[ins[2]]
+      local v, e = V.to_signal_int(stack[sp])
+      if v == nil then
+        err_out(e)
+        return executed
+      end
+      stack[sp] = nil
+      sp = sp - 1
+      write_signal(vm, ins[3], c.key, c.signal, v)
+      pc = pc + 1
+    elseif op == "WRITE_DYN" then
+      -- value name
+      local name = stack[sp]
+      if type(name) ~= "string" then
+        err_out("signal names are strings, e.g. \"iron-plate\", got " .. typename(name))
+        return executed
+      end
+      local key, sig = ctx.resolve(name)
+      if not key then
+        err_out(sig)
+        return executed
+      end
+      local v, e = V.to_signal_int(stack[sp - 1])
+      if v == nil then
+        err_out(e)
+        return executed
+      end
+      stack[sp], stack[sp - 1] = nil, nil
+      sp = sp - 2
+      write_signal(vm, ins[2], key, sig, v)
+      pc = pc + 1
+    elseif op == "VREAD" then
+      sp = sp + 1
+      stack[sp] = vec_read(vm, host, ins[2])
+      pc = pc + 1
+    elseif op == "VWRITE" then
+      local v, s = to_output_table(ctx, stack[sp])
+      if not v then
+        err_out(s)
+        return executed
+      end
+      stack[sp] = nil
+      sp = sp - 1
+      local chan, outs = ins[2], vm.outputs
+      if chan ~= "green" then outs.red = copy(v) end
+      if chan ~= "red" then outs.green = copy(v) end
+      rebuild_out_signals(vm, s)
+      vm.dirty = true
+      pc = pc + 1
+    elseif op == "CLEAR_OUT" then
+      local chan, outs = ins[2], vm.outputs
+      if chan ~= "green" and next(outs.red) ~= nil then outs.red = {}; vm.dirty = true end
+      if chan ~= "red" and next(outs.green) ~= nil then outs.green = {}; vm.dirty = true end
+      rebuild_out_signals(vm)
+      sp = sp + 1
+      stack[sp] = V.none()
+      pc = pc + 1
+    elseif op == "CALL" or op == "CALLM" then
+      local name, argc, kwnames = ins[2], ins[3], ins[4]
+      local nkw = kwnames and #kwnames or 0
+      local kw = kwnames and kw_from_stack(stack, sp, kwnames) or nil
+      local args = {}
+      local first = sp - nkw - argc
+      for i = 1, argc do args[i] = stack[first + i] end
+      local obj = op == "CALLM" and stack[first] or nil
+      local r, e
+      if op == "CALL" then
+        r, e = builtins.FUNCS[name](ctx, args, argc, kw)
+      else
+        r, e = builtins.call_method(ctx, obj, name, args, argc, kw)
+      end
+      if r == nil then
+        err_out(e or (name .. "() failed"))
+        return executed
+      end
+      local base = op == "CALLM" and first or first + 1
+      for i = base, sp do stack[i] = nil end
+      sp = base
+      stack[sp] = r
+      pc = pc + 1
+    elseif op == "CALLF" then
+      if #frames >= M.MAX_DEPTH then
+        err_out("maximum recursion depth exceeded")
+        return executed
+      end
+      local fi, n = ins[2], ins[3]
+      local new_locals = {}
+      for i = n, 1, -1 do
+        new_locals[i] = stack[sp]
+        stack[sp] = nil
+        sp = sp - 1
+      end
+      frame = { ret = pc + 1, locals = new_locals, base = sp, fi = fi }
+      frames[#frames + 1] = frame
+      locals = new_locals
+      pc = vm.functions[fi].entry
+    elseif op == "RET" then
+      local v = stack[sp]
+      local f = frames[#frames]
+      frames[#frames] = nil
+      for i = f.base + 1, sp do stack[i] = nil end
+      sp = f.base + 1
+      stack[sp] = v
+      pc = f.ret
+      frame = frames[#frames]
+      locals = frame and frame.locals
+    elseif op == "DEL_L" then
+      locals[ins[2]] = nil
+      pc = pc + 1
+    elseif op == "DEL_G" then
+      vars[ins[2]] = nil
+      pc = pc + 1
+    elseif op == "WAIT" then
+      local n = stack[sp]
+      if not V.intlike(n) and not V.is_float(n) then
+        err_out("wait() needs a number of ticks")
+        return executed
+      end
+      n = floor(V.num(n))
+      if n < 1 then
+        err_out("wait() needs n >= 1, got " .. n)
+        return executed
+      end
+      stack[sp] = V.none()
+      pc = pc + 1
+      vm.status = "waiting"
+      vm.wake_tick = host.tick() + n
+      break
+    elseif op == "HALT" then
+      vm.status = "halted"
+      pc = pc + 1
+      break
+    else
+      err_out("internal: bad opcode " .. tostring(op))
+      return executed
+    end
+  end
+
+  vm.pc, vm.sp = pc, sp
+  executed = executed + ctx.cost + floor(V.ops / 4)
+  V.ops = 0
+  if executed > budget then vm.debt = executed - budget end
+  return executed
+end
+
+-- Called each tick before run(): wakes a waiting VM when its time has come.
+function M.wake(vm, now)
+  if vm.status == "waiting" and now >= vm.wake_tick then
+    vm.status = "running"
+    vm.wake_tick = nil
+  end
+end
+
+return M

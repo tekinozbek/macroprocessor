@@ -1,0 +1,965 @@
+-- Plain-Lua unit tests for the lexer, parser, compiler and VM.
+-- Run from the mod root:  lua tests/run.lua
+package.path = "./?.lua;" .. package.path
+
+if not bit32 then
+  -- Lua 5.3+ test shim; Factorio (Lua 5.2) has bit32 built in.
+  bit32 = load([[
+    local M = {}
+    local MASK = 0xFFFFFFFF
+    function M.band(a, b) return (math.floor(a) & math.floor(b)) & MASK end
+    function M.bor(a, b) return (math.floor(a) | math.floor(b)) & MASK end
+    function M.bxor(a, b) return (math.floor(a) ~ math.floor(b)) & MASK end
+    function M.bnot(a) return (~math.floor(a)) & MASK end
+    function M.lshift(a, n) return (math.floor(a) << n) & MASK end
+    function M.arshift(a, n)
+      a = math.floor(a) & MASK
+      if a >= 0x80000000 then a = a - 0x100000000 end
+      return (a >> n | (a < 0 and ~(MASK >> n) or 0)) & MASK
+    end
+    return M
+  ]])()
+end
+
+local compiler = require("script.compiler")
+local vm_mod = require("script.vm")
+
+local function resolve(s)
+  local typ, name, quality = s:match("^([%w%-]+):([^@]+)@?(.*)$")
+  if not typ then
+    name, quality = s:match("^([^@]+)@?(.*)$")
+    typ = name:match("^signal%-") and "virtual" or (name == "water" and "fluid" or "item")
+  end
+  if quality == "" then quality = "normal" end
+  if name == "bogus" then return nil, "unknown signal '" .. s .. "'" end
+  return typ .. ":" .. name .. "@" .. quality, { type = typ, name = name, quality = quality }
+end
+
+local function make_host(inputs)
+  local h = { now = 0, red = {}, green = {} }
+  for k, v in pairs(inputs or {}) do h[k] = v end
+  h.read = function(wire, sig)
+    local key = sig.type .. ":" .. sig.name
+    if wire == "both" then return (h.red[key] or 0) + (h.green[key] or 0) end
+    return h[wire][key] or 0
+  end
+  h.read_all = function(wire)
+    local merged = {}
+    local wires = wire == "both" and { "red", "green" } or { wire }
+    local list = {}
+    for _, w in ipairs(wires) do
+      for key, v in pairs(h[w]) do
+        local typ, name = key:match("^(.-):(.*)$")
+        list[#list + 1] = { signal = { type = typ, name = name }, count = v }
+      end
+    end
+    return list
+  end
+  h.resolve = resolve
+  h.tick = function() return h.now end
+  return h
+end
+
+-- Run to completion (or max ticks), honoring waits. Returns vm, host.
+local function run(src, opts)
+  opts = opts or {}
+  local prog, err = compiler.compile(src, resolve)
+  assert(prog, err)
+  local vm = vm_mod.new(prog)
+  local host = make_host(opts.inputs)
+  for t = 0, (opts.ticks or 1000) do
+    host.now = t
+    vm_mod.wake(vm, t)
+    vm_mod.run(vm, host, opts.budget or 100000)
+    if vm.status == "halted" or vm.status == "error" then break end
+  end
+  return vm, host
+end
+
+local function var(vm, name)
+  for i, n in ipairs(vm.var_names) do
+    if n == name then return vm.vars[i] end
+  end
+  error("no variable " .. name)
+end
+
+local passed, failed = 0, 0
+local function test(name, fn)
+  local ok, e = pcall(fn)
+  if ok then
+    passed = passed + 1
+  else
+    failed = failed + 1
+    print("FAIL " .. name .. ": " .. tostring(e))
+  end
+end
+
+local function eq(a, b, msg)
+  if a ~= b then error((msg or "") .. " expected " .. tostring(b) .. ", got " .. tostring(a), 2) end
+end
+
+local function expr_val(e)
+  local vm = run("x = " .. e .. "\n")
+  assert(vm.status == "halted", vm.error)
+  return var(vm, "x")
+end
+
+-- repr of an expression's value
+local V = require("script.values")
+local function show(e)
+  local vm = run("x = " .. e .. "\n")
+  assert(vm.status == "halted", vm.error)
+  return V.repr(var(vm, "x"))
+end
+
+local function gshow(vm, name)
+  return V.repr(var(vm, name))
+end
+
+local function compile_err(src)
+  local prog, err = compiler.compile(src, resolve)
+  assert(not prog, "expected compile error")
+  return err
+end
+
+-- Arithmetic -----------------------------------------------------------------
+
+test("basic arithmetic", function()
+  eq(expr_val("1 + 2 * 3"), 7)
+  eq(expr_val("(1 + 2) * 3"), 9)
+  eq(expr_val("2 ** 10"), 1024)
+  eq(expr_val("-2 ** 2"), -4)
+  eq(expr_val("2 ** 3 ** 2"), 512)
+  eq(expr_val("10 - 3 - 2"), 5)
+end)
+
+test("floor division and modulo like Python", function()
+  eq(expr_val("7 // 2"), 3)
+  eq(expr_val("-7 // 2"), -4)
+  eq(expr_val("7 // -2"), -4)
+  eq(expr_val("-7 % 3"), 2)
+  eq(expr_val("7 % -3"), -2)
+  eq(expr_val("-2147483648 // -1"), -2147483648)
+end)
+
+test("int32 wrapping", function()
+  eq(expr_val("2147483647 + 1"), -2147483648)
+  eq(expr_val("-2147483648 - 1"), 2147483647)
+  eq(expr_val("65536 * 65536"), 0)
+  eq(expr_val("123456789 * 987654321"), -67153019)
+  eq(expr_val("-123456789 * 987654321"), 67153019)
+  eq(expr_val("3 ** 40"), 689956897)
+  eq(expr_val("0xFFFFFFFF"), -1)
+  eq(expr_val("-(-2147483648)"), -2147483648)
+end)
+
+test("bitwise", function()
+  eq(expr_val("0b1100 & 0b1010"), 8)
+  eq(expr_val("0b1100 | 0b1010"), 14)
+  eq(expr_val("0b1100 ^ 0b1010"), 6)
+  eq(expr_val("~0"), -1)
+  eq(expr_val("1 << 31"), -2147483648)
+  eq(expr_val("-16 >> 2"), -4)
+  eq(expr_val("1_000 + 0x10 + 0o10"), 1024)
+end)
+
+test("comparisons and booleans", function()
+  eq(expr_val("1 < 2"), true)
+  eq(expr_val("0 < 5 < 10"), true)
+  eq(expr_val("0 < 15 < 10"), false)
+  eq(expr_val("5 < 3 < 10"), false)
+  eq(expr_val("1 < 2 < 3 < 4"), true)
+  eq(expr_val("1 < 2 < 3 > 4"), false)
+  eq(expr_val("3 and 4"), 4)
+  eq(expr_val("0 and 4"), 0)
+  eq(expr_val("0 or 7"), 7)
+  eq(expr_val("5 or 7"), 5)
+  eq(expr_val("not 0"), true)
+  eq(expr_val("not 3"), false)
+  eq(expr_val("True + True"), 2)
+  eq(expr_val("not 1 == 2"), true)
+  eq(expr_val("1 == 1.0"), true)
+end)
+
+test("builtins", function()
+  eq(expr_val("abs(-5)"), 5)
+  eq(expr_val("min(4, -2, 9)"), -2)
+  eq(expr_val("max(4, -2, 9)"), 9)
+  eq(expr_val("max([4, 7, 1])"), 7)
+  eq(expr_val("min([], default=-1)"), -1)
+  eq(expr_val("sum(range(5))"), 10)
+  eq(expr_val("len('abc') + len([1, 2]) + len({1: 2})"), 6)
+  eq(show("sorted([3, 1, 2], reverse=True)"), "[3, 2, 1]")
+  eq(show("reversed('abc')"), "['c', 'b', 'a']")
+  eq(show("list(enumerate('ab', 1))"), "[(1, 'a'), (2, 'b')]")
+  eq(show("list(zip([1, 2, 3], 'ab'))"), "[(1, 'a'), (2, 'b')]")
+  eq(show("any([0, 0, 3]), all([1, 0])"), "(True, False)")
+  eq(show("int('42') + int(3.9) + int(-3.9)"), "42")
+  eq(show("float('1.5'), str(12), repr('x'), type([])"), "(1.5, '12', \"'x'\", 'list')")
+  eq(show("round(2.5), round(3.5), round(2.675, 2), round(7)"), "(2, 4, 2.68, 7)")
+  eq(show("divmod(-7, 2)"), "(-4, 1)")
+  eq(show("dict(a=1, b=2)"), "{'a': 1, 'b': 2}")
+  eq(show("bool([]), bool('x')"), "(False, True)")
+end)
+
+test("floats and math", function()
+  eq(show("7 / 2"), "3.5")
+  eq(show("6 / 3"), "2.0")
+  eq(show("1.5 + 1"), "2.5")
+  eq(show("0.1 + 0.2"), "0.30000000000000004")
+  eq(show("7.5 // 2, 7.5 % 2, -7.5 // 2"), "(3.0, 1.5, -4.0)")
+  eq(show("2 ** -1, 2.0 ** 3"), "(0.5, 8.0)")
+  eq(show("1e20, 1.5e-5, .5"), "(1e+20, 1.5e-05, 0.5)")
+  eq(show("math.sqrt(16), math.floor(2.7), math.ceil(2.1), math.floor(-2.5)"), "(4.0, 2, 3, -3)")
+  eq(show("round(math.pi, 4), round(math.sin(math.pi / 2), 3)"), "(3.1416, 1.0)")
+  eq(show("math.log(100, 10), math.hypot(3, 4), math.gcd(12, 18)"), "(2.0, 5.0, 6)")
+  eq(show("math.inf > 1e308, math.isnan(math.nan)"), "(True, True)")
+  local vm = run("output.A = 2.9\noutput.B = -2.9\noutput.C = True\noutput.D = 7 / 2\n")
+  eq(vm.outputs.red["virtual:signal-A@normal"], 2)
+  eq(vm.outputs.red["virtual:signal-B@normal"], -2)
+  eq(vm.outputs.red["virtual:signal-C@normal"], 1)
+  eq(vm.outputs.red["virtual:signal-D@normal"], 3)
+  vm = run("x = 1 / 0\n")
+  eq(vm.error, "line 1: division by zero")
+  vm = run("x = math.sqrt(-1)\n")
+  eq(vm.error, "line 1: math domain error")
+end)
+
+test("strings", function()
+  eq(show("'ab' + 'cd', 'ab' * 2, 'abc'[1], 'abcdef'[1:4], 'abc'[::-1]"), "('abcd', 'abab', 'b', 'bcd', 'cba')")
+  eq(show("'b' in 'abc', 'Hi There'.lower(), ' x '.strip()"), "(True, 'hi there', 'x')")
+  eq(show("'a,b,c'.split(','), '-'.join(['x', 'y']), 'a b  c'.split()"), "(['a', 'b', 'c'], 'x-y', ['a', 'b', 'c'])")
+  eq(show("'abc'.startswith('ab'), 'abc'.find('c'), 'aXbX'.replace('X', '.')"), "(True, 2, 'a.b.')")
+  eq(show("'it''s', \"a\\tb\""), "('its', 'a\\tb')")
+end)
+
+test("lists", function()
+  local vm = run([[
+a = [3, 1, 2]
+a.append(5)
+a.insert(0, 9)
+a.sort()
+b = a[:]
+b.reverse()
+c = a + [7] * 2
+a[0] = 100
+a[-1] += 1
+del a[1]
+p = c.pop()
+q = c.pop(0)
+e = [x * x for x in range(6) if x % 2 == 0]
+n = [[i, j] for i in range(2) for j in 'ab']
+s = a[1:3]
+a[1:3] = ['x']
+]])
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "a"), "[100, 'x', 10]")
+  eq(gshow(vm, "b"), "[9, 5, 3, 2, 1]")
+  eq(gshow(vm, "c"), "[2, 3, 5, 9, 7]")
+  eq(gshow(vm, "p"), "7")
+  eq(gshow(vm, "q"), "1")
+  eq(gshow(vm, "e"), "[0, 4, 16]")
+  eq(gshow(vm, "n"), "[[0, 'a'], [0, 'b'], [1, 'a'], [1, 'b']]")
+  eq(gshow(vm, "s"), "[3, 5]")
+  vm = run("a = [1]\nx = a[5]\n")
+  eq(vm.error, "line 2: list index out of range")
+end)
+
+test("dicts, sets, tuples", function()
+  local vm = run([[
+d = {"a": 1, "b": 2}
+d["c"] = 3
+d["a"] += 10
+del d["b"]
+ks = list(d)
+items = d.items()
+g = d.get("zz", 0)
+has = "c" in d
+sq = {k: v * v for k, v in d.items()}
+s = {3, 1, 3, 2}
+s.add(9)
+s.discard(1)
+u = s | {100}
+i = s & {2, 9, 50}
+t = (1, 2)
+x, y = t
+x, y = y, x
+nested = {(1, 2): "pair"}
+look = nested[(1, 2)]
+e = set()
+]])
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "d"), "{'a': 11, 'c': 3}")
+  eq(gshow(vm, "ks"), "['a', 'c']")
+  eq(gshow(vm, "items"), "[('a', 11), ('c', 3)]")
+  eq(gshow(vm, "g"), "0")
+  eq(gshow(vm, "has"), "True")
+  eq(gshow(vm, "sq"), "{'a': 121, 'c': 9}")
+  eq(gshow(vm, "s"), "{3, 2, 9}")
+  eq(gshow(vm, "u"), "{3, 2, 9, 100}")
+  eq(gshow(vm, "i"), "{2, 9}")
+  eq(gshow(vm, "x") .. gshow(vm, "y"), "21")
+  eq(gshow(vm, "look"), "'pair'")
+  eq(gshow(vm, "e"), "set()")
+  vm = run("d = {}\nx = d['nope']\n")
+  eq(vm.error, "line 2: KeyError: 'nope'")
+  vm = run("d = {[1]: 2}\n")
+  eq(vm.error, "line 1: unhashable type: 'list'")
+end)
+
+test("for loops", function()
+  local vm = run([[
+total = 0
+for i in range(10):
+    if i == 7:
+        break
+    if i % 2:
+        continue
+    total += i
+names = []
+for k, v in {"x": 1, "y": 2}.items():
+    names.append(k * v)
+count = 0
+for i in range(3):
+    for j in range(3):
+        if j == 1:
+            break
+        count += 1
+down = [i for i in range(10, 0, -3)]
+]])
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "total"), "12")
+  eq(gshow(vm, "names"), "['x', 'yy']")
+  eq(gshow(vm, "count"), "3")
+  eq(gshow(vm, "down"), "[10, 7, 4, 1]")
+end)
+
+test("for over input wires", function()
+  local inputs = {
+    red = { ["item:iron-plate"] = 10, ["virtual:signal-A"] = 3 },
+    green = { ["item:iron-plate"] = 5, ["fluid:water"] = 7 },
+  }
+  local vm = run([[
+seen = []
+for sig, value in input.red:
+    seen.append((sig, value))
+both = dict(input)
+n = len(input)
+pairs = input.green.items()
+has = "iron-plate" in input.red
+w = input["water"]
+big = [s for s, v in input if v > 6]
+for sig, value in input:
+    output[sig] = value * 2
+output.red = {"signal-Z": 4.7}
+]], { inputs = inputs })
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "seen"), "[('iron-plate', 10), ('signal-A', 3)]")
+  eq(gshow(vm, "both"), "{'water': 7, 'iron-plate': 15, 'signal-A': 3}")
+  eq(gshow(vm, "n"), "3")
+  eq(gshow(vm, "has"), "True")
+  eq(gshow(vm, "w"), "7")
+  eq(gshow(vm, "big"), "['water', 'iron-plate']")
+  eq(vm.outputs.green["item:iron-plate@normal"], 30)
+  eq(vm.outputs.green["fluid:water@normal"], 14)
+  eq(vm.outputs.red["virtual:signal-Z@normal"], 4)
+  eq(vm.outputs.red["item:iron-plate@normal"], nil)
+end)
+
+test("functions", function()
+  local vm = run([[
+def fib(n):
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+def add(a, b=10):
+    return a + b
+
+def bump():
+    global counter
+    counter += 1
+
+def noret():
+    x = 5
+
+def scale(items, k=2):
+    return [i * k for i in items]
+
+counter = 0
+bump()
+bump()
+f = fib(15)
+a = add(1)
+b = add(1, b=2)
+c = noret()
+d = scale([1, 2], k=3)
+]], { budget = 1000000 })
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "f"), "610")
+  eq(gshow(vm, "a") .. "/" .. gshow(vm, "b"), "11/3")
+  eq(gshow(vm, "counter"), "2")
+  eq(gshow(vm, "c"), "None")
+  eq(gshow(vm, "d"), "[3, 6]")
+  vm = run("def f(n):\n    return f(n + 1)\nf(0)\n", { budget = 1000000 })
+  eq(vm.error, "line 2 in f(): maximum recursion depth exceeded")
+  vm = run("def f():\n    wait(3)\n    return tick()\nx = f()\n")
+  eq(gshow(vm, "x"), "3")
+  vm = run("def f():\n    y = y + 1\nf()\n")
+  eq(vm.error, "line 2 in f(): local variable 'y' used before it was assigned")
+end)
+
+test("clear()", function()
+  local vm = run("output.A = 1\noutput.red.B = 2\noutput.green.C = 3\nclear(output.red)\n")
+  eq(vm.outputs.red["virtual:signal-A@normal"], nil)
+  eq(vm.outputs.green["virtual:signal-A@normal"], 1)
+  eq(vm.outputs.green["virtual:signal-C@normal"], 3)
+  eq(vm.out_signals["virtual:signal-B@normal"], nil)
+  vm = run("output.A = 1\nclear(output)\nx = [1, 2]\nclear(x)\n")
+  eq(next(vm.outputs.green), nil)
+  eq(gshow(vm, "x"), "[]")
+  assert(compile_err("clear(input)\n"):find("only output can be cleared"))
+end)
+
+test("instruction budget counts collection work", function()
+  local prog = assert(compiler.compile("x = sorted(range(4000))\ny = 1\n", resolve))
+  local vm = vm_mod.new(prog)
+  local host = make_host()
+  local ticks = 0
+  while vm.status == "running" do
+    vm_mod.run(vm, host, 32)
+    ticks = ticks + 1
+  end
+  assert(ticks > 100, "sorting 4000 items should take many ticks, took " .. ticks)
+end)
+
+-- Control flow ----------------------------------------------------------------
+
+test("if / elif / else", function()
+  local src = [[
+r = 0
+for_x = 5
+if for_x < 3:
+    r = 1
+elif for_x < 10:
+    r = 2
+else:
+    r = 3
+]]
+  eq(var(run(src), "r"), 2)
+end)
+
+test("while with break and continue", function()
+  local src = [[
+i = 0
+total = 0
+while True:
+    i += 1
+    if i > 10:
+        break
+    if i % 2 == 0:
+        continue
+    total += i
+]]
+  local vm = run(src)
+  eq(var(vm, "total"), 25)
+  eq(var(vm, "i"), 11)
+end)
+
+test("nested loops", function()
+  local src = [[
+n = 0
+a = 0
+while a < 3:
+    b = 0
+    while b < 4:
+        n += 1
+        b += 1
+    a += 1
+]]
+  eq(var(run(src), "n"), 12)
+end)
+
+test("single-line suites and comments", function()
+  local src = "x = 0  # set\nif True: x = 5\n# trailing comment\n"
+  eq(var(run(src), "x"), 5)
+end)
+
+test("implicit line joining", function()
+  eq(var(run("x = (1 +\n     2 +\n  3)\n"), "x"), 6)
+end)
+
+test("reading a variable before it is assigned is an error", function()
+  local vm = run("if False:\n    y = 5\nx = y + 1\n")
+  eq(vm.error, "line 3: name 'y' is not defined yet")
+end)
+
+-- Circuit I/O -----------------------------------------------------------------
+
+test("inputs and outputs", function()
+  local src = [[
+output["iron-plate"] = input.red["iron-plate"] + 1
+output.A = input.green.A * 2
+output.B = input.A
+output["copper-plate"] = 5
+output["copper-plate"] = 0
+output.C += 3
+output.C += 3
+]]
+  local vm = run(src, { inputs = {
+    red = { ["item:iron-plate"] = 10, ["virtual:signal-A"] = 1 },
+    green = { ["virtual:signal-A"] = 4 },
+  } })
+  eq(vm.outputs.red["item:iron-plate@normal"], 11)
+  eq(vm.outputs.red["virtual:signal-A@normal"], 8)
+  eq(vm.outputs.red["virtual:signal-B@normal"], 5)
+  eq(vm.outputs.red["item:copper-plate@normal"], nil)
+  eq(vm.outputs.red["virtual:signal-C@normal"], 6)
+  eq(vm.out_signals["virtual:signal-C@normal"].name, "signal-C")
+end)
+
+
+test("whole-wire (vector) operations", function()
+  local inputs = {
+    red = { ["item:iron-plate"] = 10, ["virtual:signal-A"] = 3 },
+    green = { ["item:iron-plate"] = 5, ["item:copper-plate"] = 7 },
+  }
+  local vm = run("output = input\n", { inputs = inputs })
+  eq(vm.outputs.red["item:iron-plate@normal"], 15)
+  eq(vm.outputs.red["item:copper-plate@normal"], 7)
+  eq(vm.outputs.red["virtual:signal-A@normal"], 3)
+  eq(vm.out_signals["item:copper-plate@normal"].name, "copper-plate")
+
+  vm = run("output = input.red - input.green\n", { inputs = inputs })
+  eq(vm.outputs.red["item:iron-plate@normal"], 5)
+  eq(vm.outputs.red["item:copper-plate@normal"], -7)
+
+  vm = run("output = input.red * 2 + input.green // 2\noutput.A = 0\n", { inputs = inputs })
+  eq(vm.outputs.red["item:iron-plate@normal"], 22)
+  eq(vm.outputs.red["item:copper-plate@normal"], 3)
+  eq(vm.outputs.red["virtual:signal-A@normal"], nil)
+
+  vm = run("output = input.red\noutput -= input.red\n", { inputs = inputs })
+  eq(next(vm.outputs.red), nil)
+
+  vm = run("output = 3 * -input.green\noutput += input.red\n", { inputs = inputs })
+  eq(vm.outputs.red["item:iron-plate@normal"], -5)
+  eq(vm.outputs.red["item:copper-plate@normal"], -21)
+
+  vm = run("output = input.red // 0\n", { inputs = inputs })
+  eq(vm.status, "error")
+  -- empty wire: no error
+  vm = run("output = input.red // 0\n")
+  eq(vm.status, "halted")
+end)
+
+test("separate red and green outputs", function()
+  local inputs = { red = { ["virtual:signal-A"] = 3 }, green = { ["virtual:signal-B"] = 4 } }
+  local vm = run([[
+output.red.X = 1
+output.green.Y = 2
+output.Z = 3
+output.red.Z += 10
+output.red["iron-plate"] = output.green.Y
+output.green = input.red * 2
+]], { inputs = inputs })
+  eq(vm.outputs.red["virtual:signal-X@normal"], 1)
+  eq(vm.outputs.red["virtual:signal-Z@normal"], 13)
+  eq(vm.outputs.red["item:iron-plate@normal"], 2)
+  eq(vm.outputs.red["virtual:signal-Y@normal"], nil)
+  eq(vm.outputs.green["virtual:signal-A@normal"], 6)
+  eq(vm.outputs.green["virtual:signal-Z@normal"], nil)
+  eq(vm.out_signals["virtual:signal-A@normal"].name, "signal-A")
+  eq(vm.out_signals["virtual:signal-Y@normal"], nil)
+  vm = run("output.A = 5\noutput.green.A = 0\nx = output.A\ny = output.green.A\n")
+  eq(var(vm, "x"), 5)
+  eq(var(vm, "y"), 0)
+  eq(vm.outputs.red["virtual:signal-A@normal"], 5)
+  vm = run("output = input\noutput.red = input.green\n", { inputs = inputs })
+  eq(vm.outputs.red["virtual:signal-B@normal"], 4)
+  eq(vm.outputs.red["virtual:signal-A@normal"], nil)
+  eq(vm.outputs.green["virtual:signal-A@normal"], 3)
+end)
+
+test("help", function()
+  local function help_text(src)
+    local vm = run(src .. "\n")
+    assert(vm.status == "halted", vm.error)
+    for _, l in ipairs(vm.log) do
+      assert(#l <= 80, "help line over 80 chars: " .. l)
+      assert(not l:find("^%[%d+%]"), "help has no tick prefix: " .. l)
+    end
+    return table.concat(vm.log, "\n")
+  end
+  assert(help_text("help()"):find("Macroprocessor help"))
+  assert(help_text("help(wait)"):find("wait%(n=1%)"))
+  assert(help_text('help("while")'):find("while cond"))
+  assert(help_text("help(range)"):find("range%(stop%)"))
+  assert(help_text("help(input.red)"):find("signals arriving"))
+  assert(help_text("help(math.sqrt)"):find("math.sqrt"))
+  assert(help_text("help(lambda_)"):find("No help"))
+  assert(help_text("help(for)"):find("for x in iterable"))
+  assert(help_text("help(f)"):find("f%-strings"))
+  assert(help_text("help(cls)"):find("clear the console"))
+  assert(compile_err("help(1 + 2)\n"):find("help%(%) takes a name"))
+  -- every topic fits in 80 columns
+  local help = require("script.help")
+  for _, t in ipairs({ "input", "output", "clear", "wait", "print", "len", "enumerate", "zip", "int",
+      "round", "math", "list", "tuple", "dict", "set", "str", "for", "def", "help", "while", "if",
+      "and", "None", "f" }) do
+    for line in (help.get(t) .. "\n"):gmatch("([^\n]*)\n") do
+      assert(#line <= 80, t .. ": " .. line)
+    end
+  end
+  -- the wrapper breaks long lines at spaces
+  help.WIDTH = 20
+  local w = help.get("while")
+  help.WIDTH = 80
+  for line in (w .. "\n"):gmatch("([^\n]*)\n") do assert(#line <= 20 or not line:find(" ", 3), line) end
+end)
+
+test("f-strings", function()
+  eq(expr_val('f"a{1+2}b"'), "a3b")
+  eq(expr_val([[f"{'x'!r} {'x'} {'x'!s}"]]), "'x' x x")
+  eq(expr_val('f"{{}} {{x}}"'), "{} {x}")
+  eq(expr_val('f"{3.14159:.2f}|{7:>4}|{7:<4}|{7:^5}|{7:04}|{-7:05}"'), "3.14|   7|7   |  7  |0007|-0007")
+  eq(expr_val('f"{1234567:,}|{1234567:_}|{255:x}|{255:#X}|{5:b}|{8:#o}"'), "1,234,567|1_234_567|ff|0XFF|101|0o10")
+  eq(expr_val('f"{5:+}|{-5:+}|{5: }|{0.25:.1%}|{1234.5:e}|{0.0001:g}"'), "+5|-5| 5|25.0%|1.234500e+03|0.0001")
+  eq(expr_val('f"{\'ab\':*^6}|{\'abcdef\':.3}|{\'ab\':>4}"'), "**ab**|abc|  ab")
+  eq(expr_val('f"{2.5}|{True}|{None}|{[1, \'a\']}"'), "2.5|True|None|[1, 'a']")
+  eq(expr_val('f"{3.14159:{8}.{3}f}"'), "   3.142")
+  eq(expr_val('f"{1234.5:,.1f}|{2.0:g}|{1e20:.3g}|{65:c}"'), "1,234.5|2|1e+20|A")
+  local vm = run('x = 5\ny = "hi"\nd = {"k": 2}\ns = f"{x=} {y=} {d[\'k\'] * 2} {x if x > 3 else 0}"\n')
+  eq(var(vm, "s"), "x=5 y='hi' 4 5")
+  -- implicit concatenation with plain strings
+  vm = run('x = 1\ns = "a" f"{x}" \'b\'\n')
+  eq(var(vm, "s"), "a1b")
+  eq(expr_val('format(3.5, ".3f")'), "3.500")
+  eq(expr_val('format(42)'), "42")
+  eq(expr_val('"{} and {:>3} {name} {0!r}".format("a", 7, name="n")'), "a and   7 n 'a'")
+  eq(expr_val('"{{}}{}".format(1)'), "{}1")
+  -- errors
+  assert(compile_err('x = f"{}"\n'):find("empty expression"))
+  assert(compile_err('x = f"{x"\n'):find("expecting '}'"))
+  assert(compile_err('x = f"a}"\n'):find("single '}'"))
+  assert(compile_err('x = f"{1 +}"\n'):find("in f%-string"))
+  local e = compile_err('y = 1\nx = f"{y!z}"\n')
+  assert(e:find("^2:"), e)
+  vm = run('x = f"{1:d.2}"\n')
+  eq(vm.status, "error")
+  vm = run('x = f"{1.5:d}"\n')
+  assert(vm.error:find("unknown format code"), vm.error)
+  assert(compile_err('x = f"{undefined_name}"\n'):find("never assigned"))
+end)
+
+test("console time stamps", function()
+  eq(vm_mod.stamp(0), "[0]")
+  eq(vm_mod.stamp(1234), "[1234]")
+end)
+
+test("console pane appends only new lines", function()
+  local gui = require("script.gui")
+  _G.storage = { console_follow = {} }
+  _G.game = { tick = 0 }
+  local pane = { children = {}, tags = {} }
+  function pane.add(spec)
+    local el = { caption = spec.caption }
+    function el.destroy()
+      for i, c in ipairs(pane.children) do if c == el then table.remove(pane.children, i) break end end
+    end
+    pane.children[#pane.children + 1] = el
+    return el
+  end
+  function pane.clear() pane.children = {} end
+  local player = { index = 1 }
+  local function captions()
+    local t = {}
+    for i, c in ipairs(pane.children) do t[i] = c.caption end
+    return table.concat(t, "|")
+  end
+  local lines = {}
+  vm_mod.append(lines, "a")
+  vm_mod.append(lines, "")
+  gui.render_console(player, pane, lines)
+  eq(captions(), "a| ")
+  local first = pane.children[1]
+  vm_mod.append(lines, "b")
+  gui.render_console(player, pane, lines)
+  eq(captions(), "a| |b")
+  assert(pane.children[1] == first, "existing labels are kept")
+  local old = vm_mod.LOG_LINES
+  vm_mod.LOG_LINES = 3
+  vm_mod.append(lines, "c")
+  vm_mod.append(lines, "d")
+  gui.render_console(player, pane, lines)
+  eq(captions(), "b|c|d")
+  vm_mod.LOG_LINES = old
+  vm_mod.clear_log(lines)
+  vm_mod.append(lines, "e")
+  gui.render_console(player, pane, lines)
+  eq(captions(), "e")
+  _G.storage, _G.game = nil, nil
+end)
+
+test("review: hangs, recursion and size limits", function()
+  -- self-referencing containers print and compare without crashing
+  local vm = run("a = []\na.append(a)\nprint(a)\nb = a == a\nd = {}\nd['x'] = d\nprint(d)\n")
+  eq(vm.status, "halted", vm.error)
+  eq(vm.log[1], "[0] [[...]]")
+  eq(vm.log[2], "[0] {'x': {...}}")
+  -- two different self-referencing lists: error, not a Lua stack overflow
+  vm = run("a = []\na.append(a)\nb = []\nb.append(b)\nc = a == b\n")
+  eq(vm.status, "error")
+  assert(vm.error:find("nesting depth"), vm.error)
+  -- a Lua error inside a builtin becomes a program error
+  vm = run("x = math.isclose(None, 1)\n")
+  eq(vm.status, "error")
+  -- string building is capped and charged
+  vm = run('s = "x" * 100000\nt = s + "y"\n')
+  assert(vm.error:find("string too large"), vm.error)
+  vm = run('s = "x" * 10000\nt = s.replace("x", s)\n')
+  assert(vm.error:find("string too large"), vm.error)
+  vm = run('s = "x" * 10000\nt = (s * 5).join(["a"] * 10)\n')
+  assert(vm.error:find("string too large"), vm.error)
+  vm = run('t = sum(["a", "b"], "")\n')
+  assert(vm.error:find("join"), vm.error)
+  vm = run('a = [0] * 100000\nb = a + a\n')
+  assert(vm.error:find("too long"), vm.error)
+  vm = run('a = [0] * 100000\na.insert(0, 1)\n')
+  assert(vm.error:find("too long"), vm.error)
+  -- big work spreads over ticks instead of running in one
+  local _, host = run('a = [[i] for i in range(20000)]\nb = [[i] for i in range(20000)]\nc = a == b\nhalt()\n', { budget = 64, ticks = 100000 })
+  assert(host.now > 300, "deep compare should cost steps, took " .. host.now .. " ticks")
+  _, host = run('a = list(range(50000))\ns = str(a)\nhalt()\n', { budget = 64, ticks = 100000 })
+  assert(host.now > 100, "str() of a big list should cost steps, took " .. host.now .. " ticks")
+  -- one step can't do unbounded work
+  vm = run('a = [[0] * 1000 for i in range(3000)]\nb = [[0] * 1000 for i in range(3000)]\nc = a == b\n', { ticks = 200000 })
+  assert(vm.error and vm.error:find("operation too large"), tostring(vm.error))
+  -- str() output is capped
+  vm = run('s = str(list(range(50000)))\nn = len(s)\n', { ticks = 100000 })
+  eq(var(vm, "n"), 100003)
+  -- long error messages are cut
+  vm = run('d = {}\nx = d["k" * 3000]\n')
+  assert(#vm.error <= 520, #vm.error)
+  -- console lines are cut
+  vm = run('print("x" * 5000)\n')
+  eq(#vm.log[1], vm_mod.MAX_LINE + 3)
+  -- deeply nested source is a compile error
+  assert(compile_err("x = " .. string.rep("(", 500) .. "1" .. string.rep(")", 500) .. "\n"):find("nested too deeply"))
+  assert(compile_err("x = " .. string.rep("-", 500) .. "1\n"):find("nested too deeply"))
+end)
+
+test("review: semantics", function()
+  eq(show('{"a": 1}.get("x", False)'), "False")
+  eq(show('{"a": 1}.get("x")'), "None")
+  local vm = run('d = {}\nr = d.setdefault("y", False)\n')
+  eq(gshow(vm, "d"), "{'y': False}")
+  -- defaults see top-level names, not the caller's locals
+  vm = run("y = 1\ndef f(x=y):\n    return x\ndef g():\n    y = 99\n    return f()\nr = g()\n")
+  eq(var(vm, "r"), 1)
+  -- += changes lists / sets / dicts in place
+  vm = run("a = [1]\nb = a\na += [2]\na += (3,)\ns = {1}\nt = s\ns |= {2}\nd = {'k': 1}\ne = d\nd |= {'j': 2}\nn = 5\nm = n\nn += 1\n")
+  eq(gshow(vm, "b"), "[1, 2, 3]")
+  eq(gshow(vm, "t"), "{1, 2}")
+  eq(gshow(vm, "e"), "{'k': 1, 'j': 2}")
+  eq(var(vm, "m"), 5)
+  vm = run("a = [[1]]\na[0] += [2]\n")
+  eq(gshow(vm, "a"), "[[1, 2]]")
+  -- escapes
+  eq(expr_val([["a\qb"]]), "a\\qb")
+  eq(expr_val([["\x41\r"]]), "A\r")
+  eq(show([["x\ry"]]), [['x\ry']])
+  -- math edge cases
+  eq(expr_val("math.gcd(-2147483648, 0)"), -2147483648)
+  local e = run('x = math.isnan("abc")\n')
+  eq(e.status, "error")
+  eq(show("5.0 % math.inf"), "5.0")
+  eq(show("-5.0 % math.inf"), "inf")
+  eq(show("5.0 % -math.inf"), "-inf")
+  eq(show("{1, 2} < {1, 2, 3}"), "True")
+  eq(show("{1, 2} < {1, 2}"), "False")
+  eq(show("{1, 2, 3} > {1}"), "True")
+  -- print end= and sep=
+  vm = run('print("a", end="")\nprint("b", "c", sep="-")\nprint("x", end="!\\n")\nprint("y")\n')
+  eq(vm.log[1], "[0] ab-c")
+  eq(vm.log[2], "[0] x!")
+  eq(vm.log[3], "[0] y")
+end)
+
+test("printing wires", function()
+  local vm = run("print(input.red)\nprint(input)\noutput.red.A = 3\noutput.green['iron-plate'] = 2\nprint(output.red, output.green)\ns = f'{input.red}'\n",
+    { inputs = { red = { ["virtual:signal-B"] = 5, ["item:iron-plate"] = 7 } } })
+  eq(vm.status, "halted", vm.error)
+  eq(vm.log[1], "[0] {'iron-plate': 7, 'signal-B': 5}")
+  eq(vm.log[3], "[0] {'signal-A': 3} {'iron-plate': 2}")
+  eq(var(vm, "s"), "{'iron-plate': 7, 'signal-B': 5}")
+end)
+
+test("cls clears the console", function()
+  local vm = run('print(1)\nprint(2)\ncls()\nprint(3)\n')
+  eq(#vm.log, 1)
+  eq(vm.log[1], "[0] 3")
+end)
+
+test("print logs", function()
+  local vm = run("print(1, -2, 3)\nprint()\n")
+  eq(vm.log[1], "[0] 1 -2 3")
+  eq(vm.log[2], "[0] ")
+  vm = run("print('a', 1, \"b c\")\n")
+  eq(vm.log[1], "[0] a 1 b c")
+end)
+
+test("log keeps last 200 lines", function()
+  local vm = run("i = 0\nwhile i < 260:\n    print(i)\n    i += 1\n")
+  eq(#vm.log, 200)
+  eq(vm.log[200], "[0] 259")
+end)
+
+-- Save / load -------------------------------------------------------------------
+
+local function serialize(v)
+  local t = type(v)
+  if t == "number" then return string.format("%.17g", v) end
+  if t == "string" then return string.format("%q", v) end
+  if t == "boolean" or t == "nil" then return tostring(v) end
+  assert(t == "table", "non-serializable value in VM state: " .. t)
+  local parts = {}
+  for k, val in pairs(v) do
+    parts[#parts + 1] = "[" .. serialize(k) .. "]=" .. serialize(val)
+  end
+  return "{" .. table.concat(parts, ",") .. "}"
+end
+
+test("state survives serialize/deserialize mid-program", function()
+  local src = "i = 0\ns = 0\nwhile i < 50:\n    s += i\n    i += 1\n    wait()\noutput.S = s\n"
+  local prog = assert(compiler.compile(src, resolve))
+  local vm = vm_mod.new(prog)
+  local host = make_host()
+  for t = 0, 20 do
+    host.now = t
+    vm_mod.wake(vm, t)
+    vm_mod.run(vm, host, 7)
+  end
+  local restored = load("return " .. serialize(vm))()
+  for t = 21, 200 do
+    host.now = t
+    vm_mod.wake(restored, t)
+    vm_mod.run(restored, host, 7)
+  end
+  eq(restored.status, "halted")
+  eq(restored.outputs.red["virtual:signal-S@normal"], 1225)
+end)
+
+test("state survives save/load inside a function, for loop and collections", function()
+  local src = [[
+def work(n):
+    acc = {}
+    for i in range(n):
+        acc[str(i)] = [i, i / 2]
+        wait()
+    return acc
+r = work(30)
+output.S = len(r) + r["29"][1]
+]]
+  local prog = assert(compiler.compile(src, resolve))
+  local vm = vm_mod.new(prog)
+  local host = make_host()
+  for t = 0, 10 do host.now = t; vm_mod.wake(vm, t); vm_mod.run(vm, host, 5) end
+  local restored = load("return " .. serialize(vm))()
+  for t = 11, 300 do host.now = t; vm_mod.wake(restored, t); vm_mod.run(restored, host, 5) end
+  eq(restored.status, "halted", restored.error)
+  eq(restored.outputs.red["virtual:signal-S@normal"], 44)
+end)
+
+-- Errors ------------------------------------------------------------------------
+
+test("runtime errors halt with line number", function()
+  local vm = run("x = 0\ny = 5 // x\n")
+  eq(vm.status, "error")
+  eq(vm.error, "line 2: division by zero")
+  vm = run("wait(0)\n")
+  eq(vm.status, "error")
+  vm = run("x = 1 << 40\n")
+  eq(vm.status, "error")
+  eq(show("2 ** -1"), "0.5")
+  eq(run("x = 'a' + 1\n").error, "line 1: unsupported operand type(s) for +: 'str' and 'int'")
+  eq(run("x = [1] < 'a'\n").error, "line 1: '<' not supported between 'list' and 'str'")
+  eq(run("a, b = [1, 2, 3]\n").error, "line 1: too many values to unpack (expected 2)")
+  eq(run("output.A = 'x'\n").error, "line 1: signal values must be numbers, got str")
+  eq(run("n = 'bo' + 'gus'\nx = input[n]\n").error, "line 2: unknown signal 'bogus'")
+end)
+
+test("compile errors", function()
+  eq(compile_err("x = y\n"), "1:5: name 'y' is never assigned")
+  eq(compile_err("input.red.A = 1\n"), "1:13: cannot assign to 'input.red', only to output")
+  eq(compile_err("break\n"), "1:1: 'break' outside of a loop")
+  eq(compile_err("return 1\n"), "1:1: 'return' outside of a function")
+  eq(compile_err("x = foo(1)\n"), "1:5: unknown function 'foo'")
+  eq(compile_err("x = abs\n"), "1:5: 'abs' is a built-in function; call it with abs(...)")
+  eq(compile_err("output[\"bogus\"] = 1\n"), "1:1: unknown signal 'bogus'")
+  eq(compile_err("if x\n    y = 1\n"), "1:5: expected ':', got end of line")
+  eq(compile_err("if 1:\ny = 1\n"), "2:1: expected an indented block")
+  eq(compile_err("x = 1\n  y = 2\n"), "2:1: unexpected indent")
+  eq(compile_err("if 1:\n    x = 1\n  y = 2\n"), "3:1: unindent does not match any outer indentation level")
+  eq(compile_err("if 1:\n\tx = 1\n    y = 1\n"), "3:1: indentation mixes tabs and spaces")
+  eq(compile_err("x = (1\n"), "1:1: unclosed bracket at end of program")
+  eq(compile_err("x = 'abc\n"), "1:5: unterminated string")
+  eq(compile_err("wait = 1\n"), "1:1: 'wait' is a built-in function; call it with wait(...)")
+  eq(compile_err("x = 1.5.2\n"), "1:5: invalid number literal")
+  eq(compile_err("x = 99999999999\n"), "1:5: integer literal too large: 99999999999")
+  eq(compile_err("class A:\n    pass\n"), "1:1: classes is not supported")
+  eq(compile_err("def f(a, a):\n    pass\n"), "1:10: duplicate parameter 'a'")
+  eq(compile_err("def f(a):\n    pass\nf()\n"), "3:1: f() missing argument 'a'")
+  eq(compile_err("def f(a):\n    pass\nf(1, 2)\n"), "3:1: f() takes 1 argument(s), got 2")
+  eq(compile_err("x = math.nope(1)\n"), "1:10: math has no function 'nope'")
+  eq(compile_err("if 1:\n    def f():\n        pass\n"), "2:5: functions can only be defined at the top level")
+end)
+
+test("example program from spec", function()
+  local src = [[
+# Keep a chest topped up: request plates when below 200.
+threshold = 200
+while True:
+    have = input["iron-plate"]
+    if have < threshold:
+        output.R = threshold - have
+    elif have > threshold * 2:
+        output.R = 0
+        print("overfull", have)
+    else:
+        output.R = 0
+    wait()
+]]
+  local vm = run(src, { ticks = 3, inputs = { red = { ["item:iron-plate"] = 50 } } })
+  eq(vm.outputs.red["virtual:signal-R@normal"], 150)
+  eq(vm.status, "waiting")
+  vm = run(src, { ticks = 0, inputs = { red = { ["item:iron-plate"] = 500 } } })
+  eq(vm.log[1], "[0] overfull 500")
+end)
+
+-- Editor helpers ------------------------------------------------------------------
+
+test("editor auto-indent, tabs and smart backspace", function()
+  local gui = require("script.gui")
+  local t, c = gui.edit_assist("while True:", "while True:\n")
+  eq(t, "while True:\n    ")
+  eq(c, 16)
+  t, c = gui.edit_assist("    x = 1", "    x = 1\n")
+  eq(t, "    x = 1\n    ")
+  t, c = gui.edit_assist("if a:  # c\nz", "if a:  # c\n\nz")
+  eq(t, "if a:  # c\n    \nz")
+  eq(c, 15)
+  eq(gui.edit_assist("x = 1", "x = 1\n"), nil)
+  t, c = gui.edit_assist("a\nb", "a\n\tb")
+  eq(t, "a\n    b")
+  eq(c, 6)
+  t, c = gui.edit_assist("x:\n        y", "x:\n       y")
+  eq(t, "x:\n    y")
+  eq(c, 7)
+  t, c = gui.edit_assist("x:\n      y", "x:\n     y")
+  eq(t, "x:\n    y")
+  eq(gui.edit_assist("x = 1 ", "x = 1"), nil)
+end)
+
+print(string.format("%d passed, %d failed", passed, failed))
+if failed > 0 then os.exit(1) end

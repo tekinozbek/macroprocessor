@@ -1,0 +1,625 @@
+-- Entity lifecycle, VM scheduling and the editor GUI.
+--
+-- storage.processors[unit_number] = {
+--   entity = LuaEntity,         -- main macroprocessor
+--   out_red, out_green = LuaEntity, -- hidden constant combinators, one per output wire
+--   source = string,            -- program text (see docs/language-spec.md)
+--   vm     = table|nil,         -- compiled program + VM state (script/vm.lua)
+--   compile_error = string|nil,
+--   no_power = bool,
+-- }
+-- storage.open_guis[player_index] = unit_number
+
+local compiler = require("script.compiler")
+local vm_mod = require("script.vm")
+local signals = require("script.signals")
+local gui = require("script.gui")
+local int32 = require("script.int32")
+
+local MAIN = "macroprocessor"
+local OUTPUT = "macroprocessor-output"
+local TAG = "macroprocessor_source"
+local TAG_STOPPED = "macroprocessor_stopped" -- true when the program was not running
+local GUI_REFRESH_TICKS = 10
+
+local W = defines.wire_connector_id
+
+local function init_storage()
+  storage.processors = storage.processors or {}
+  storage.by_registration = storage.by_registration or {}
+  storage.open_guis = storage.open_guis or {}
+end
+
+---------------------------------------------------------------------------
+-- Output
+---------------------------------------------------------------------------
+
+local function write_wire(proc, output, values, out_signals)
+  if not (output and output.valid) then return end
+  local cb = output.get_or_create_control_behavior()
+  local section = cb.get_section(1) or cb.add_section()
+  if not section then return end
+  local filters = {}
+  for key, value in pairs(values) do
+    local s = out_signals[key]
+    if s then filters[#filters + 1] = {
+      value = { type = s.type, name = s.name, quality = s.quality, comparator = "=" },
+      min = value,
+    } end
+  end
+  local ok, e = pcall(function() section.filters = filters end)
+  if not ok and proc.vm then
+    proc.vm.status = "error"
+    proc.vm.error = "could not set outputs: " .. tostring(e)
+  end
+end
+
+local function write_outputs(proc, outputs, out_signals)
+  write_wire(proc, proc.out_red, outputs.red, out_signals)
+  write_wire(proc, proc.out_green, outputs.green, out_signals)
+end
+
+local function flush(proc)
+  local vm = proc.vm
+  if vm then
+    if vm.dirty then
+      write_outputs(proc, vm.outputs, vm.out_signals)
+      vm.dirty = false
+    end
+  end
+end
+
+local function clear_outputs(proc)
+  write_outputs(proc, { red = {}, green = {} }, {})
+end
+
+---------------------------------------------------------------------------
+-- Program control
+---------------------------------------------------------------------------
+
+local function compile(source)
+  return compiler.compile(source or "", signals.resolve)
+end
+
+-- The console is kept across Run / Stop / compile errors; only cls() or the
+-- Clear output button empties it.
+-- run = false loads the program stopped (restoring a stopped processor).
+local function start_program(proc, source, run)
+  proc.source = source
+  proc.draft = nil
+  proc.compile_error = nil
+  local lines = gui.console_lines(proc)
+  local prog, err = compile(source)
+  if not prog then
+    proc.vm = nil
+    proc.console = lines
+    proc.compile_error = err
+    clear_outputs(proc)
+    return
+  end
+  proc.vm = vm_mod.new(prog)
+  proc.vm.log = lines
+  proc.console = nil
+  if run == false then
+    proc.vm.status = "halted"
+  else
+    vm_mod.log(proc.vm, vm_mod.stamp(game.tick) .. " started")
+  end
+  clear_outputs(proc)
+end
+
+local function is_running(proc)
+  local vm = proc and proc.vm
+  return vm ~= nil and (vm.status == "running" or vm.status == "waiting")
+end
+
+local function stop_program(proc)
+  if proc.vm and (proc.vm.status == "running" or proc.vm.status == "waiting") then
+    proc.vm.status = "halted"
+    proc.vm.wake_tick = nil
+    vm_mod.log(proc.vm, vm_mod.stamp(game.tick) .. " stopped")
+  end
+  if proc.vm then
+    proc.vm.outputs, proc.vm.out_signals = { red = {}, green = {} }, {}
+    proc.vm.dirty = false
+  end
+  clear_outputs(proc)
+end
+
+local function deep_equal(a, b)
+  if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+  for k, v in pairs(a) do
+    if not deep_equal(v, b[k]) then return false end
+  end
+  for k in pairs(b) do
+    if a[k] == nil then return false end
+  end
+  return true
+end
+
+-- After a mod update: recompile from source. Keep running state if the
+-- compiled program is identical, otherwise restart it.
+local function recompile_after_update(proc)
+  if not proc.vm and not proc.compile_error then return end
+  local prog, err = compile(proc.source)
+  if not prog then
+    proc.vm = nil
+    proc.compile_error = err
+    clear_outputs(proc)
+    return
+  end
+  proc.compile_error = nil
+  local vm = proc.vm
+  if vm and vm.version == prog.version and deep_equal(vm.code, prog.code) and deep_equal(vm.consts, prog.consts) then
+    return
+  end
+  local was_running = vm and (vm.status == "running" or vm.status == "waiting")
+  proc.vm = vm_mod.new(prog)
+  if not was_running then proc.vm.status = "halted" end
+  vm_mod.log(proc.vm, vm_mod.stamp(game.tick) .. " program reloaded after mod update")
+  clear_outputs(proc)
+end
+
+---------------------------------------------------------------------------
+-- Entity lifecycle
+---------------------------------------------------------------------------
+
+local function make_output(main, main_connector, out_connector)
+  local output = main.surface.create_entity({
+    name = OUTPUT,
+    position = main.position,
+    force = main.force,
+    create_build_effect_smoke = false,
+  })
+  output.destructible = false
+  main.get_wire_connector(main_connector, true)
+    .connect_to(output.get_wire_connector(out_connector, true), false, defines.wire_origin.script)
+  return output
+end
+
+-- One hidden constant combinator per output wire, so red and green can differ.
+-- Also migrates processors from 0.1.0, which had a single one wired to both.
+local function ensure_outputs(proc)
+  local main = proc.entity
+  if not (main and main.valid) then return end
+  if proc.output then
+    if proc.output.valid then proc.output.destroy() end
+    proc.output = nil
+  end
+  if not (proc.out_red and proc.out_red.valid) then
+    proc.out_red = make_output(main, W.combinator_output_red, W.circuit_red)
+  end
+  if not (proc.out_green and proc.out_green.valid) then
+    proc.out_green = make_output(main, W.combinator_output_green, W.circuit_green)
+  end
+end
+
+-- Programs of removed processors, by position. Used only for the ghosts that
+-- death and undo create, never for ghosts a player places later.
+local REMEMBER_TICKS = 60 * 60 * 60
+
+local function pos_key(surface_index, position)
+  return surface_index .. ":" .. position.x .. "," .. position.y
+end
+
+local function remember_removed(entity)
+  local proc = storage.processors[entity.unit_number]
+  if not (proc and proc.source and proc.source ~= "") then return nil end
+  storage.removed = storage.removed or {}
+  for k, r in pairs(storage.removed) do
+    if game.tick - r.tick > REMEMBER_TICKS then storage.removed[k] = nil end
+  end
+  local stopped = not is_running(proc)
+  storage.removed[pos_key(entity.surface_index, entity.position)] = { source = proc.source, stopped = stopped, tick = game.tick }
+  return proc.source, stopped
+end
+
+local function remembered(surface_index, position)
+  local r = storage.removed and storage.removed[pos_key(surface_index, position)]
+  if r and game.tick - r.tick <= REMEMBER_TICKS then return r.source, r.stopped end
+end
+
+local function tag_ghost(ghost, source, stopped)
+  if not (ghost and ghost.valid and source) then return end
+  local tags = ghost.tags or {}
+  if tags[TAG] then return end
+  tags[TAG] = source
+  tags[TAG_STOPPED] = stopped or nil
+  ghost.tags = tags
+end
+
+local function on_built(event)
+  local entity = event.entity or event.destination
+  if not (entity and entity.valid) then return end
+  if entity.name == OUTPUT then
+    -- clone_area copies the hidden outputs too; the cloned processor makes its own
+    if event.source then entity.destroy() end
+    return
+  end
+  if entity.name ~= MAIN then return end
+
+  local reg = script.register_on_object_destroyed(entity)
+  storage.by_registration[reg] = entity.unit_number
+  local proc = {
+    entity = entity,
+    source = "",
+    vm = nil,
+  }
+  storage.processors[entity.unit_number] = proc
+  ensure_outputs(proc)
+
+  local source = event.tags and event.tags[TAG]
+  local stopped = event.tags and event.tags[TAG_STOPPED]
+  if event.source and event.source.valid then
+    local src_proc = storage.processors[event.source.unit_number]
+    source = src_proc and src_proc.source
+    stopped = not is_running(src_proc)
+  end
+  if type(source) == "string" and source ~= "" then
+    start_program(proc, source, not stopped)
+  end
+end
+
+local function on_destroyed(event)
+  local unit = storage.by_registration[event.registration_number]
+  if not unit then return end
+  storage.by_registration[event.registration_number] = nil
+  local proc = storage.processors[unit]
+  storage.processors[unit] = nil
+  if proc then
+    for _, field in ipairs({ "output", "out_red", "out_green" }) do
+      local e = proc[field]
+      if e and e.valid then e.destroy() end
+    end
+  end
+  for player_index, u in pairs(storage.open_guis) do
+    if u == unit then
+      local player = game.get_player(player_index)
+      if player then gui.close(player) end
+    end
+  end
+end
+
+local function on_entity_died(event)
+  local entity = event.entity
+  if entity and entity.valid and entity.name == MAIN then remember_removed(entity) end
+end
+
+local function on_post_entity_died(event)
+  if event.prototype and event.prototype.name == MAIN and event.ghost then
+    tag_ghost(event.ghost, remembered(event.surface_index, event.position))
+  end
+end
+
+-- Mined by a player: also tag the undo action so undo rebuilds the program.
+local function on_mined(event)
+  local entity = event.entity
+  if not (entity and entity.valid and entity.name == MAIN) then return end
+  local source, stopped = remember_removed(entity)
+  if not (source and event.player_index) then return end
+  local player = game.get_player(event.player_index)
+  local pos = entity.position
+  pcall(function()
+    local stack = player.undo_redo_stack
+    if stack.get_undo_item_count() == 0 then return end
+    for ai, action in ipairs(stack.get_undo_item(1)) do
+      local t = action.target
+      if action.type == "removed-entity" and t and t.name == MAIN and t.position
+          and math.abs(t.position.x - pos.x) < 0.01 and math.abs(t.position.y - pos.y) < 0.01 then
+        stack.set_undo_tag(1, ai, TAG, source)
+        if stopped then stack.set_undo_tag(1, ai, TAG_STOPPED, true) end
+      end
+    end
+  end)
+end
+
+-- Undo of a mined processor: give the ghost it recreates the program (if the
+-- undo tag set in on_mined didn't already).
+local function on_undo_applied(event)
+  for _, action in pairs(event.actions or {}) do
+    local t = action.target
+    if action.type == "removed-entity" and t and t.name == MAIN and t.position then
+      local surface = game.get_surface(action.surface_index or 1)
+      if surface then
+        for _, ghost in pairs(surface.find_entities_filtered({ ghost_name = MAIN, position = t.position, radius = 0.5 })) do
+          tag_ghost(ghost, remembered(surface.index, ghost.position))
+        end
+      end
+    end
+  end
+end
+
+local function on_player_removed(event)
+  local i = event.player_index
+  storage.open_guis[i] = nil
+  for _, key in ipairs({ "editor_prev", "console_follow", "pending_scroll" }) do
+    if storage[key] then storage[key][i] = nil end
+  end
+end
+
+local function on_settings_pasted(event)
+  local src, dst = event.source, event.destination
+  if not (src.valid and dst.valid and src.name == MAIN and dst.name == MAIN) then return end
+  local sp, dp = storage.processors[src.unit_number], storage.processors[dst.unit_number]
+  if sp and dp then start_program(dp, sp.source, is_running(sp)) end
+end
+
+local function on_setup_blueprint(event)
+  local ok, mapping = pcall(function() return event.mapping.get() end)
+  if not ok or not mapping then return end
+  local bp = event.stack or event.record
+  if not bp then
+    local player = game.get_player(event.player_index)
+    if player.blueprint_to_setup and player.blueprint_to_setup.valid_for_read then
+      bp = player.blueprint_to_setup
+    elseif player.cursor_stack and player.cursor_stack.valid_for_read and player.cursor_stack.is_blueprint then
+      bp = player.cursor_stack
+    end
+  end
+  if not bp then return end
+  for index, entity in pairs(mapping) do
+    if entity.valid and entity.name == MAIN then
+      local proc = storage.processors[entity.unit_number]
+      if proc and proc.source ~= "" then
+        pcall(bp.set_blueprint_entity_tag, index, TAG, proc.source)
+        if not is_running(proc) then pcall(bp.set_blueprint_entity_tag, index, TAG_STOPPED, true) end
+      end
+    end
+  end
+end
+
+---------------------------------------------------------------------------
+-- Tick
+---------------------------------------------------------------------------
+
+local function make_host(entity)
+  return {
+    read = function(wire, signal)
+      if wire == "red" then
+        return entity.get_signal(signal, W.combinator_input_red)
+      elseif wire == "green" then
+        return entity.get_signal(signal, W.combinator_input_green)
+      end
+      return int32.wrap(entity.get_signal(signal, W.combinator_input_red, W.combinator_input_green))
+    end,
+    read_all = function(wire)
+      if wire == "red" then
+        return entity.get_signals(W.combinator_input_red)
+      elseif wire == "green" then
+        return entity.get_signals(W.combinator_input_green)
+      end
+      return entity.get_signals(W.combinator_input_red, W.combinator_input_green)
+    end,
+    resolve = signals.resolve,
+    signal_name = signals.name_of,
+    tick = function() return game.tick end,
+  }
+end
+
+local function on_tick(event)
+  local budget = settings.global["macroprocessor-instructions-per-tick"].value
+  local now = event.tick
+  for unit, proc in pairs(storage.processors) do
+    local entity = proc.entity
+    local vm = proc.vm
+    if vm and entity.valid then
+      vm_mod.wake(vm, now)
+      if vm.status == "running" then
+        proc.no_power = entity.status == defines.entity_status.no_power
+        if not proc.no_power then
+          local ok, e = pcall(vm_mod.run, vm, make_host(entity), budget)
+          if not ok then
+            vm.status = "error"
+            vm.error = "internal: " .. tostring(e)
+            vm_mod.log(vm, vm_mod.stamp(now) .. " error: " .. vm.error)
+          end
+        end
+      end
+      flush(proc)
+    end
+  end
+
+  gui.run_pending_scrolls(now)
+  if now % GUI_REFRESH_TICKS == 0 then
+    for player_index, unit in pairs(storage.open_guis) do
+      local player = game.get_player(player_index)
+      local proc = storage.processors[unit]
+      if player and proc then gui.refresh(player, proc) end
+    end
+  end
+end
+
+---------------------------------------------------------------------------
+-- GUI events
+---------------------------------------------------------------------------
+
+local function on_gui_opened(event)
+  local entity = event.entity
+  if not (entity and entity.valid and entity.name == MAIN) then return end
+  local player = game.get_player(event.player_index)
+  local proc = storage.processors[entity.unit_number]
+  if not proc then
+    player.opened = nil
+    return
+  end
+  gui.open(player, entity.unit_number, proc)
+end
+
+-- Unsaved editor text is kept as a draft; proc.source stays the program that
+-- last ran, which is what blueprints, copy/paste and mod updates use.
+local function save_draft(player)
+  local unit = storage.open_guis[player.index]
+  local proc = unit and storage.processors[unit]
+  local text = gui.source_text(player)
+  if proc and text then
+    if text == proc.source then proc.draft = nil else proc.draft = text end
+  end
+end
+
+-- Run one console line against the current inputs in a throwaway VM.
+-- A bare expression is printed, like a Python REPL.
+local CONSOLE_BUDGET = 10000
+local NO_WRAP = { help = true, print = true, wait = true, halt = true, clear = true, cls = true,
+  ["for"] = true, ["while"] = true, ["if"] = true, ["def"] = true, del = true }
+
+local function console_log(proc, line)
+  vm_mod.append(gui.console_lines(proc), line)
+end
+
+local function run_console(proc, line)
+  if line:match("^%s*$") then return end
+  console_log(proc, ">>> " .. line)
+  local first = line:match("^%s*([%a_][%w_]*)")
+  local prog, err
+  if not (first and NO_WRAP[first]) then
+    prog = compile("_repl(" .. line .. ")")
+  end
+  if not prog then prog, err = compile(line) end
+  if not prog then
+    console_log(proc, (err:gsub("^1:", "col ")))
+    return
+  end
+  local scratch = vm_mod.new(prog)
+  scratch.log = gui.console_lines(proc) -- prints and cls() act on the real console
+  vm_mod.run(scratch, make_host(proc.entity), CONSOLE_BUDGET)
+  if scratch.status == "running" then
+    console_log(proc, "(stopped after " .. CONSOLE_BUDGET .. " instructions)")
+  elseif scratch.status == "waiting" then
+    console_log(proc, "(wait() ends a console line)")
+  end
+end
+
+local function on_gui_confirmed(event)
+  local el = event.element
+  if not (el and el.valid and el.name == "mp_console_input") then return end
+  local player = game.get_player(event.player_index)
+  local unit = storage.open_guis[player.index]
+  local proc = unit and storage.processors[unit]
+  if not (proc and proc.entity.valid) then return end
+  local ok, e = pcall(run_console, proc, el.text)
+  if not ok then vm_mod.append(gui.console_lines(proc), "internal error: " .. tostring(e)) end
+  el.text = ""
+  el.focus()
+  gui.refresh(player, proc)
+end
+
+local function on_gui_text_changed(event)
+  local el = event.element
+  if el and el.valid and el.name == "mp_code" then
+    gui.on_text_changed(game.get_player(event.player_index), el)
+  end
+end
+
+local function on_gui_closed(event)
+  local el = event.element
+  if el and el.valid and el.name == gui.FRAME then
+    local player = game.get_player(event.player_index)
+    save_draft(player)
+    gui.close(player)
+  end
+end
+
+local function on_gui_click(event)
+  local el = event.element
+  if not (el and el.valid) then return end
+  local action = el.tags and el.tags.mp_action
+  if not action then return end
+  local player = game.get_player(event.player_index)
+  local unit = storage.open_guis[player.index]
+  local proc = unit and storage.processors[unit]
+  if action == "close" then
+    save_draft(player)
+    gui.close(player)
+    return
+  end
+  if action == "scroll_end" then
+    gui.set_following(player, not gui.following(player))
+    if proc then gui.refresh(player, proc) end
+    return
+  end
+  if not proc then return end
+  if action == "run" then
+    start_program(proc, gui.source_text(player) or proc.source)
+  elseif action == "stop" then
+    save_draft(player)
+    stop_program(proc)
+  end
+  gui.refresh(player, proc)
+end
+
+---------------------------------------------------------------------------
+-- Registration
+---------------------------------------------------------------------------
+
+script.on_init(init_storage)
+script.on_configuration_changed(function()
+  init_storage()
+  -- editors saved open were built by the old version: close them so they reopen with the new layout
+  for _, player in pairs(game.players) do gui.close(player) end
+  for _, proc in pairs(storage.processors) do
+    ensure_outputs(proc)
+    recompile_after_update(proc)
+  end
+end)
+
+local filter = { { filter = "name", name = MAIN } }
+script.on_event(defines.events.on_built_entity, on_built, filter)
+script.on_event(defines.events.on_robot_built_entity, on_built, filter)
+script.on_event(defines.events.on_space_platform_built_entity, on_built, filter)
+script.on_event(defines.events.script_raised_built, on_built, filter)
+script.on_event(defines.events.script_raised_revive, on_built, filter)
+script.on_event(defines.events.on_entity_cloned, on_built,
+  { { filter = "name", name = MAIN }, { filter = "name", name = OUTPUT, mode = "or" } })
+script.on_event(defines.events.on_entity_died, on_entity_died, filter)
+script.on_event(defines.events.on_post_entity_died, on_post_entity_died,
+  { { filter = "type", type = "arithmetic-combinator" } })
+script.on_event(defines.events.on_player_mined_entity, on_mined, filter)
+script.on_event(defines.events.on_robot_mined_entity, on_mined, filter)
+script.on_event(defines.events.on_space_platform_mined_entity, on_mined)
+script.on_event(defines.events.on_player_removed, on_player_removed)
+script.on_event(defines.events.on_undo_applied, on_undo_applied)
+script.on_event(defines.events.on_object_destroyed, on_destroyed)
+script.on_event(defines.events.on_entity_settings_pasted, on_settings_pasted)
+script.on_event(defines.events.on_player_setup_blueprint, on_setup_blueprint)
+script.on_event(defines.events.on_tick, on_tick)
+script.on_event(defines.events.on_gui_opened, on_gui_opened)
+script.on_event(defines.events.on_gui_closed, on_gui_closed)
+
+script.on_event(defines.events.on_gui_click, on_gui_click)
+script.on_event(defines.events.on_gui_confirmed, on_gui_confirmed)
+script.on_event(defines.events.on_gui_text_changed, on_gui_text_changed)
+
+-- Remote interface (scripting / automated tests).
+remote.add_interface("macroprocessor", {
+  -- Compile and start a program on the processor with this unit number.
+  -- Returns nil on success or the compile error.
+  set_source = function(unit, source)
+    local proc = storage.processors[unit]
+    if not proc then return "no macroprocessor " .. tostring(unit) end
+    start_program(proc, source)
+    return proc.compile_error
+  end,
+  get_state = function(unit)
+    local proc = storage.processors[unit]
+    if not proc then return nil end
+    local vm = proc.vm
+    return {
+      source = proc.source,
+      compile_error = proc.compile_error,
+      status = vm and vm.status,
+      error = vm and vm.error,
+      outputs = vm and vm.outputs,
+      log = gui.console_lines(proc),
+    }
+  end,
+  stop = function(unit)
+    local proc = storage.processors[unit]
+    if proc then stop_program(proc) end
+  end,
+  console = function(unit, line)
+    local proc = storage.processors[unit]
+    if not proc then return end
+    local ok, e = pcall(run_console, proc, line)
+    if not ok then vm_mod.append(gui.console_lines(proc), "internal error: " .. tostring(e)) end
+  end,
+})

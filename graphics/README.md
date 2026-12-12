@@ -1,0 +1,12 @@
+# Graphics
+
+The Macroprocessor reuses the vanilla arithmetic-combinator body (sprites, shadow, wire points,
+activity LEDs) from `__base__`, optionally tinted (`BODY_TINT` in `prototypes/graphics.lua`), and
+layers its own art on top. No vanilla PNGs are shipped here.
+
+- `entity/macroprocessor-display.png`: 30x22 dot-matrix `>_`, drawn as glow in place of every
+  arithmetic operator symbol (only visible while powered).
+- `icons/macroprocessor-overlay.png`: 64px icon with 32/16/8 mipmaps, layered on the vanilla icon.
+
+Both are generated: `python graphics/generate.py` (needs Pillow). Wiring is in
+`prototypes/graphics.lua`; set `USE_CUSTOM = false` there to go back to the tinted placeholder.

@@ -1,0 +1,731 @@
+-- AST -> flat stack-machine code. See docs/language-spec.md section 7.
+--
+-- compile(source, resolve_signal) returns a program table:
+--   { version, code = {{op, a, b, c}, ...}, lines = {...}, consts = {...},
+--     var_names = {...}, functions = {{name, entry, nparams, nlocals, local_names}...} }
+-- or nil, "line:col: message".
+--
+-- resolve_signal(str) -> key, SignalID   or   nil, error message
+-- consts[i] = { key = "item:iron-plate@normal", signal = SignalID }
+
+local lexer = require("script.lexer")
+local parser = require("script.parser")
+local help = require("script.help")
+local builtins = require("script.builtins")
+local err = lexer.err
+
+local M = {}
+
+M.VERSION = 4
+
+M.MAX_ARGS = 32
+
+-- compile-time handled builtins
+local SPECIAL = { wait = true, halt = true, help = true, clear = true }
+
+local RESERVED = { input = true, output = true, math = true }
+
+local function is_builtin(name)
+  return SPECIAL[name] or builtins.FUNCS[name] ~= nil
+end
+
+local function err_at(n, msg) err(n.line, n.col, msg) end
+
+---------------------------------------------------------------------------
+-- Name collection
+---------------------------------------------------------------------------
+
+local function add_target_names(t, set)
+  if t.k == "name" then
+    set[t.name] = true
+  elseif t.k == "tuple" or t.k == "list" then
+    for _, item in ipairs(t.items) do add_target_names(item, set) end
+  end
+end
+
+-- Walk any AST table, collecting assigned names; doesn't descend into defs.
+local function collect(node, set, globals_decl)
+  if type(node) ~= "table" then return end
+  local k = node.k
+  if k == "def" then return end
+  if k == "assign" then
+    for _, t in ipairs(node.targets) do add_target_names(t, set) end
+  elseif k == "aug" or k == "for" then
+    add_target_names(node.target, set)
+  elseif k == "comp" then
+    for _, g in ipairs(node.gens) do add_target_names(g.target, set) end
+  elseif k == "global" and globals_decl then
+    for _, n in ipairs(node.names) do globals_decl[n] = true end
+  end
+  for key, v in pairs(node) do
+    if type(v) == "table" and key ~= "paren" then collect(v, set, globals_decl) end
+  end
+end
+
+---------------------------------------------------------------------------
+-- Compiler
+---------------------------------------------------------------------------
+
+local function compile_ast(ast, resolve_signal)
+  local code, lines, consts = {}, {}, {}
+  local const_index = {}
+  local gslots, gnames = {}, {}
+
+  -- functions
+  local funcs, func_index = {}, {}
+  for _, s in ipairs(ast) do
+    if s.k == "def" then
+      if func_index[s.name] then err_at(s, "function '" .. s.name .. "' is defined twice") end
+      if RESERVED[s.name] or is_builtin(s.name) then err_at(s, "'" .. s.name .. "' is a built-in name") end
+      funcs[#funcs + 1] = { name = s.name, node = s }
+      func_index[s.name] = #funcs
+    end
+  end
+
+  -- global names: assigned at top level, or declared global in a function
+  local assigned_global = {}
+  collect(ast, assigned_global)
+  for _, f in ipairs(funcs) do
+    local decl, assigned = {}, {}
+    collect(f.node.body, assigned, decl)
+    for name in pairs(decl) do
+      if assigned[name] then assigned_global[name] = true end
+    end
+    f.global_decl = decl
+  end
+  for name in pairs(assigned_global) do
+    if func_index[name] then
+      err(1, 1, "'" .. name .. "' is both a function and a variable")
+    end
+  end
+
+  local cur_line = 1
+  local function emit(op, a, b, c)
+    code[#code + 1] = { op, a, b, c }
+    lines[#code] = cur_line
+    return #code
+  end
+  local function here() return #code + 1 end
+  local function patch(at, target) code[at][2] = target end
+
+  local function gslot(name)
+    local s = gslots[name]
+    if not s then
+      s = #gnames + 1
+      gslots[name] = s
+      gnames[s] = name
+    end
+    return s
+  end
+
+  local function const_of(signal_str, n)
+    local key, sig = resolve_signal(signal_str)
+    if not key then err_at(n, sig or ("unknown signal '" .. signal_str .. "'")) end
+    local i = const_index[key]
+    if not i then
+      i = #consts + 1
+      consts[i] = { key = key, signal = sig }
+      const_index[key] = i
+    end
+    return i
+  end
+
+  -- current scope: nil at top level, else { locals = {name -> slot}, names = {}, globals = {} }
+  local scope = nil
+
+  local function check_name_usable(name, n)
+    if RESERVED[name] then err_at(n, "'" .. name .. "' is a reserved name") end
+    if func_index[name] then err_at(n, "'" .. name .. "' is a function; call it with " .. name .. "(...)") end
+    if is_builtin(name) then err_at(n, "'" .. name .. "' is a built-in function; call it with " .. name .. "(...)") end
+  end
+
+  local function load_name(n)
+    local name = n.name
+    if scope and scope.locals[name] and not scope.globals[name] then
+      emit("LOAD_L", scope.locals[name])
+      return
+    end
+    if assigned_global[name] then
+      emit("LOAD_G", gslot(name))
+      return
+    end
+    check_name_usable(name, n)
+    err_at(n, "name '" .. name .. "' is never assigned")
+  end
+
+  local function store_name(n)
+    local name = n.name
+    check_name_usable(name, n)
+    if scope and scope.locals[name] and not scope.globals[name] then
+      emit("STORE_L", scope.locals[name])
+    else
+      emit("STORE_G", gslot(name))
+    end
+  end
+
+  local expr, scalar_ctx
+  local store_target
+
+  local function kwargs_table(kwargs)
+    local names = {}
+    for i, kw in ipairs(kwargs) do names[i] = kw.name end
+    return names
+  end
+
+  local function call(n)
+    local f = n.func
+    local args, kwargs = n.args, n.kwargs
+    if #args + #kwargs > M.MAX_ARGS then err_at(n, "too many arguments") end
+
+    if f.k == "name" then
+      local name = f.name
+      -- user function
+      local fi = func_index[name]
+      if fi then
+        local fn = funcs[fi].node
+        local params = fn.params
+        if #args > #params then
+          err_at(n, name .. "() takes " .. #params .. " argument(s), got " .. #args)
+        end
+        local given = {}
+        for i, a in ipairs(args) do given[i] = a end
+        for _, kw in ipairs(kwargs) do
+          local found
+          for i, prm in ipairs(params) do
+            if prm.name == kw.name then found = i end
+          end
+          if not found then err_at(kw, name .. "() got an unexpected keyword argument '" .. kw.name .. "'") end
+          if given[found] then err_at(kw, name .. "() got multiple values for argument '" .. kw.name .. "'") end
+          given[found] = kw.value
+        end
+        for i, prm in ipairs(params) do
+          if given[i] then
+            expr(given[i])
+          elseif prm.default then
+            -- defaults see top-level names, not the caller's locals (like Python)
+            local saved = scope
+            scope = nil
+            expr(prm.default)
+            scope = saved
+          else
+            err_at(n, name .. "() missing argument '" .. prm.name .. "'")
+          end
+        end
+        cur_line = n.line
+        emit("CALLF", fi, #params)
+        return
+      end
+      if scope and scope.locals[name] or assigned_global[name] then
+        err_at(n, "'" .. name .. "' is a variable, not a function")
+      end
+      if name == "wait" then
+        if #kwargs > 0 or #args > 1 then err_at(n, "wait() takes at most 1 argument") end
+        if args[1] then expr(args[1]) else emit("PUSH", 1) end
+        cur_line = n.line
+        emit("WAIT")
+        return
+      elseif name == "halt" then
+        if #args > 0 or #kwargs > 0 then err_at(n, "halt() takes no arguments") end
+        emit("HALT")
+        return
+      elseif name == "help" then
+        if #args > 1 or #kwargs > 0 then err_at(n, "help() takes at most 1 argument") end
+        local topic
+        local a = args[1]
+        if a then
+          if a.k == "name" then topic = a.name
+          elseif a.k == "str" then topic = a.value
+          elseif a.k == "port" or a.k == "sig" then topic = a.side
+          elseif a.k == "attr" and a.obj.k == "name" then topic = a.obj.name .. "." .. a.name
+          else err_at(a, "help() takes a name, e.g. help(wait) or help(\"for\")") end
+        end
+        cur_line = n.line
+        emit("PUSH", help.get(topic))
+        emit("CALL", "_print_raw", 1)
+        return
+      elseif name == "clear" then
+        if #args ~= 1 or #kwargs > 0 then err_at(n, "clear() takes 1 argument, e.g. clear(output)") end
+        local a = args[1]
+        if a.k == "port" then
+          if a.side ~= "output" then err_at(a, "only output can be cleared") end
+          cur_line = n.line
+          emit("CLEAR_OUT", a.chan)
+          return
+        end
+        expr(a)
+        cur_line = n.line
+        emit("CALLM", "clear", 0)
+        return
+      end
+      local spec = builtins.FUNCS[name]
+      if not spec then err_at(f, "unknown function '" .. name .. "'") end
+      for _, a in ipairs(args) do expr(a) end
+      for _, kw in ipairs(kwargs) do expr(kw.value) end
+      cur_line = n.line
+      emit("CALL", name, #args, #kwargs > 0 and kwargs_table(kwargs) or nil)
+      return
+    end
+
+    if f.k == "attr" then
+      if f.obj.k == "name" and f.obj.name == "math" then
+        local fname = "math." .. f.name
+        if not builtins.FUNCS[fname] then err_at(f, "math has no function '" .. f.name .. "'") end
+        for _, a in ipairs(args) do expr(a) end
+        if #kwargs > 0 then err_at(n, "math functions take no keyword arguments") end
+        cur_line = n.line
+        emit("CALL", fname, #args)
+        return
+      end
+      expr(f.obj)
+      for _, a in ipairs(args) do expr(a) end
+      for _, kw in ipairs(kwargs) do expr(kw.value) end
+      cur_line = n.line
+      emit("CALLM", f.name, #args, #kwargs > 0 and kwargs_table(kwargs) or nil)
+      return
+    end
+    err_at(n, "this can't be called")
+  end
+
+  -- comprehension: container on stack, then nested for/if, then add
+  -- f"..." -> each part as a string, then joined
+  local function fstring(parts, n)
+    for _, part in ipairs(parts) do
+      if part.lit then
+        emit("PUSH", part.lit)
+      else
+        expr(part.e)
+        cur_line = n.line
+        if part.conv == "r" then emit("CALL", "repr", 1)
+        elseif part.conv == "s" then emit("CALL", "str", 1) end
+        if part.spec then
+          fstring(part.spec, n)
+          cur_line = n.line
+          emit("CALL", "format", 2)
+        elseif part.conv == nil then
+          emit("CALL", "str", 1)
+        end
+      end
+    end
+    cur_line = n.line
+    if #parts ~= 1 or not parts[1].lit then emit("CALL", "_join", #parts) end
+  end
+
+  local function comprehension(n)
+    local kind = n.kind
+    cur_line = n.line
+    emit(kind == "list" and "BUILD_LIST" or (kind == "set" and "BUILD_SET" or "BUILD_DICT"), 0)
+    local exits = {}
+    local starts = {}
+    for gi, g in ipairs(n.gens) do
+      expr(g.iter)
+      cur_line = n.line
+      emit("GETITER")
+      starts[gi] = here()
+      exits[gi] = emit("FORITER", 0)
+      store_target(g.target)
+      for _, c in ipairs(g.conds) do
+        expr(c)
+        emit("JZ", starts[gi])
+      end
+    end
+    local depth = #n.gens + 1
+    if kind == "dict" then
+      expr(n.key)
+      expr(n.val)
+      cur_line = n.line
+      emit("MAP_ADD", depth)
+    else
+      expr(n.elt)
+      cur_line = n.line
+      emit(kind == "list" and "LIST_APPEND" or "SET_ADD", depth)
+    end
+    for gi = #n.gens, 1, -1 do
+      emit("JMP", starts[gi])
+      patch(exits[gi], here())
+    end
+  end
+
+  expr = function(n)
+    cur_line = n.line
+    local k = n.k
+    if k == "int" or k == "str" or k == "bool" then
+      emit("PUSH", n.value)
+    elseif k == "float" then
+      emit("PUSH", { t = "float", v = n.value })
+    elseif k == "none" then
+      emit("PUSH_NONE")
+    elseif k == "name" then
+      if n.name == "math" then err_at(n, "use math.something, e.g. math.sqrt(x) or math.pi") end
+      load_name(n)
+    elseif k == "port" then
+      emit("VREAD", n.side == "output" and ("out_" .. n.chan) or n.chan)
+    elseif k == "sig" then
+      if n.signal then
+        local c = const_of(n.signal, n)
+        if n.side == "output" then emit("OUT_READ", c, n.chan) else emit("READ", n.chan, c) end
+      else
+        expr(n.key)
+        cur_line = n.line
+        emit(n.side == "output" and "OUT_READ_DYN" or "READ_DYN", n.chan)
+      end
+    elseif k == "bin" then
+      expr(n.l)
+      expr(n.r)
+      cur_line = n.line
+      emit("BIN", n.op)
+    elseif k == "un" then
+      expr(n.e)
+      cur_line = n.line
+      emit("UN", n.op)
+    elseif k == "cmp" then
+      -- a < b < c  ==>  a; b; CMPK <; JZ_KEEP fail; POP; c; CMP <; JMP end; fail: SWAP; POP; end:
+      local ops, xs = n.ops, n.operands
+      expr(xs[1])
+      local fails = {}
+      for i = 1, #ops do
+        expr(xs[i + 1])
+        cur_line = n.line
+        if i < #ops then
+          emit("CMPK", ops[i])
+          fails[#fails + 1] = emit("JZ_KEEP", 0)
+          emit("POP")
+        else
+          emit("CMP", ops[i])
+        end
+      end
+      if #fails > 0 then
+        local jend = emit("JMP", 0)
+        for _, f in ipairs(fails) do patch(f, here()) end
+        emit("SWAP")
+        emit("POP")
+        patch(jend, here())
+      end
+    elseif k == "and" or k == "or" then
+      expr(n.l)
+      cur_line = n.line
+      local j = emit(k == "and" and "JZ_KEEP" or "JNZ_KEEP", 0)
+      emit("POP")
+      expr(n.r)
+      patch(j, here())
+    elseif k == "ifexp" then
+      expr(n.cond)
+      cur_line = n.line
+      local jz = emit("JZ", 0)
+      expr(n.a)
+      local jend = emit("JMP", 0)
+      patch(jz, here())
+      expr(n.b)
+      patch(jend, here())
+    elseif k == "call" then
+      call(n)
+    elseif k == "attr" then
+      if n.obj.k == "name" and n.obj.name == "math" then
+        local v = builtins.MATH_CONSTS[n.name]
+        if v == nil then
+          if builtins.FUNCS["math." .. n.name] then err_at(n, "math." .. n.name .. " is a function; call it") end
+          err_at(n, "math has no attribute '" .. n.name .. "'")
+        end
+        emit("PUSH", { t = "float", v = v })
+      else
+        err_at(n, "attributes are only used for method calls, e.g. items.append(x)")
+      end
+    elseif k == "index" then
+      expr(n.obj)
+      expr(n.index)
+      cur_line = n.line
+      emit("GETITEM")
+    elseif k == "slice" then
+      expr(n.obj)
+      if n.lo then expr(n.lo) else emit("PUSH_NONE") end
+      if n.hi then expr(n.hi) else emit("PUSH_NONE") end
+      if n.step then expr(n.step) else emit("PUSH_NONE") end
+      cur_line = n.line
+      emit("SLICE")
+    elseif k == "list" or k == "tuple" or k == "set" then
+      for _, item in ipairs(n.items) do expr(item) end
+      cur_line = n.line
+      emit(k == "list" and "BUILD_LIST" or (k == "tuple" and "BUILD_TUPLE" or "BUILD_SET"), #n.items)
+    elseif k == "dict" then
+      for i = 1, #n.keys do
+        expr(n.keys[i])
+        expr(n.vals[i])
+      end
+      cur_line = n.line
+      emit("BUILD_DICT", #n.keys)
+    elseif k == "comp" then
+      comprehension(n)
+    elseif k == "fstr" then
+      fstring(n.parts, n)
+    else
+      err_at(n, "internal: unknown expression " .. tostring(k))
+    end
+  end
+
+  -- Store the value on top of the stack into target t.
+  store_target = function(t)
+    cur_line = t.line
+    local k = t.k
+    if k == "name" then
+      store_name(t)
+    elseif k == "index" then
+      expr(t.obj)
+      expr(t.index)
+      cur_line = t.line
+      emit("SETITEM")
+    elseif k == "slice" then
+      if t.step then err_at(t, "assigning to a slice with a step is not supported") end
+      expr(t.obj)
+      if t.lo then expr(t.lo) else emit("PUSH_NONE") end
+      if t.hi then expr(t.hi) else emit("PUSH_NONE") end
+      cur_line = t.line
+      emit("SETSLICE")
+    elseif k == "sig" then
+      if t.signal then
+        emit("WRITE", const_of(t.signal, t), t.chan)
+      else
+        expr(t.key)
+        cur_line = t.line
+        emit("WRITE_DYN", t.chan)
+      end
+    elseif k == "port" then
+      emit("VWRITE", t.chan)
+    elseif k == "tuple" or k == "list" then
+      emit("UNPACK", #t.items)
+      for _, item in ipairs(t.items) do store_target(item) end
+    else
+      err_at(t, "cannot assign to this expression")
+    end
+  end
+
+  local loops = {} -- stack of { kind, start, breaks = {} }
+  local block
+
+  local function statement(s)
+    cur_line = s.line
+    local k = s.k
+    if k == "assign" then
+      expr(s.value)
+      for i, t in ipairs(s.targets) do
+        if i < #s.targets then emit("DUP") end
+        store_target(t)
+      end
+    elseif k == "aug" then
+      local t = s.target
+      if t.k == "name" then
+        load_name(t)
+        expr(s.value)
+        cur_line = s.line
+        emit("BIN_I", s.op)
+        store_name(t)
+      elseif t.k == "index" then
+        expr(t.obj)
+        expr(t.index)
+        emit("DUP2")
+        emit("GETITEM")
+        expr(s.value)
+        cur_line = s.line
+        emit("BIN_I", s.op)
+        emit("ROT3")
+        emit("SETITEM")
+      elseif t.k == "sig" then
+        if t.signal then
+          local c = const_of(t.signal, t)
+          emit("OUT_READ", c, t.chan)
+          expr(s.value)
+          cur_line = s.line
+          emit("BIN", s.op)
+          emit("WRITE", c, t.chan)
+        else
+          expr(t.key)
+          emit("DUP")
+          emit("OUT_READ_DYN", t.chan)
+          expr(s.value)
+          cur_line = s.line
+          emit("BIN", s.op)
+          emit("SWAP")
+          emit("WRITE_DYN", t.chan)
+        end
+      elseif t.k == "port" then
+        emit("VREAD", "out_" .. t.chan)
+        expr(s.value)
+        cur_line = s.line
+        emit("BIN", s.op)
+        emit("VWRITE", t.chan)
+      else
+        err_at(s, "augmented assignment needs a single target")
+      end
+    elseif k == "expr" then
+      expr(s.e)
+      emit("POP")
+    elseif k == "pass" then
+      -- nothing
+    elseif k == "global" then
+      if not scope then err_at(s, "'global' is only used inside a function") end
+    elseif k == "del" then
+      for _, t in ipairs(s.targets) do
+        cur_line = t.line
+        if t.k == "name" then
+          if scope and scope.locals[t.name] and not scope.globals[t.name] then
+            emit("DEL_L", scope.locals[t.name])
+          elseif assigned_global[t.name] then
+            emit("DEL_G", gslot(t.name))
+          else
+            err_at(t, "name '" .. t.name .. "' is never assigned")
+          end
+        else
+          expr(t.obj)
+          expr(t.index)
+          cur_line = t.line
+          emit("DELITEM")
+        end
+      end
+    elseif k == "break" or k == "continue" then
+      local loop = loops[#loops]
+      if not loop then err_at(s, "'" .. k .. "' outside of a loop") end
+      if k == "break" then
+        if loop.kind == "for" then emit("POP") end
+        loop.breaks[#loop.breaks + 1] = emit("JMP", 0)
+      else
+        emit("JMP", loop.start)
+      end
+    elseif k == "return" then
+      if not scope then err_at(s, "'return' outside of a function") end
+      if s.value then expr(s.value) else emit("PUSH_NONE") end
+      cur_line = s.line
+      emit("RET")
+    elseif k == "if" then
+      local ends = {}
+      for i, b in ipairs(s.branches) do
+        expr(b.cond)
+        cur_line = b.cond.line
+        local jz = emit("JZ", 0)
+        block(b.body)
+        if i < #s.branches or s.orelse then
+          ends[#ends + 1] = emit("JMP", 0)
+        end
+        patch(jz, here())
+      end
+      if s.orelse then block(s.orelse) end
+      for _, e in ipairs(ends) do patch(e, here()) end
+    elseif k == "while" then
+      local start = here()
+      local loop = { kind = "while", start = start, breaks = {} }
+      expr(s.cond)
+      cur_line = s.line
+      local jz = emit("JZ", 0)
+      loops[#loops + 1] = loop
+      block(s.body)
+      loops[#loops] = nil
+      cur_line = s.line
+      emit("JMP", start)
+      patch(jz, here())
+      for _, b in ipairs(loop.breaks) do patch(b, here()) end
+    elseif k == "for" then
+      expr(s.iter)
+      cur_line = s.line
+      emit("GETITER")
+      local start = here()
+      local exit = emit("FORITER", 0)
+      local loop = { kind = "for", start = start, breaks = {} }
+      store_target(s.target)
+      loops[#loops + 1] = loop
+      block(s.body)
+      loops[#loops] = nil
+      cur_line = s.line
+      emit("JMP", start)
+      patch(exit, here())
+      for _, b in ipairs(loop.breaks) do patch(b, here()) end
+    elseif k == "def" then
+      -- compiled after the main program
+    else
+      err_at(s, "internal: unknown statement " .. tostring(k))
+    end
+  end
+
+  local nest = 0
+  block = function(stmts)
+    nest = nest + 1
+    for _, s in ipairs(stmts) do
+      if s.k == "def" and (scope or nest > 1) then
+        err_at(s, "functions can only be defined at the top level")
+      end
+      statement(s)
+    end
+    nest = nest - 1
+  end
+
+  -- main program
+  block(ast)
+  emit("HALT")
+
+  -- functions
+  local fn_table = {}
+  for fi, f in ipairs(funcs) do
+    local fn = f.node
+    local assigned = {}
+    collect(fn.body, assigned)
+    local locals, names = {}, {}
+    local function add_local(name, n)
+      if not locals[name] then
+        names[#names + 1] = name
+        locals[name] = #names
+      elseif n then
+        err_at(n, "duplicate parameter '" .. name .. "'")
+      end
+    end
+    for _, prm in ipairs(fn.params) do
+      if RESERVED[prm.name] or is_builtin(prm.name) or func_index[prm.name] then
+        err_at(prm, "'" .. prm.name .. "' can't be used as a parameter name")
+      end
+      if f.global_decl[prm.name] then err_at(prm, "'" .. prm.name .. "' is a parameter and global") end
+      add_local(prm.name, prm)
+    end
+    for name in pairs(assigned) do
+      if not f.global_decl[name] then add_local(name) end
+    end
+    -- sort non-param locals for deterministic slot order
+    local extra = {}
+    for i = #fn.params + 1, #names do extra[#extra + 1] = names[i] end
+    table.sort(extra)
+    for i, name in ipairs(extra) do
+      names[#fn.params + i] = name
+      locals[name] = #fn.params + i
+    end
+    scope = { locals = locals, globals = f.global_decl }
+    cur_line = fn.line
+    local entry = here()
+    block(fn.body)
+    emit("PUSH_NONE")
+    emit("RET")
+    fn_table[fi] = { name = f.name, entry = entry, nparams = #fn.params, nlocals = #names, local_names = names }
+    scope = nil
+  end
+
+  return {
+    version = M.VERSION,
+    code = code,
+    lines = lines,
+    consts = consts,
+    var_names = gnames,
+    functions = fn_table,
+  }
+end
+
+local function format_error(e)
+  if type(e) == "table" and e.compile_error then
+    return e.line .. ":" .. e.col .. ": " .. e.msg
+  end
+  return "internal compiler error: " .. tostring(e)
+end
+
+function M.compile(source, resolve_signal)
+  local ok, result = pcall(function()
+    local tokens = lexer.tokenize(source)
+    local ast = parser.parse(tokens)
+    return compile_ast(ast, resolve_signal)
+  end)
+  if not ok then return nil, format_error(result) end
+  return result
+end
+
+return M
