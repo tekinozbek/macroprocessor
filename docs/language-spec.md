@@ -68,6 +68,10 @@ Supported, with Python semantics:
   inside a `def` keeps a copy of the function's local variables it uses, taken when the lambda is
   made; globals are read live, so a top-level `fact = lambda n: ... fact(n - 1)` recurses. Calling a
   function value takes positional arguments only (defaults of a `def` still apply).
+  Two consequences of the copy: inside a `def`, `[lambda: i for i in range(3)]` gives functions
+  returning 0, 1 and 2 (at top level `i` is a global, so all three return 2), and a lambda can't
+  call itself through a local name (`f = lambda n: f(n - 1)` inside a `def` stops with "'f' had no
+  value yet when this lambda was made"); use a `def` for that.
 - Expressions: `+ - * / // % **`, `& | ^ ~ << >>`, comparisons including chains (`0 < x < 10`),
   `in`, `not in`, `is`, `is not`, `and`/`or` (return an operand), `not`, `x if c else y`,
   indexing `a[i]` (negative ok), slicing `a[lo:hi:step]`, list/dict/set comprehensions
@@ -153,7 +157,8 @@ Also: `len(input)`, `"iron-plate" in input.red`, `input.red.items()/keys()/value
   execution resumes at the same place next tick.
 - `wait(n)` yields immediately and resumes `n` ticks later. `wait()` = next tick.
 - Event waits yield until something happens on the input. The engine checks them once per
-  tick, before the program would run, and the checks cost no steps (see 6.1).
+  tick, before the program would run, and the checks cost no steps, except `wait_change` on a
+  busy wire (see 6.1).
 - **Inputs** reflect the network as of the previous tick (like any combinator).
 - **Outputs** are buffered and flushed to the hidden output combinators (one per output wire)
   once at the end of the processor's slice; they appear on the network the following tick.
@@ -180,11 +185,17 @@ while True:
 
 `wait_until(f, timeout=None)` calls `f()` right away and then once per tick until it returns
 something truthy, and returns that value (`None` on timeout). Its steps count like any other code,
-so keep the function short. `wait_until(lambda: input.A > 5 and input.B == 0)`.
+so keep the function short. `wait_until(lambda: input.A > 5 and input.B == 0)`. The timeout holds
+even if `f()` is still running when it passes (because it is long or is itself waiting): that call
+is abandoned and `wait_until` returns `None`.
 
-The engine-checked waits below cost no steps while waiting.
+The engine-checked waits below cost no steps while waiting. The exception is `wait_change`, which
+reads the whole wire each tick and pays 1 step per 4 signals out of that tick's budget; on a wire
+with more than 4 × (steps per tick) signals it checks less often than every tick.
 
-Each takes an optional `timeout=` in ticks and returns `None` when it runs out. `wire=` (or a
+Each takes an optional `timeout=` in ticks and returns `None` when it runs out. For every wait,
+including `wait_until`, `timeout=0` checks once and returns `None` right away, without yielding,
+if nothing holds. `wire=` (or a
 trailing positional `input`, `input.red`, `input.green`) picks the wire; the default is `input`
 (red + green). A signal is a name string (`"iron-plate"`, `"A"`, computed at run time is fine) or a
 signal reference such as `input.red.A`, which also picks the wire.
@@ -215,10 +226,13 @@ else:
 
 Three mod signals (Signals tab: Macroprocessor run, stop, reset) on the input wires control the
 program. Each acts on the tick it turns non-zero; holding it has no further effect, so the editor's
-Run and Stop buttons still work while one is held.
+Run and Stop buttons still work while one is held. A signal that is already on the wire when the
+processor is built, placed from a blueprint, cloned or brought back by undo doesn't count; it has
+to turn off and on again.
 
 - **run**: starts a stopped, halted or errored program from the top. No effect if it is running.
-- **stop**: stops the program and clears its outputs (like the Stop button).
+- **stop**: stops the program and clears its outputs (like the Stop button), including the outputs
+  a halted or errored program left set.
 - **reset**: restarts the program from the top with variables and outputs cleared, even if it is
   running.
 

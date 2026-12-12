@@ -67,7 +67,8 @@ wait(n=1): pause this program for n game ticks (n >= 1), then continue.
   line up with ticks.]],
   events = [[
 Event waits pause until something happens on the input. They cost no steps
-while waiting. Each takes timeout=ticks and returns None on timeout. wire=
+while waiting (wait_change: 1 step per 4 signals on the wire each tick).
+Each takes timeout=ticks and returns None on timeout (0: check once). wire=
 (or a last argument) picks input, input.red or input.green; default input.
   wait_change()             any input signal changes -> list of (sig, v)
   wait_signal(sig)          that signal's value changes -> (sig, v)
@@ -119,11 +120,13 @@ them in variables, lists and dicts, pass them to other functions.
   sq = lambda x: x * x      sq(4) -> 16
   f = abs; f(-3) -> 3       def'd functions work the same way
 Inside a def, a lambda keeps the values the function's variables had when
-the lambda was made (globals are read live).]],
+the lambda was made (globals are read live). So inside a def a lambda can't
+call itself through a local variable; use a def for recursion.]],
   wait_until = [[
 wait_until(f, timeout=None): call f() every tick until it returns something
 truthy, and return that value (None on timeout, in ticks). Its steps count
-like any other code. Checks right away first.
+like any other code. Checks right away first. The timeout also ends a call
+of f() that is still running.
   wait_until(lambda: input["iron-plate"] > 100)
   v = wait_until(lambda: input.A > 0 and input.A, timeout=600)]],
   reversed = "reversed(seq): a new list in reverse order.",

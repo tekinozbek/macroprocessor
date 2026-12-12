@@ -25,7 +25,7 @@ while True:
 - **Lambdas:** functions are values; `lambda`, `sorted(xs, key=...)`, and
   `wait_until(lambda: input.A > 5 and input.B == 0, timeout=600)`.
 - **Event waits:** `wait_gt("iron-plate", 100)`, `wait_change()`, `wait_any("A", "B")` and friends
-  sleep until the input changes, cost nothing while waiting, take a `timeout=`, and return the
+  sleep until the input changes, cost (almost) nothing while waiting, take a `timeout=`, and return the
   signal and value that fired.
 - **Circuit control:** Macroprocessor run, stop and reset signals on the input start, stop or
   restart the program.

@@ -2,6 +2,7 @@
 -- Open editors: storage.open_guis[player_index] = unit_number
 
 local vm_mod = require("script.vm")
+local signals = require("script.signals")
 local M = {}
 
 local FRAME = "macroprocessor_editor"
@@ -101,10 +102,10 @@ function M.status_text(proc)
   if s == "running" then
     text = "[color=green]Running[/color]"
   elseif s == "waiting" then
-    if vm.until_wait then
+    if vm.wait then
+      text = "[color=green]Running[/color] (waiting for " .. vm_mod.describe_wait(vm.wait, signals.name_of) .. ")"
+    elseif vm.until_wait then
       text = "[color=green]Running[/color] (in wait_until)"
-    elseif vm.wait then
-      text = "[color=green]Running[/color] (waiting for " .. vm_mod.describe_wait(vm.wait) .. ")"
     else
       text = "[color=green]Running[/color] (waiting until tick " .. tostring(vm.wake_tick) .. ")"
     end

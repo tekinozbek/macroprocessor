@@ -1,4 +1,21 @@
 ---------------------------------------------------------------------------------------------------
+Version: 1.2.1
+Date: 2026-12-12
+  Bugfixes:
+    - The circuit stop signal now clears the outputs of a halted or errored program, like the Stop button.
+    - wait_until(f, timeout=) times out even while f() is still running or is itself waiting.
+    - timeout=0 checks once without yielding for every wait (event waits used to wait one tick).
+    - Run, stop and reset signals already on the wire when a processor is built, pasted, cloned or undone
+      no longer count as turning on.
+    - wait_any accepts a trailing wire argument (wait_any("A", "B", input.red)) like the other waits.
+    - An error while checking a wait shows its message instead of "internal: table: ...".
+    - The status line names waited-for signals properly, and shows the event a wait_until's function is
+      waiting on.
+  Changes:
+    - wait_change pays for reading the whole wire (1 step per 4 signals) out of the tick's budget.
+    - Processors with no input wire skip the run/stop/reset signal reads.
+    - Clearer error when a lambda in a def uses a variable that had no value when the lambda was made.
+---------------------------------------------------------------------------------------------------
 Version: 1.2.0
 Date: 2026-12-12
   Features:

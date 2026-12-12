@@ -476,7 +476,14 @@ run_inner = function(vm, host, budget)
     elseif op == "LOAD_L" then
       local v = locals[ins[2]]
       if v == nil then
-        err_out("local variable '" .. vm.functions[frame.fi].local_names[ins[2]] .. "' used before it was assigned")
+        local fd = vm.functions[frame.fi]
+        local name = fd.local_names[ins[2]]
+        if fd.ncaps and ins[2] > fd.nparams and ins[2] <= fd.nparams + fd.ncaps then
+          err_out("'" .. name .. "' had no value yet when this lambda was made (a lambda inside a def copies"
+            .. " the def's variables at that moment)")
+        else
+          err_out("local variable '" .. name .. "' used before it was assigned")
+        end
         return executed
       end
       sp = sp + 1
@@ -1024,6 +1031,14 @@ run_inner = function(vm, host, budget)
       stack[sp] = nil
       sp = sp - 1
       stack[sp] = st
+      if st.deadline then
+        -- tracked so wake() can enforce the timeout while f() is still running (see expire_untils)
+        -- layout: WU_BEGIN, WU_CALL (loop), CALLV, WU_TEST, exit
+        vm.untils = vm.untils or {}
+        local n = #vm.untils + 1
+        vm.untils[n] = { deadline = st.deadline, depth = #frames, sp = sp, loop = pc + 1, exit = pc + 4 }
+        st.ui = n
+      end
       pc = pc + 1
     elseif op == "WU_CALL" then
       stack[sp + 1] = stack[sp].f
@@ -1034,13 +1049,13 @@ run_inner = function(vm, host, budget)
       stack[sp] = nil
       sp = sp - 1
       local st = stack[sp]
-      if truthy(r) then
-        stack[sp] = r
+      local done = truthy(r) or (st.deadline and host.tick() >= st.deadline)
+      if done then
+        stack[sp] = truthy(r) and r or V.none()
         vm.until_wait = nil
-        pc = pc + 1
-      elseif st.deadline and host.tick() >= st.deadline then
-        stack[sp] = V.none()
-        vm.until_wait = nil
+        if st.ui and vm.untils then
+          for j = #vm.untils, st.ui, -1 do vm.untils[j] = nil end
+        end
         pc = pc + 1
       else
         -- check again next tick
@@ -1147,6 +1162,7 @@ run_inner = function(vm, host, budget)
         w.snap = host.read(chan, w.sigs[1].sig) or 0
       end
       local r = M.check_wait(vm, host, w, true)
+      if r == nil and w.deadline and host.tick() >= w.deadline then r = V.none() end -- timeout=0: check once
       if r ~= nil then
         stack[sp] = r
       else
@@ -1224,10 +1240,11 @@ function M.check_wait(vm, host, w, first)
   end
 end
 
-local function describe_wait(w)
+-- namer(key, SignalID) -> string is optional (the GUI passes signals.name_of).
+local function describe_wait(w, namer)
   local names = {}
   for i, s in ipairs(w.sigs or {}) do
-    names[i] = V.name_of and V.name_of(s.key, s.sig) or V.short_signal(s.key)
+    names[i] = namer and namer(s.key, s.sig) or V.short_signal(s.key)
   end
   local what = ({ change = "any input change", power = "full power", signal = "a change of ",
     any = "any of ", lt = "< ", gt = "> ", eq = "== ", neq = "!= " })[w.kind]
@@ -1237,9 +1254,43 @@ local function describe_wait(w)
 end
 M.describe_wait = describe_wait
 
+-- A wait_until with a timeout whose f() is still running when the deadline
+-- passes (f is long, or blocked in another wait) is abandoned: f's frames
+-- and stack are dropped and wait_until returns None. One parked between
+-- checks (waiting in WU_TEST for the next tick) is left to WU_TEST, which
+-- calls f once more on the deadline tick.
+local function expire_untils(vm, now)
+  local us = vm.untils
+  if not us then return end
+  for i = 1, #us do
+    local u = us[i]
+    if now >= u.deadline then
+      local parked = vm.status == "waiting" and not vm.wait and #vm.frames == u.depth and vm.pc == u.loop
+      if not parked then
+        local frames, stack = vm.frames, vm.stack
+        for j = #frames, u.depth + 1, -1 do frames[j] = nil end
+        for j = vm.sp, u.sp + 1, -1 do stack[j] = nil end
+        vm.sp = u.sp
+        stack[u.sp] = V.none()
+        vm.pc = u.exit
+        for j = #us, i, -1 do us[j] = nil end
+        vm.wait, vm.wake_tick, vm.until_wait = nil, nil, nil
+        vm.status = "running"
+        return
+      end
+    end
+  end
+end
+
 -- Called each tick before run(): wakes a waiting VM when its time has come
--- or its event fired. Event checks need `host` and cost no steps.
-function M.wake(vm, now, host)
+-- or its event fired, and enforces wait_until timeouts. Event checks need
+-- `host`. They cost no steps, except that wait_change pays for reading the
+-- whole wire (1 step per 4 signals) out of this tick's `budget`: a check
+-- that costs more than the budget leaves debt, and checks are skipped until
+-- it is paid off. Without `budget` (tests) checks are free.
+function M.wake(vm, now, host, budget)
+  if vm.status ~= "running" and vm.status ~= "waiting" then return end
+  expire_untils(vm, now)
   if vm.status ~= "waiting" then return end
   local w = vm.wait
   if not w then
@@ -1250,8 +1301,26 @@ function M.wake(vm, now, host)
     return
   end
   if not host then return end
-  local r = M.check_wait(vm, host, w, false)
-  V.ops = 0 -- event checks are free
+  local r
+  if budget and (vm.debt or 0) >= budget then
+    vm.debt = vm.debt - budget -- still paying for earlier checks: skip this one
+  else
+    V.ops = 0
+    local ok, res = pcall(M.check_wait, vm, host, w, false)
+    local cost = floor(V.ops / 4)
+    V.ops = 0
+    if not ok then
+      local msg = type(res) == "table" and res.vm_error or ("internal error: " .. tostring(res))
+      vm.wait = nil
+      fail(vm, vm.pc - 1, msg, host)
+      return
+    end
+    r = res
+    if budget then
+      vm.debt = (vm.debt or 0) + cost
+      if r == nil then vm.debt = math.max(0, vm.debt - budget) end
+    end
+  end
   if r == nil and w.deadline and now >= w.deadline then r = V.none() end
   if r ~= nil then
     vm.stack[vm.sp] = r

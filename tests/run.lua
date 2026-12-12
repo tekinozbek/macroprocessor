@@ -1076,5 +1076,103 @@ test("editor auto-indent, tabs and smart backspace", function()
   eq(gui.edit_assist("x = 1 ", "x = 1"), nil)
 end)
 
+test("1.2.1 review fixes", function()
+  local function lines(vm)
+    local l = {}
+    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^%[%d+%] ", "")) end
+    return table.concat(l, "\n")
+  end
+  -- wait_until's timeout holds while f() is blocked in another wait or runs past the budget
+  local vm = run("def p():\n    wait_gt('signal-A', 0)\n    return True\nprint(wait_until(p, timeout=3), tick())\nprint('after')")
+  eq(vm.status, "halted", vm.error)
+  eq(lines(vm), "None 3\nafter")
+  vm = run("def p():\n    s = 0\n    for i in range(1000):\n        s += i\n    return True\n"
+    .. "x = [1, 2]\nprint(wait_until(p, timeout=5), tick(), x)", { budget = 20 })
+  eq(lines(vm), "None 5 [1, 2]")
+  -- nested: the outer timeout unwinds the inner wait_until too
+  vm = run("def inner():\n    return wait_until(lambda: False)\nprint(wait_until(inner, timeout=4), tick())")
+  eq(lines(vm), "None 4")
+  -- a parked wait_until still gets its last check on the deadline tick
+  vm = run("print(wait_until(lambda: tick() >= 3 and 'ok', timeout=3), tick())")
+  eq(lines(vm), "ok 3")
+  -- survives save/load while being unwound
+  local prog = assert(compiler.compile("def p():\n    wait(100)\n    return 1\nprint(wait_until(p, timeout=7), tick())", resolve))
+  local host = make_host()
+  local v = vm_mod.new(prog)
+  local function deepcopy(x, seen)
+    if type(x) ~= "table" then return x end
+    seen = seen or {}
+    if seen[x] then return seen[x] end
+    local r = {}
+    seen[x] = r
+    for k, val in pairs(x) do r[deepcopy(k, seen)] = deepcopy(val, seen) end
+    return r
+  end
+  for t = 0, 20 do
+    host.now = t
+    vm_mod.wake(v, t, host, 50)
+    if v.status == "running" then vm_mod.run(v, host, 50) end
+    v = deepcopy(v)
+  end
+  eq(lines(v), "None 7")
+
+  -- timeout=0 checks once without yielding, for every wait
+  eq(lines(run("print(wait_change(timeout=0), tick())")), "None 0")
+  eq(lines(run("print(wait_signal('signal-A', timeout=0), wait_until(lambda: 0, timeout=0), tick())")), "None None 0")
+  eq(lines(run("print(wait_gt('signal-A', 5, timeout=0))", { inputs = { red = { ["virtual:signal-A"] = 9 } } })),
+    "('signal-A', 9)")
+
+  -- wait_any takes a trailing wire like the other waits
+  vm = run("print(wait_any('signal-A', 'signal-B', input.red, timeout=2))\nprint(wait_any('signal-A', input.green))",
+    { inputs = { green = { ["virtual:signal-A"] = 5 } } })
+  eq(lines(vm), "None\n('signal-A', 5)")
+
+  -- a lambda reading a def local that had no value when it was made says why
+  vm = run("def g():\n    f = lambda n: f(n - 1)\n    return f(3)\ng()")
+  eq(vm.status, "error")
+  assert(vm.error:find("had no value yet when this lambda was made"), vm.error)
+
+  -- describe_wait uses the namer it is given
+  prog = assert(compiler.compile("wait_gt('signal-A', 3)", resolve))
+  v = vm_mod.new(prog)
+  vm_mod.run(v, make_host(), 100)
+  eq(vm_mod.describe_wait(v.wait, function() return "A!" end), "A! > 3")
+  eq(vm_mod.describe_wait(v.wait), "signal-A > 3")
+
+  -- an error raised while checking a wait stops the program with its message
+  prog = assert(compiler.compile("x = 1\nwait_change()", resolve))
+  v = vm_mod.new(prog)
+  host = make_host()
+  vm_mod.run(v, host, 100)
+  host.read_all = function() error({ vm_error = "boom" }, 0) end
+  vm_mod.wake(v, 1, host, 100)
+  eq(v.status, "error")
+  eq(v.error, "line 2: boom")
+
+  -- wait_change pays for big wires out of the tick budget: checks get rarer, never free
+  prog = assert(compiler.compile("print(wait_change(), tick())", resolve))
+  v = vm_mod.new(prog)
+  host = make_host()
+  for i = 1, 400 do host.red["item:x" .. i] = i end
+  local reads = 0
+  local read_all = host.read_all
+  host.read_all = function(w) reads = reads + 1 return read_all(w) end
+  vm_mod.run(v, host, 20)
+  reads = 0
+  for t = 1, 20 do
+    host.now = t
+    vm_mod.wake(v, t, host, 20)
+  end
+  eq(v.status, "waiting")
+  assert(reads >= 3 and reads <= 5, "reads " .. reads) -- 100 steps a check, 20 a tick
+  host.red["item:x1"] = 0
+  for t = 21, 30 do
+    host.now = t
+    vm_mod.wake(v, t, host, 20)
+    if v.status == "running" then vm_mod.run(v, host, 20) end
+  end
+  eq(v.status, "halted", v.error)
+end)
+
 print(string.format("%d passed, %d failed", passed, failed))
 if failed > 0 then os.exit(1) end

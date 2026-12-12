@@ -346,7 +346,7 @@ local function compile_ast(ast, resolve_signal)
         for _, a in ipairs(args) do pos[#pos + 1] = a end
         -- a trailing input / input.red / input.green is the wire
         local last = pos[#pos]
-        if last and last.k == "port" and kind ~= "any" then
+        if last and last.k == "port" then
           set_chan(wire_of(last), last)
           pos[#pos] = nil
         end
@@ -916,7 +916,7 @@ local function compile_ast(ast, resolve_signal)
     expr(n.body)
     emit("RET")
     fn_table[#funcs + li] = { name = "<lambda>", entry = entry, entry_v = entry, nparams = #n.params,
-      nlocals = #names, local_names = names }
+      ncaps = #lam.caps, nlocals = #names, local_names = names }
     scope = nil
     li = li + 1
   end

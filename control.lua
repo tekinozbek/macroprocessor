@@ -245,6 +245,8 @@ local function on_built(event)
     entity = entity,
     source = "",
     vm = nil,
+    -- control signals already on the wire when it's built, copied or undone aren't edges
+    ctl = { prime = true },
   }
   storage.processors[entity.unit_number] = proc
   ensure_outputs(proc)
@@ -419,13 +421,19 @@ end
 
 -- Run / stop / reset from the circuit: each acts on the tick its signal turns
 -- non-zero (holding it does nothing more). Same tick: reset, then stop, then run.
+-- A processor's first tick after it's built only records what is on the wire.
 local function circuit_control(proc, entity)
+  local prev = proc.ctl or {}
+  if not (entity.get_circuit_network(W.combinator_input_red) or entity.get_circuit_network(W.combinator_input_green)) then
+    proc.ctl = nil -- no input wire: skip the three signal reads
+    return
+  end
   local function on(sig)
     return entity.get_signal(sig, W.combinator_input_red, W.combinator_input_green) ~= 0
   end
   local run, stop, reset = on(CTL_RUN), on(CTL_STOP), on(CTL_RESET)
-  local prev = proc.ctl or {}
   proc.ctl = (run or stop or reset) and { run = run, stop = stop, reset = reset } or nil
+  if prev.prime then return end
   local edge_reset, edge_stop, edge_run = reset and not prev.reset, stop and not prev.stop, run and not prev.run
   if not (edge_reset or edge_stop or edge_run) then return end
   local function restart(what)
@@ -439,7 +447,7 @@ local function circuit_control(proc, entity)
   end
   if edge_reset then restart("reset") end
   if edge_stop then
-    if is_running(proc) then stop_program(proc, " by circuit") end
+    stop_program(proc, " by circuit") -- like the Stop button: also clears a halted program's outputs
   elseif edge_run and not edge_reset and not is_running(proc) then
     restart("started")
   end
@@ -451,7 +459,7 @@ local function step(proc, entity, now, budget)
   proc.no_power = entity.status == defines.entity_status.no_power
   if proc.no_power then return end
   local host = make_host(entity)
-  vm_mod.wake(vm, now, host)
+  vm_mod.wake(vm, now, host, budget)
   if vm.status == "running" then vm_mod.run(vm, host, budget) end
 end
 
