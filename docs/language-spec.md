@@ -1,4 +1,4 @@
-# Macroprocessor language spec (v1.0)
+# Macroprocessor language spec (v1.1)
 
 A Python subset for programming a combinator. Programs are compiled to a flat stack-machine bytecode
 and run a fixed number of steps per tick, so state survives save/load and one processor can never
@@ -77,7 +77,7 @@ Supported, with Python semantics:
 `sorted(it, reverse=)`, `reversed`, `enumerate(it, start=)`, `zip`, `any`, `all`, `list`, `tuple`,
 `dict` (also `dict(a=1)`, `dict(pairs)`, `dict(input.red)`), `set`, `str`, `repr`, `int`, `float`,
 `bool`, `round(x[, n])` (half to even), `divmod`, `pow`, `type` (returns the name as a string),
-`format(x, spec="")`, `tick()`, `wait(n=1)`, `halt()`, `clear(x)`, `cls()` (clear the console),
+`format(x, spec="")`, `tick()`, `wait(n=1)`, the event waits in 6.1, `halt()`, `clear(x)`, `cls()` (clear the console),
 `help([name])`.
 
 Format specs (f-strings, `format`, `str.format`) follow Python's mini-language:
@@ -148,6 +148,8 @@ Also: `len(input)`, `"iron-plate" in input.red`, `input.red.items()/keys()/value
   big data work is spread over several ticks instead of stalling the game. When the budget runs out,
   execution resumes at the same place next tick.
 - `wait(n)` yields immediately and resumes `n` ticks later. `wait()` = next tick.
+- Event waits yield until something happens on the input. The engine checks them once per
+  tick, before the program would run, and the checks cost no steps (see 6.1).
 - **Inputs** reflect the network as of the previous tick (like any combinator).
 - **Outputs** are buffered and flushed to the hidden output combinators (one per output wire)
   once at the end of the processor's slice; they appear on the network the following tick.
@@ -170,6 +172,51 @@ while True:
     wait()
 ```
 
+### 6.1 Event waits
+
+Each takes an optional `timeout=` in ticks and returns `None` when it runs out. `wire=` (or a
+trailing positional `input`, `input.red`, `input.green`) picks the wire; the default is `input`
+(red + green). A signal is a name string (`"iron-plate"`, `"A"`, computed at run time is fine) or a
+signal reference such as `input.red.A`, which also picks the wire.
+
+| Call | Fires when | Returns |
+|---|---|---|
+| `wait_change()` | any signal on the wire changes | list of `(sig, v)` for every changed signal, sorted |
+| `wait_signal(sig)` | that signal's value changes (to anything, including 0) | `(sig, v)` |
+| `wait_lt(sig, x)` / `wait_gt` / `wait_eq` / `wait_neq` | the value is `<` / `>` / `==` / `!=` x | `(sig, v)` |
+| `wait_any(sig, ...)` | any of them is non-zero (first in argument order wins) | `(sig, v)` |
+| `wait_power()` | the processor has full power (not in a brownout) | `True` |
+
+Thresholds, `wait_any` and `wait_power` return at once, without yielding, if they already hold.
+`wait_change` and `wait_signal` compare with the values at the moment of the call. `sig` in the
+result is the short name used by `print(input)` (e.g. `'iron-plate'`, `'signal-A'`). A rising edge is
+`wait_eq(s, 0)` then `wait_neq(s, 0)`.
+
+```python
+r = wait_gt("iron-plate", 100, timeout=600)
+if r is None:
+    print("no plates after 10 s")
+else:
+    sig, v = r
+    print(f"{sig} reached {v}")
+```
+
+### 6.2 Circuit control
+
+Three mod signals (Signals tab: Macroprocessor run, stop, reset) on the input wires control the
+program. Each acts on the tick it turns non-zero; holding it has no further effect, so the editor's
+Run and Stop buttons still work while one is held.
+
+- **run**: starts a stopped, halted or errored program from the top. No effect if it is running.
+- **stop**: stops the program and clears its outputs (like the Stop button).
+- **reset**: restarts the program from the top with variables and outputs cleared, even if it is
+  running.
+
+When several turn on in the same tick: reset, then stop, then run (so reset + stop leaves a cleared,
+stopped program). They are handled before the program runs that tick and run the last saved program
+(text still being edited is kept as a draft). Whole-wire reads (`input`, `for s, v in input`,
+`wait_change`) leave them out; reading one by name still works.
+
 ## 7. Compilation and VM
 
 Pipeline (all Lua 5.2, control stage, deterministic): lexer (INDENT/DEDENT) -> recursive-descent
@@ -186,7 +233,7 @@ BUILD_LIST/TUPLE/SET n  BUILD_DICT n  LIST_APPEND/SET_ADD/MAP_ADD depth (compreh
 GETITEM  SETITEM  DELITEM  SLICE  SETSLICE  UNPACK n  GETITER  FORITER exit
 CALL builtin,argc,kwnames  CALLM method,argc,kwnames  CALLF fn,argc  RET
 READ wire,sig  READ_DYN wire  OUT_READ sig,wire  OUT_READ_DYN wire  WRITE sig,wire  WRITE_DYN wire
-VREAD wire  VWRITE wire  CLEAR_OUT wire  WAIT  HALT
+VREAD wire  VWRITE wire  CLEAR_OUT wire  WAIT  WAIT_EV kind wire n  HALT
 ```
 
 VM state per processor is plain tables in `storage.processors[unit].vm` (code, consts, `pc`, value

@@ -7,6 +7,7 @@ Outputs:
   entity/macroprocessor-display.png  30x22 hi-res (scale 0.5) ">_" panel in the style of the vanilla
                                      combinator displays (same bezel/grid/green); replaces the operator symbols
   icons/macroprocessor-overlay.png   64px + 32/16/8 mipmaps (120x64), layered on the vanilla icon
+  icons/signal-{run,stop,reset}.png  control signal icons (120x64 with mipmaps)
   ../thumbnail.png                   144x144 mod portal thumbnail
 """
 import os
@@ -111,6 +112,38 @@ def icon():
     return out
 
 
+def _signal_shape(kind, d, S):
+    """Draws one control signal shape on a 64*S canvas: a colour fill with a dark outline."""
+    outline = (40, 20, 16, 255)
+    if kind == "run":
+        pts = [(18 * S, 10 * S), (54 * S, 32 * S), (18 * S, 54 * S)]
+        d.polygon(pts, fill=(64, 200, 60, 255), outline=outline, width=4 * S)
+    elif kind == "stop":
+        d.rounded_rectangle([12 * S, 12 * S, 52 * S, 52 * S], radius=5 * S, fill=(226, 52, 44, 255),
+                            outline=outline, width=4 * S)
+    else:  # reset: an open circular arrow
+        box = [10 * S, 10 * S, 54 * S, 54 * S]
+        d.arc(box, start=-60, end=250, fill=outline, width=14 * S)
+        d.arc([b + (3 * S if i < 2 else -3 * S) for i, b in enumerate(box)], start=-56, end=246,
+              fill=(240, 176, 40, 255), width=8 * S)
+        # arrow head at the arc's start (upper right), pointing clockwise
+        head = [(36 * S, 4 * S), (60 * S, 14 * S), (40 * S, 28 * S)]
+        d.polygon(head, fill=(240, 176, 40, 255), outline=outline, width=3 * S)
+
+
+def signal_icon(kind):
+    """64px + 32/16/8 mipmaps (120x64) for the run / stop / reset control signals, drawn from scratch."""
+    S = 4
+    big = Image.new("RGBA", (64 * S, 64 * S), (0, 0, 0, 0))
+    _signal_shape(kind, ImageDraw.Draw(big), S)
+    out = Image.new("RGBA", (120, 64), (0, 0, 0, 0))
+    x = 0
+    for size in (64, 32, 16, 8):
+        out.alpha_composite(big.resize((size, size), Image.LANCZOS), (x, 0))
+        x += size
+    return out
+
+
 PCB = (44, 112, 52)
 
 
@@ -146,6 +179,8 @@ def main():
     os.makedirs(os.path.join(HERE, "icons"), exist_ok=True)
     display().save(os.path.join(HERE, "entity", "macroprocessor-display.png"), optimize=True)
     icon().save(os.path.join(HERE, "icons", "macroprocessor-overlay.png"), optimize=True)
+    for kind in ("run", "stop", "reset"):
+        signal_icon(kind).save(os.path.join(HERE, "icons", "signal-" + kind + ".png"), optimize=True)
     thumbnail().save(os.path.join(HERE, "..", "thumbnail.png"), optimize=True)
 
 

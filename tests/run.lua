@@ -69,8 +69,9 @@ local function run(src, opts)
   local host = make_host(opts.inputs)
   for t = 0, (opts.ticks or 1000) do
     host.now = t
-    vm_mod.wake(vm, t)
-    vm_mod.run(vm, host, opts.budget or 100000)
+    if opts.on_tick then opts.on_tick(t, host) end
+    vm_mod.wake(vm, t, host)
+    if vm.status == "running" then vm_mod.run(vm, host, opts.budget or 100000) end
     if vm.status == "halted" or vm.status == "error" then break end
   end
   return vm, host
@@ -85,7 +86,7 @@ end
 
 local passed, failed = 0, 0
 local function test(name, fn)
-  local ok, e = pcall(fn)
+  local ok, e = xpcall(fn, debug.traceback)
   if ok then
     passed = passed + 1
   else
@@ -872,6 +873,74 @@ output.S = len(r) + r["29"][1]
 end)
 
 -- Errors ------------------------------------------------------------------------
+
+test("event waits", function()
+  local function logged(vm)
+    local out = {}
+    for _, l in ipairs(vm.log) do out[#out + 1] = (l:gsub("^%[%d+%] ", "")) end
+    return out
+  end
+  -- threshold already true returns at once with (sig, v)
+  local vm = run('r = wait_gt("iron-plate", 5)\nprint(r)\nprint(tick())', { inputs = { red = { ["item:iron-plate"] = 9 } } })
+  local l = logged(vm)
+  assert(l[1] == "('iron-plate', 9)", l[1])
+  assert(l[2] == "0", l[2])
+  -- waits until the input rises; checks cost no steps
+  vm = run('sig, v = wait_gt("signal-A", 10)\nprint(sig, v, tick())', {
+    on_tick = function(t, h) h.red["virtual:signal-A"] = t end, budget = 3 })
+  l = logged(vm)
+  assert(l[1] == "signal-A 11 12", l[1])
+  -- timeout returns None
+  vm = run('print(wait_eq("signal-A", 3, timeout=20), tick())')
+  l = logged(vm)
+  assert(l[1] == "None 20", l[1])
+  -- wait_lt / wait_neq on one wire
+  vm = run('print(wait_lt(input.green.A, 0))\nprint(wait_neq("signal-A", 0, input.red))', {
+    on_tick = function(t, h) if t == 5 then h.green["virtual:signal-A"] = -2 end if t == 8 then h.red["virtual:signal-A"] = 4 end end })
+  l = logged(vm)
+  assert(l[1] == "('signal-A', -2)" and l[2] == "('signal-A', 4)", l[1] .. " / " .. tostring(l[2]))
+  -- wait_signal fires on a change, even to 0
+  vm = run('print(wait_signal("signal-A"), tick())', { inputs = { red = { ["virtual:signal-A"] = 7 } },
+    on_tick = function(t, h) if t == 4 then h.red["virtual:signal-A"] = nil end end })
+  assert(logged(vm)[1] == "('signal-A', 0) 4", logged(vm)[1])
+  -- wait_change lists every changed signal
+  vm = run('print(wait_change(wire=input.red))', { inputs = { red = { ["virtual:signal-A"] = 1 } },
+    on_tick = function(t, h) if t == 3 then h.red["virtual:signal-A"] = 2; h.red["virtual:signal-B"] = 5 end end })
+  assert(logged(vm)[1] == "[('signal-A', 2), ('signal-B', 5)]", logged(vm)[1])
+  -- wait_any returns the first non-zero one
+  vm = run('print(wait_any("signal-A", "signal-B", "signal-C"))', {
+    on_tick = function(t, h) if t == 6 then h.red["virtual:signal-B"] = 3 end end })
+  assert(logged(vm)[1] == "('signal-B', 3)", logged(vm)[1])
+  -- wait_power: no power info -> True at once
+  vm = run('print(wait_power())')
+  assert(logged(vm)[1] == "True", logged(vm)[1])
+  -- dynamic names and save/load while waiting
+  local prog = assert(compiler.compile('n = "signal-A"\nr = wait_gt(n, 2)\nprint(r)', resolve))
+  vm = vm_mod.new(prog)
+  local h = make_host()
+  for t = 0, 3 do h.now = t; vm_mod.wake(vm, t, h); if vm.status == "running" then vm_mod.run(vm, h, 100) end end
+  assert(vm.status == "waiting" and vm.wait)
+  assert(vm_mod.describe_wait(vm.wait) == "signal-A > 2", vm_mod.describe_wait(vm.wait))
+  local restored = load("return " .. serialize(vm))()
+  h.red["virtual:signal-A"] = 3
+  h.now = 4; vm_mod.wake(restored, 4, h); vm_mod.run(restored, h, 100)
+  assert(restored.log[1]:find("('signal-A', 3)", 1, true), restored.log[1])
+  -- errors
+  local function cerr(src, pat)
+    local p, e = compiler.compile(src, resolve)
+    assert(not p and e:find(pat), tostring(e))
+  end
+  cerr('wait_gt("signal-A")', "a signal name and a value")
+  cerr('wait_any()', "at least one")
+  cerr('wait_gt(output.A, 1)', "input signals")
+  cerr('wait_gt(input.red.A, 1, wire=input.green)', "same wire")
+  cerr('wait_gt("signal-A", 1, wire=5)', "wire must be")
+  cerr('wait_gt = 3', "built%-in")
+  vm = run('wait_gt("bogus", 1)')
+  assert(vm.status == "error" and vm.error:find("unknown signal"), vm.error)
+  vm = run('wait_gt("signal-A", "x")')
+  assert(vm.status == "error" and vm.error:find("must be a number"), vm.error)
+end)
 
 test("runtime errors halt with line number", function()
   local vm = run("x = 0\ny = 5 // x\n")

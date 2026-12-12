@@ -22,6 +22,12 @@ M.MAX_ARGS = 32
 
 -- compile-time handled builtins
 local SPECIAL = { wait = true, halt = true, help = true, clear = true }
+-- Event waits: the engine checks them each tick without spending steps.
+local WAIT_EVENTS = {
+  wait_change = "change", wait_signal = "signal", wait_lt = "lt", wait_gt = "gt", wait_eq = "eq",
+  wait_neq = "neq", wait_any = "any", wait_power = "power",
+}
+for name in pairs(WAIT_EVENTS) do SPECIAL[name] = true end
 
 local RESERVED = { input = true, output = true, math = true }
 
@@ -218,7 +224,64 @@ local function compile_ast(ast, resolve_signal)
       if scope and scope.locals[name] or assigned_global[name] then
         err_at(n, "'" .. name .. "' is a variable, not a function")
       end
-      if name == "wait" then
+      if WAIT_EVENTS[name] then
+        local kind = WAIT_EVENTS[name]
+        local chan, timeout
+        local function set_chan(c, where)
+          if chan and chan ~= c then err_at(where, name .. "(): all signals must be on the same wire") end
+          chan = c
+        end
+        local function wire_of(a)
+          if a.k ~= "port" or a.side ~= "input" then
+            err_at(a, name .. "(): wire must be input, input.red or input.green")
+          end
+          return a.chan
+        end
+        for _, kw in ipairs(kwargs) do
+          if kw.name == "wire" then set_chan(wire_of(kw.value), kw.value)
+          elseif kw.name == "timeout" then timeout = kw.value
+          else err_at(kw, name .. "() got an unexpected keyword argument '" .. kw.name .. "'") end
+        end
+        local pos = {}
+        for _, a in ipairs(args) do pos[#pos + 1] = a end
+        -- a trailing input / input.red / input.green is the wire
+        local last = pos[#pos]
+        if last and last.k == "port" and kind ~= "any" then
+          set_chan(wire_of(last), last)
+          pos[#pos] = nil
+        end
+        local function signal_arg(a)
+          if a.k == "sig" then
+            if a.side ~= "input" then err_at(a, name .. "() waits on input signals") end
+            set_chan(a.chan, a)
+            if a.signal then
+              const_of(a.signal, a) -- checks the name now
+              emit("PUSH", a.signal)
+            else
+              expr(a.key)
+            end
+          else
+            expr(a)
+          end
+        end
+        local want = ({ change = 0, power = 0, signal = 1, lt = 2, gt = 2, eq = 2, neq = 2 })[kind]
+        if kind == "any" then
+          if #pos == 0 then err_at(n, "wait_any() needs at least one signal name") end
+          for _, a in ipairs(pos) do signal_arg(a) end
+        else
+          if #pos ~= want then
+            local hint = ({ [0] = "no signal arguments", "a signal name", "a signal name and a value" })[want]
+            err_at(n, name .. "() takes " .. hint .. (kind == "power" and "" or " (plus optional wire, timeout=)"))
+          end
+          if want >= 1 then signal_arg(pos[1]) end
+          if want == 2 then expr(pos[2]) end
+        end
+        if kind == "power" and chan then err_at(n, "wait_power() takes no wire") end
+        if timeout then expr(timeout) else emit("PUSH_NONE") end
+        cur_line = n.line
+        emit("WAIT_EV", kind, chan or "both", kind == "any" and #pos or nil)
+        return
+      elseif name == "wait" then
         if #kwargs > 0 or #args > 1 then err_at(n, "wait() takes at most 1 argument") end
         if args[1] then expr(args[1]) else emit("PUSH", 1) end
         cur_line = n.line

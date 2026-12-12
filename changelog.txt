@@ -1,4 +1,15 @@
 ---------------------------------------------------------------------------------------------------
+Version: 1.1.0
+Date: 2026-12-12
+  Features:
+    - Event waits: wait_change, wait_signal, wait_lt, wait_gt, wait_eq, wait_neq, wait_any and wait_power. They
+      cost no steps while waiting, take timeout= (None on timeout) and return the (signal, value) that fired.
+    - Circuit control: new Macroprocessor run, stop and reset signals start, stop or restart the program from its
+      input wires. They act when they turn non-zero and are left out of whole-wire reads.
+    - The status line shows what a waiting program is waiting for.
+  Graphics:
+    - Icons for the run, stop and reset signals.
+---------------------------------------------------------------------------------------------------
 Version: 1.0.0
 Date: 2026-12-12
   Major Features:

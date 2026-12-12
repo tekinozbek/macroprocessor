@@ -113,11 +113,12 @@ local function is_running(proc)
   return vm ~= nil and (vm.status == "running" or vm.status == "waiting")
 end
 
-local function stop_program(proc)
+local function stop_program(proc, why)
   if proc.vm and (proc.vm.status == "running" or proc.vm.status == "waiting") then
     proc.vm.status = "halted"
     proc.vm.wake_tick = nil
-    vm_mod.log(proc.vm, vm_mod.stamp(game.tick) .. " stopped")
+    proc.vm.wait = nil
+    vm_mod.log(proc.vm, vm_mod.stamp(game.tick) .. " stopped" .. (why or ""))
   end
   if proc.vm then
     proc.vm.outputs, proc.vm.out_signals = { red = {}, green = {} }, {}
@@ -372,6 +373,22 @@ end
 -- Tick
 ---------------------------------------------------------------------------
 
+-- Circuit control signals, handled by the engine before the program runs.
+local CONTROL = { ["macroprocessor-run"] = true, ["macroprocessor-stop"] = true, ["macroprocessor-reset"] = true }
+local CTL_RUN = { type = "virtual", name = "macroprocessor-run" }
+local CTL_STOP = { type = "virtual", name = "macroprocessor-stop" }
+local CTL_RESET = { type = "virtual", name = "macroprocessor-reset" }
+
+-- Whole-wire reads leave out the control signals (so `output = input` doesn't pass them on).
+local function without_control(entries)
+  if not entries then return entries end
+  for i = #entries, 1, -1 do
+    local sig = entries[i].signal
+    if sig.type == "virtual" and CONTROL[sig.name] then table.remove(entries, i) end
+  end
+  return entries
+end
+
 local function make_host(entity)
   return {
     read = function(wire, signal)
@@ -384,11 +401,15 @@ local function make_host(entity)
     end,
     read_all = function(wire)
       if wire == "red" then
-        return entity.get_signals(W.combinator_input_red)
+        return without_control(entity.get_signals(W.combinator_input_red))
       elseif wire == "green" then
-        return entity.get_signals(W.combinator_input_green)
+        return without_control(entity.get_signals(W.combinator_input_green))
       end
-      return entity.get_signals(W.combinator_input_red, W.combinator_input_green)
+      return without_control(entity.get_signals(W.combinator_input_red, W.combinator_input_green))
+    end,
+    full_power = function()
+      local st = entity.status
+      return st ~= defines.entity_status.no_power and st ~= defines.entity_status.low_power
     end,
     resolve = signals.resolve,
     signal_name = signals.name_of,
@@ -396,26 +417,59 @@ local function make_host(entity)
   }
 end
 
+-- Run / stop / reset from the circuit: each acts on the tick its signal turns
+-- non-zero (holding it does nothing more). Same tick: reset, then stop, then run.
+local function circuit_control(proc, entity)
+  local function on(sig)
+    return entity.get_signal(sig, W.combinator_input_red, W.combinator_input_green) ~= 0
+  end
+  local run, stop, reset = on(CTL_RUN), on(CTL_STOP), on(CTL_RESET)
+  local prev = proc.ctl or {}
+  proc.ctl = (run or stop or reset) and { run = run, stop = stop, reset = reset } or nil
+  local edge_reset, edge_stop, edge_run = reset and not prev.reset, stop and not prev.stop, run and not prev.run
+  if not (edge_reset or edge_stop or edge_run) then return end
+  local function restart(what)
+    local draft = proc.draft -- keep unsaved editor text
+    start_program(proc, proc.source, false)
+    proc.draft = draft
+    if proc.vm then
+      proc.vm.status = "running"
+      vm_mod.log(proc.vm, vm_mod.stamp(game.tick) .. " " .. what .. " by circuit")
+    end
+  end
+  if edge_reset then restart("reset") end
+  if edge_stop then
+    if is_running(proc) then stop_program(proc, " by circuit") end
+  elseif edge_run and not edge_reset and not is_running(proc) then
+    restart("started")
+  end
+end
+
+local function step(proc, entity, now, budget)
+  local vm = proc.vm
+  if not vm or (vm.status ~= "running" and vm.status ~= "waiting") then return end
+  proc.no_power = entity.status == defines.entity_status.no_power
+  if proc.no_power then return end
+  local host = make_host(entity)
+  vm_mod.wake(vm, now, host)
+  if vm.status == "running" then vm_mod.run(vm, host, budget) end
+end
+
 local function on_tick(event)
   local budget = settings.global["macroprocessor-instructions-per-tick"].value
   local now = event.tick
   for unit, proc in pairs(storage.processors) do
     local entity = proc.entity
-    local vm = proc.vm
-    if vm and entity.valid then
-      vm_mod.wake(vm, now)
-      if vm.status == "running" then
-        proc.no_power = entity.status == defines.entity_status.no_power
-        if not proc.no_power then
-          local ok, e = pcall(vm_mod.run, vm, make_host(entity), budget)
-          if not ok then
-            vm.status = "error"
-            vm.error = "internal: " .. tostring(e)
-            vm_mod.log(vm, vm_mod.stamp(now) .. " error: " .. vm.error)
-          end
-        end
+    if entity.valid then
+      circuit_control(proc, entity)
+      local ok, e = pcall(step, proc, entity, now, budget)
+      local vm = proc.vm
+      if not ok and vm then
+        vm.status = "error"
+        vm.error = "internal: " .. tostring(e)
+        vm_mod.log(vm, vm_mod.stamp(now) .. " error: " .. vm.error)
       end
-      flush(proc)
+      if vm then flush(proc) end
     end
   end
 
@@ -485,7 +539,7 @@ local function run_console(proc, line)
   if scratch.status == "running" then
     console_log(proc, "(stopped after " .. CONSOLE_BUDGET .. " instructions)")
   elseif scratch.status == "waiting" then
-    console_log(proc, "(wait() ends a console line)")
+    console_log(proc, "(a wait ends a console line)")
   end
 end
 

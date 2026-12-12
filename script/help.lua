@@ -14,6 +14,8 @@ Types:     int (32-bit, wraps)  float  bool  str  None  list  tuple  dict  set
 Builtins:  print len range abs min max sum sorted reversed enumerate zip any
            all list tuple dict set str int float bool round divmod pow type
            repr format tick wait halt clear cls help
+Events:    wait_change wait_signal wait_lt wait_gt wait_eq wait_neq
+           wait_any wait_power   (help(events); circuit control: help(control))
 Strings:   f"x = {x}  {y:.2f}"   "{} {}".format(a, b)
 Math:      math.sqrt sin cos tan asin acos atan atan2 exp log log2 log10
            floor ceil trunc hypot gcd degrees radians fabs isnan isinf
@@ -63,6 +65,31 @@ wait(n=1): pause this program for n game ticks (n >= 1), then continue.
         wait()
   Without wait() a loop still only runs N steps per tick, but it does not
   line up with ticks.]],
+  events = [[
+Event waits pause until something happens on the input. They cost no steps
+while waiting. Each takes timeout=ticks and returns None on timeout. wire=
+(or a last argument) picks input, input.red or input.green; default input.
+  wait_change()             any input signal changes -> list of (sig, v)
+  wait_signal(sig)          that signal's value changes -> (sig, v)
+  wait_lt(sig, x)           value < x  -> (sig, v)    (also wait_gt >,
+  wait_eq(sig, x)           value == x -> (sig, v)     wait_neq !=)
+  wait_any(sig, sig, ...)   one becomes non-zero -> (sig, v) of the first
+  wait_power()              full power (no brownout) -> True
+Thresholds and wait_any return at once if already true; changes count from
+the moment of the call. sig is a name ("iron-plate", "A") or input.red.A.
+  r = wait_gt("iron-plate", 100, timeout=600)
+  if r is None: print("timed out")
+  else:
+      sig, v = r
+      print(f"{sig} reached {v}")]],
+  control = [[
+Circuit control: the signals Macroprocessor run, stop and reset (in the
+signals tab) on the input act when they turn non-zero:
+  run    starts a stopped or halted program (from the top)
+  stop   stops it and clears its outputs
+  reset  restarts it from the top with variables and outputs cleared
+Holding a signal does nothing more. On the same tick: reset, then stop,
+then run. Whole-wire reads (input, for x in input) leave these signals out.]],
   halt = "halt(): stop the program. Outputs keep their values. Run restarts.",
   print = [[
 print(x, ..., sep=" ", end="\n"): write to the console, prefixed with the
@@ -194,6 +221,7 @@ local function lookup(topic)
   if TOPICS[topic] then return TOPICS[topic] end
   local base = topic:match("^([%a_]+)") or topic
   if TOPICS[base] then return TOPICS[base] end
+  if base:match("^wait_") then return TOPICS.events end
   if LATER[topic] then return topic .. " is not supported. See help() for what is." end
   return "No help for '" .. topic .. "'. Try help()."
 end

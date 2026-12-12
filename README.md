@@ -22,6 +22,11 @@ while True:
   `output.green` to write. Red and green outputs can differ. Read or write one signal
   (`input["iron-plate"]`, `output.A = 5`) or a whole wire at once (`output = input * 2`,
   `for sig, value in input.red:`).
+- **Event waits:** `wait_gt("iron-plate", 100)`, `wait_change()`, `wait_any("A", "B")` and friends
+  sleep until the input changes, cost nothing while waiting, take a `timeout=`, and return the
+  signal and value that fired.
+- **Circuit control:** Macroprocessor run, stop and reset signals on the input start, stop or
+  restart the program.
 - **Editor with a console:** auto-indent, `print()` output, and a command line that runs one line
   against the live inputs. `help()` and `help(name)` explain every builtin.
 - **Safe and save-friendly:** programs run a fixed number of steps per tick (a map setting), so one

@@ -1,6 +1,7 @@
 -- Minimal code editor: source text box, Run / Stop, status line and log.
 -- Open editors: storage.open_guis[player_index] = unit_number
 
+local vm_mod = require("script.vm")
 local M = {}
 
 local FRAME = "macroprocessor_editor"
@@ -100,7 +101,11 @@ function M.status_text(proc)
   if s == "running" then
     text = "[color=green]Running[/color]"
   elseif s == "waiting" then
-    text = "[color=green]Running[/color] (waiting until tick " .. tostring(vm.wake_tick) .. ")"
+    if vm.wait then
+      text = "[color=green]Running[/color] (waiting for " .. vm_mod.describe_wait(vm.wait) .. ")"
+    else
+      text = "[color=green]Running[/color] (waiting until tick " .. tostring(vm.wake_tick) .. ")"
+    end
   elseif s == "halted" then
     text = "Halted"
   elseif s == "error" then

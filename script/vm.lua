@@ -933,6 +933,62 @@ run_inner = function(vm, host, budget)
       vm.status = "waiting"
       vm.wake_tick = host.tick() + n
       break
+    elseif op == "WAIT_EV" then
+      -- args: [names... | name [value]] timeout ; see M.check_wait
+      local kind, chan, count = ins[2], ins[3], ins[4]
+      local timeout = stack[sp]
+      local nnames = (kind == "any" and count) or ((kind == "change" or kind == "power") and 0) or 1
+      local nvals = (kind == "lt" or kind == "gt" or kind == "eq" or kind == "neq") and 1 or 0
+      local first = sp - 1 - nvals - nnames -- timeout is on top
+      local w = { kind = kind, chan = chan, sigs = {} }
+      if not V.is_none(timeout) then
+        if not (V.intlike(timeout) or V.is_float(timeout)) then
+          err_out("timeout must be a number of ticks")
+          return executed
+        end
+        w.deadline = host.tick() + math.max(0, floor(V.num(timeout)))
+      end
+      for i = 1, nnames do
+        local name = stack[first + i]
+        if type(name) ~= "string" then
+          err_out("signal names are strings, e.g. \"iron-plate\", got " .. typename(name))
+          return executed
+        end
+        local key, sig = ctx.resolve(name)
+        if not key then
+          err_out(sig)
+          return executed
+        end
+        w.sigs[i] = { key = key, sig = sig }
+      end
+      if nvals == 1 then
+        local v = stack[sp - 1]
+        if not (V.intlike(v) or V.is_float(v)) then
+          err_out("the value to compare with must be a number, got " .. typename(v))
+          return executed
+        end
+        w.value = V.num(v)
+      end
+      for i = first + 1, sp do stack[i] = nil end
+      sp = first + 1
+      stack[sp] = V.none()
+      pc = pc + 1
+      -- snapshot for change waits
+      if kind == "change" then
+        local now = vec_read(vm, host, chan)
+        w.snap, w.snap_s = now.v, now.s
+      elseif kind == "signal" then
+        w.snap = host.read(chan, w.sigs[1].sig) or 0
+      end
+      local r = M.check_wait(vm, host, w, true)
+      if r ~= nil then
+        stack[sp] = r
+      else
+        vm.wait = w
+        vm.status = "waiting"
+        vm.wake_tick = nil
+        break
+      end
     elseif op == "HALT" then
       vm.status = "halted"
       pc = pc + 1
@@ -950,11 +1006,91 @@ run_inner = function(vm, host, budget)
   return executed
 end
 
--- Called each tick before run(): wakes a waiting VM when its time has come.
-function M.wake(vm, now)
-  if vm.status == "waiting" and now >= vm.wake_tick then
+local function sig_result(host, key, sig, v)
+  local name = host.signal_name and host.signal_name(key, sig) or V.short_signal(key)
+  return V.tuple({ name, v }, 2)
+end
+
+local CMP = {
+  lt = function(a, b) return a < b end, gt = function(a, b) return a > b end,
+  eq = function(a, b) return a == b end, neq = function(a, b) return a ~= b end,
+}
+
+-- Checks an event wait. Returns the value wait_*() gives back when it fires,
+-- or nil to keep waiting. `first` is the check made when the call starts:
+-- thresholds, wait_any and wait_power can fire at once, changes can't.
+function M.check_wait(vm, host, w, first)
+  local kind = w.kind
+  if kind == "power" then
+    if host.full_power == nil or host.full_power() then return true end
+    return nil
+  elseif kind == "change" then
+    if first then return nil end
+    local now = vec_read(vm, host, w.chan)
+    local changed, keys = {}, {}
+    for k, v in pairs(now.v) do if w.snap[k] ~= v then keys[#keys + 1] = k end end
+    for k in pairs(w.snap) do if now.v[k] == nil then keys[#keys + 1] = k end end
+    if #keys == 0 then return nil end
+    table.sort(keys)
+    for i, k in ipairs(keys) do
+      local sig = now.s[k] or w.snap_s and w.snap_s[k]
+      local name = (sig and host.signal_name) and host.signal_name(k, sig) or V.short_signal(k)
+      changed[i] = V.tuple({ name, now.v[k] or 0 }, 2)
+    end
+    return V.list(changed, #keys)
+  elseif kind == "signal" then
+    if first then return nil end
+    local s = w.sigs[1]
+    local v = host.read(w.chan, s.sig) or 0
+    if v ~= w.snap then return sig_result(host, s.key, s.sig, v) end
+    return nil
+  elseif kind == "any" then
+    for _, s in ipairs(w.sigs) do
+      local v = host.read(w.chan, s.sig) or 0
+      if v ~= 0 then return sig_result(host, s.key, s.sig, v) end
+    end
+    return nil
+  else
+    local s = w.sigs[1]
+    local v = host.read(w.chan, s.sig) or 0
+    if CMP[kind](v, w.value) then return sig_result(host, s.key, s.sig, v) end
+    return nil
+  end
+end
+
+local function describe_wait(w)
+  local names = {}
+  for i, s in ipairs(w.sigs or {}) do
+    names[i] = V.name_of and V.name_of(s.key, s.sig) or V.short_signal(s.key)
+  end
+  local what = ({ change = "any input change", power = "full power", signal = "a change of ",
+    any = "any of ", lt = "< ", gt = "> ", eq = "== ", neq = "!= " })[w.kind]
+  if w.kind == "signal" or w.kind == "any" then return what .. table.concat(names, ", ") end
+  if w.value then return names[1] .. " " .. what .. tostring(w.value) end
+  return what
+end
+M.describe_wait = describe_wait
+
+-- Called each tick before run(): wakes a waiting VM when its time has come
+-- or its event fired. Event checks need `host` and cost no steps.
+function M.wake(vm, now, host)
+  if vm.status ~= "waiting" then return end
+  local w = vm.wait
+  if not w then
+    if vm.wake_tick and now >= vm.wake_tick then
+      vm.status = "running"
+      vm.wake_tick = nil
+    end
+    return
+  end
+  if not host then return end
+  local r = M.check_wait(vm, host, w, false)
+  V.ops = 0 -- event checks are free
+  if r == nil and w.deadline and now >= w.deadline then r = V.none() end
+  if r ~= nil then
+    vm.stack[vm.sp] = r
+    vm.wait = nil
     vm.status = "running"
-    vm.wake_tick = nil
   end
 end
 
