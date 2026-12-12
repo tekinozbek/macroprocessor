@@ -112,30 +112,45 @@ def icon():
     return out
 
 
-def _signal_shape(kind, d, S):
-    """Draws one control signal shape on a 64*S canvas: a colour fill with a dark outline."""
-    outline = (40, 20, 16, 255)
-    if kind == "run":
-        pts = [(18 * S, 10 * S), (54 * S, 32 * S), (18 * S, 54 * S)]
-        d.polygon(pts, fill=(64, 200, 60, 255), outline=outline, width=4 * S)
-    elif kind == "stop":
-        d.rounded_rectangle([12 * S, 12 * S, 52 * S, 52 * S], radius=5 * S, fill=(226, 52, 44, 255),
-                            outline=outline, width=4 * S)
-    else:  # reset: an open circular arrow
-        box = [10 * S, 10 * S, 54 * S, 54 * S]
-        d.arc(box, start=-60, end=250, fill=outline, width=14 * S)
-        d.arc([b + (3 * S if i < 2 else -3 * S) for i, b in enumerate(box)], start=-56, end=246,
-              fill=(240, 176, 40, 255), width=8 * S)
-        # arrow head at the arc's start (upper right), pointing clockwise
-        head = [(36 * S, 4 * S), (60 * S, 14 * S), (40 * S, 28 * S)]
-        d.polygon(head, fill=(240, 176, 40, 255), outline=outline, width=3 * S)
+SIGNAL_FONT = os.environ.get(
+    "FACTORIO_SIGNAL_FONT",
+    "C:/Program Files (x86)/Steam/steamapps/common/Factorio/data/core/fonts/DejaVuSans-Bold.ttf")
+SIGNAL_CHARS = {"run": "\u25B6", "stop": "\u25A0", "reset": "\u21BB"}  # ▶ ■ ↻
+SIGNAL_GLYPH_SIZE = {"run": 28, "stop": 22, "reset": 30}  # ink extent in 64 px units
+SIGNAL_FACE = (44, 112, 52)  # PCB green, as the body tint
+SIGNAL_INK = (229, 229, 229)  # vanilla signal white
+
+
+def _signal_glyph(kind, S):
+    """L mask (64*S) of the DejaVu Sans Bold glyph for a control signal, centred."""
+    from PIL import ImageFont
+    font = ImageFont.truetype(SIGNAL_FONT, 50 * S)
+    tmp = Image.new("L", (100 * S, 100 * S), 0)
+    ImageDraw.Draw(tmp).text((10 * S, 10 * S), SIGNAL_CHARS[kind], font=font, fill=255)
+    tmp = tmp.crop(tmp.getbbox())
+    k = SIGNAL_GLYPH_SIZE[kind] * S / max(tmp.size)
+    tmp = tmp.resize((max(1, round(tmp.width * k)), max(1, round(tmp.height * k))), Image.LANCZOS)
+    mask = Image.new("L", (64 * S, 64 * S), 0)
+    mask.paste(tmp, ((64 * S - tmp.width) // 2, (64 * S - tmp.height) // 2))
+    return mask
 
 
 def signal_icon(kind):
-    """64px + 32/16/8 mipmaps (120x64) for the run / stop / reset control signals, drawn from scratch."""
+    """64px + 32/16/8 mipmaps (120x64) for the run / stop / reset control signals: a white Unicode
+    glyph (DejaVu Sans Bold, read from the Factorio install) on a PCB-green tile shaped like the
+    vanilla letter/symbol signal tiles."""
     S = 4
     big = Image.new("RGBA", (64 * S, 64 * S), (0, 0, 0, 0))
-    _signal_shape(kind, ImageDraw.Draw(big), S)
+    d = ImageDraw.Draw(big)
+    box = [4 * S, 4 * S, 60 * S - 1, 61 * S - 1]
+    d.rounded_rectangle(box, radius=5 * S, fill=(36, 35, 36, 255))  # bottom edge shadow
+    d.rounded_rectangle([box[0], box[1], box[2], box[3] - 2 * S], radius=5 * S,
+                        fill=tuple(min(255, v + 30) for v in SIGNAL_FACE) + (255,))  # top highlight
+    d.rounded_rectangle([box[0], box[1] + 2 * S, box[2], box[3] - 2 * S], radius=5 * S,
+                        fill=SIGNAL_FACE + (255,))
+    ink = Image.new("RGBA", big.size, SIGNAL_INK + (255,))
+    ink.putalpha(_signal_glyph(kind, S))
+    big.alpha_composite(ink)
     out = Image.new("RGBA", (120, 64), (0, 0, 0, 0))
     x = 0
     for size in (64, 32, 16, 8):
