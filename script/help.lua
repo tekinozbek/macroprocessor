@@ -14,7 +14,7 @@ Types:     int (32-bit, wraps)  float  bool  str  None  list  tuple  dict  set
 Builtins:  print len range abs min max sum sorted reversed enumerate zip any
            all list tuple dict set str int float bool round divmod pow type
            repr format tick wait halt clear cls help
-Events:    wait_change wait_signal wait_lt wait_gt wait_eq wait_neq
+Events:    wait_until(lambda: ...)  wait_change wait_signal wait_lt wait_gt wait_eq wait_neq
            wait_any wait_power   (help(events); circuit control: help(control))
 Strings:   f"x = {x}  {y:.2f}"   "{} {}".format(a, b)
 Math:      math.sqrt sin cos tan asin acos atan atan2 exp log log2 log10
@@ -100,8 +100,8 @@ game tick. end="" makes the next print continue the same line.
 The console keeps the last 200 lines; cls() clears it.]],
   tick = "tick(): the current game tick (60 per second), wrapped to 32 bits.",
   abs = "abs(x): absolute value.",
-  min = "min(a, b, ...) or min(iterable, default=...): smallest value.",
-  max = "max(a, b, ...) or max(iterable, default=...): largest value.",
+  min = "min(a, b, ..., key=f) or min(iterable, key=f, default=...): smallest value.",
+  max = "max(a, b, ..., key=f) or max(iterable, key=f, default=...): largest value.",
   sum = "sum(iterable, start=0): add everything up.",
   len = "len(x): length of a str, list, tuple, dict, set or range, or the\n"
     .. "number of signals on a wire.",
@@ -109,7 +109,23 @@ The console keeps the last 200 lines; cls() clears it.]],
 range(stop), range(start, stop), range(start, stop, step): integers, used with for:
   for i in range(10): ...        0..9
   for i in range(10, 0, -2): ... 10 8 6 4 2]],
-  sorted = "sorted(iterable, reverse=False): a new sorted list.",
+  sorted = [[
+sorted(iterable, key=None, reverse=False): a new sorted list. key is a
+function giving the value to sort by: sorted(words, key=len),
+sorted(input, key=lambda p: p[1]) (signals by value).]],
+  lambda = [[
+lambda a, b: expr   a small unnamed function. Functions are values: store
+them in variables, lists and dicts, pass them to other functions.
+  sq = lambda x: x * x      sq(4) -> 16
+  f = abs; f(-3) -> 3       def'd functions work the same way
+Inside a def, a lambda keeps the values the function's variables had when
+the lambda was made (globals are read live).]],
+  wait_until = [[
+wait_until(f, timeout=None): call f() every tick until it returns something
+truthy, and return that value (None on timeout, in ticks). Its steps count
+like any other code. Checks right away first.
+  wait_until(lambda: input["iron-plate"] > 100)
+  v = wait_until(lambda: input.A > 0 and input.A, timeout=600)]],
   reversed = "reversed(seq): a new list in reverse order.",
   enumerate = "enumerate(iterable, start=0): list of (index, item) pairs.\n"
     .. "  for i, x in enumerate(items): ...",
@@ -192,7 +208,7 @@ TOPICS["in"] = TOPICS["for"]
 TOPICS["fstring"] = TOPICS["f"]
 TOPICS["format"] = TOPICS["f"]
 
-local LATER = { lambda = true, class = true, import = true, try = true, map = true, filter = true,
+local LATER = { class = true, import = true, try = true, map = true, filter = true,
   open = true, input_ = true }
 
 M.WIDTH = 80

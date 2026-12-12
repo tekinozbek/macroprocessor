@@ -885,6 +885,171 @@ run_inner = function(vm, host, budget)
       sp = base
       stack[sp] = r
       pc = pc + 1
+    elseif op == "LOAD_LN" then
+      -- may push nil: a lambda capturing a local that isn't assigned yet
+      sp = sp + 1
+      stack[sp] = locals[ins[2]]
+      pc = pc + 1
+    elseif op == "MKFUNC" then
+      local fi, ncap = ins[2], ins[3]
+      local fv = { t = "func", fi = fi, name = vm.functions[fi].name }
+      if ncap > 0 then
+        local caps = { n = ncap }
+        for i = 1, ncap do caps[i] = stack[sp - ncap + i]; stack[sp - ncap + i] = nil end
+        sp = sp - ncap
+        fv.caps = caps
+      end
+      sp = sp + 1
+      stack[sp] = fv
+      pc = pc + 1
+    elseif op == "PUSH_FN" then
+      sp = sp + 1
+      stack[sp] = { t = "func", builtin = ins[2] }
+      pc = pc + 1
+    elseif op == "JSET" then
+      if locals[ins[3]] ~= nil then pc = ins[2] else pc = pc + 1 end
+    elseif op == "CALLV" then
+      local argc = ins[2]
+      local first = sp - argc
+      local fv = stack[first]
+      if type(fv) ~= "table" or fv.t ~= "func" then
+        err_out("'" .. typename(fv) .. "' object is not callable")
+        return executed
+      end
+      if fv.builtin then
+        local args = {}
+        for i = 1, argc do args[i] = stack[first + i] end
+        local r, e = builtins.FUNCS[fv.builtin](ctx, args, argc, nil)
+        if r == nil then
+          err_out(e or (fv.builtin .. "() failed"))
+          return executed
+        end
+        for i = first + 1, sp do stack[i] = nil end
+        sp = first
+        stack[sp] = r
+        pc = pc + 1
+      else
+        if #frames >= M.MAX_DEPTH then
+          err_out("maximum recursion depth exceeded")
+          return executed
+        end
+        local fd = vm.functions[fv.fi]
+        local np = fd.nparams
+        if argc > np then
+          err_out(fd.name .. "() takes " .. np .. " argument(s), got " .. argc)
+          return executed
+        end
+        local entry = fd.entry
+        if argc < np then
+          for i = argc + 1, np do
+            if not (fd.defaults and fd.defaults[i]) then
+              err_out(fd.name .. "() missing argument '" .. fd.local_names[i] .. "'")
+              return executed
+            end
+          end
+          entry = fd.entry_v
+        end
+        local new_locals = {}
+        for i = 1, argc do new_locals[i] = stack[first + i] end
+        if fv.caps then
+          for i = 1, fv.caps.n do new_locals[np + i] = fv.caps[i] end
+        end
+        for i = first, sp do stack[i] = nil end
+        sp = first - 1
+        frame = { ret = pc + 1, locals = new_locals, base = sp, fi = fv.fi }
+        frames[#frames + 1] = frame
+        locals = new_locals
+        pc = entry
+      end
+    elseif op == "KEYS_BEGIN" then
+      -- stack: items(list) keyfn -> state
+      local f = stack[sp]
+      stack[sp] = nil
+      sp = sp - 1
+      local nokey = V.is_none(f)
+      if not nokey and (type(f) ~= "table" or f.t ~= "func") then
+        err_out("key must be a function, e.g. key=lambda x: x[1], not " .. typename(f))
+        return executed
+      end
+      stack[sp] = { t = "keys", items = stack[sp], keys = {}, i = 0, f = f, nokey = nokey or nil }
+      pc = pc + 1
+    elseif op == "KEYS_NEXT" then
+      local st = stack[sp]
+      if st.nokey or st.i >= st.items.n then
+        pc = ins[2]
+      else
+        st.i = st.i + 1
+        stack[sp + 1] = st.f
+        stack[sp + 2] = st.items[st.i]
+        sp = sp + 2
+        pc = pc + 1
+      end
+    elseif op == "KEYS_STORE" then
+      local r = stack[sp]
+      stack[sp] = nil
+      sp = sp - 1
+      local st = stack[sp]
+      st.keys[st.i] = r
+      pc = pc + 1
+    elseif op == "KEYS_END" then
+      local name, kwnames = ins[2], ins[3]
+      local kw = kwnames and kw_from_stack(stack, sp, kwnames) or nil
+      if kwnames then
+        for i = sp - #kwnames + 1, sp do stack[i] = nil end
+        sp = sp - #kwnames
+      end
+      local st = stack[sp]
+      local r, e = builtins.keyed(ctx, name, st.items, st.nokey and st.items or st.keys, kw)
+      if r == nil then
+        err_out(e)
+        return executed
+      end
+      stack[sp] = r
+      pc = pc + 1
+    elseif op == "WU_BEGIN" then
+      -- stack: fn timeout -> state
+      local timeout, f = stack[sp], stack[sp - 1]
+      if type(f) ~= "table" or f.t ~= "func" then
+        err_out("wait_until() needs a function, e.g. wait_until(lambda: input.A > 5), got " .. typename(f))
+        return executed
+      end
+      local st = { t = "until", f = f }
+      if not V.is_none(timeout) then
+        if not (V.intlike(timeout) or V.is_float(timeout)) then
+          err_out("timeout must be a number of ticks")
+          return executed
+        end
+        st.deadline = host.tick() + math.max(0, floor(V.num(timeout)))
+      end
+      stack[sp] = nil
+      sp = sp - 1
+      stack[sp] = st
+      pc = pc + 1
+    elseif op == "WU_CALL" then
+      stack[sp + 1] = stack[sp].f
+      sp = sp + 1
+      pc = pc + 1
+    elseif op == "WU_TEST" then
+      local r = stack[sp]
+      stack[sp] = nil
+      sp = sp - 1
+      local st = stack[sp]
+      if truthy(r) then
+        stack[sp] = r
+        vm.until_wait = nil
+        pc = pc + 1
+      elseif st.deadline and host.tick() >= st.deadline then
+        stack[sp] = V.none()
+        vm.until_wait = nil
+        pc = pc + 1
+      else
+        -- check again next tick
+        pc = ins[2]
+        vm.status = "waiting"
+        vm.wake_tick = host.tick() + 1
+        vm.until_wait = true
+        break
+      end
     elseif op == "CALLF" then
       if #frames >= M.MAX_DEPTH then
         err_out("maximum recursion depth exceeded")
@@ -932,6 +1097,7 @@ run_inner = function(vm, host, budget)
       pc = pc + 1
       vm.status = "waiting"
       vm.wake_tick = host.tick() + n
+      vm.until_wait = nil
       break
     elseif op == "WAIT_EV" then
       -- args: [names... | name [value]] timeout ; see M.check_wait

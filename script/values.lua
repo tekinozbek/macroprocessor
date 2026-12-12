@@ -63,6 +63,7 @@ function M.typename(x)
     if t == "none" then return "NoneType" end
     if t == "vec" then return "signals" end
     if t == "iter" then return "iterator" end
+    if t == "func" then return x.builtin and "builtin_function" or "function" end
     return t
   end
   return ty
@@ -187,6 +188,11 @@ local function render(x, top_str)
       else put("range(" .. v.start .. ", " .. v.stop .. ", " .. v.step .. ")") end
       return
     end
+    if t == "func" then
+      if v.builtin then put("<built-in function " .. v.builtin .. ">")
+      else put("<function " .. tostring(v.name) .. ">") end
+      return
+    end
     local open, close
     if t == "list" then open, close = "[", "]"
     elseif t == "tuple" then open, close = "(", ")"
@@ -278,6 +284,10 @@ local function eq_deep(a, b, depth)
   if t == "float" or t == "range" then
     if t == "float" then return a.v == b.v end
     return a.start == b.start and a.stop == b.stop and a.step == b.step
+  end
+  if t == "func" then
+    return rawequal(a, b) or (a.builtin ~= nil and a.builtin == b.builtin)
+      or (a.fi ~= nil and a.fi == b.fi and not a.caps and not b.caps)
   end
   if rawequal(a, b) then return true end -- containers: identity implies equality, like Python
   if depth > M.MAX_DEPTH then throw("maximum nesting depth exceeded in comparison") end

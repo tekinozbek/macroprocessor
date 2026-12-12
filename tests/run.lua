@@ -942,6 +942,51 @@ test("event waits", function()
   assert(vm.status == "error" and vm.error:find("must be a number"), vm.error)
 end)
 
+test("lambdas and functions as values", function()
+  local function out(src)
+    local vm = run(src)
+    assert(vm.status == "halted", tostring(vm.error))
+    local l = {}
+    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^%[%d+%] ", "")) end
+    return table.concat(l, "\n")
+  end
+  eq(out("sq = lambda x: x * x\nprint(sq(5), (lambda: 7)(), sq, len)"), "25 7 <function <lambda>> <built-in function len>")
+  eq(out("def add(a, b=10):\n    return a + b\nf = add\nprint(f(1), f(1, 2), f == add)"), "11 3 True")
+  eq(out("def make(n):\n    return lambda x: x + n\nfs = [make(i) for i in range(3)]\nprint([g(10) for g in fs])"), "[10, 11, 12]")
+  eq(out("fact = lambda n: 1 if n <= 1 else n * fact(n - 1)\nprint(fact(6))"), "720")
+  eq(out("ops = {'+': lambda a, b: a + b}\nprint(ops['+'](2, 3), [abs, len][1]('xy'))"), "5 2")
+  -- key=
+  eq(out("w = ['pear', 'fig', 'banana']\nprint(sorted(w, key=len), sorted(w, key=len, reverse=True))"),
+    "['fig', 'pear', 'banana'] ['banana', 'pear', 'fig']")
+  eq(out("print(min(['pear', 'fig'], key=len), max(3, -7, 5, key=abs), max([], key=len, default=0))"), "fig -7 0")
+  eq(out("print(sorted([(1, 'b'), (0, 'a'), (2, 'a')], key=lambda p: p[1]), sorted([3, 1], key=None))"),
+    "[(0, 'a'), (2, 'a'), (1, 'b')] [1, 3]")
+  eq(out("def f():\n    m = 3\n    return sorted([5, 1, 4], key=lambda v: (v % m, v))\nprint(f())"), "[1, 4, 5]")
+  -- wait_until
+  local vm = run("r = wait_until(lambda: input.red.A > 4)\nprint(r, tick())\nprint(wait_until(lambda: False, timeout=5), tick())",
+    { on_tick = function(t, h) h.red["virtual:signal-A"] = t end })
+  eq(vm.log[1], "[5] True 5")
+  eq(vm.log[2], "[10] None 10")
+  -- predicate value is returned; a wait_until survives save/load
+  local prog = assert(compiler.compile("def f(lim):\n    return wait_until(lambda: input.red.A >= lim and input.red.A)\nprint(f(3))", resolve))
+  vm = vm_mod.new(prog)
+  local h = make_host()
+  for t = 0, 2 do h.now = t; h.red["virtual:signal-A"] = t; vm_mod.wake(vm, t, h); if vm.status == "running" then vm_mod.run(vm, h, 1000) end end
+  assert(vm.status == "waiting" and vm.until_wait)
+  local restored = load("return " .. serialize(vm))()
+  h.now = 3; h.red["virtual:signal-A"] = 3; vm_mod.wake(restored, 3, h); vm_mod.run(restored, h, 1000)
+  eq(restored.log[1], "[3] 3")
+  -- errors
+  vm = run("wait_until(input.A > 1)")
+  assert(vm.status == "error" and vm.error:find("needs a function"), vm.error)
+  vm = run("x = 5\nx()")
+  assert(vm.status == "error" and vm.error:find("'int' object is not callable"), vm.error)
+  vm = run("f = lambda a: a\nf()")
+  assert(vm.status == "error" and vm.error:find("missing argument .a."), vm.error)
+  vm = run("sorted([1], key=5)")
+  assert(vm.status == "error" and vm.error:find("key must be a function"), vm.error)
+end)
+
 test("runtime errors halt with line number", function()
   local vm = run("x = 0\ny = 5 // x\n")
   eq(vm.status, "error")
@@ -964,7 +1009,8 @@ test("compile errors", function()
   eq(compile_err("break\n"), "1:1: 'break' outside of a loop")
   eq(compile_err("return 1\n"), "1:1: 'return' outside of a function")
   eq(compile_err("x = foo(1)\n"), "1:5: unknown function 'foo'")
-  eq(compile_err("x = abs\n"), "1:5: 'abs' is a built-in function; call it with abs(...)")
+  eq(compile_err("x = wait\n"), "1:5: 'wait' can't be used as a value; call it with wait(...)")
+  eq(compile_err("f = lambda x: x\nf(x=1)\n"), "2:3: keyword arguments can't be used when calling a function value")
   eq(compile_err("output[\"bogus\"] = 1\n"), "1:1: unknown signal 'bogus'")
   eq(compile_err("if x\n    y = 1\n"), "1:5: expected ':', got end of line")
   eq(compile_err("if 1:\ny = 1\n"), "2:1: expected an indented block")

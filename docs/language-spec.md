@@ -1,4 +1,4 @@
-# Macroprocessor language spec (v1.1)
+# Macroprocessor language spec (v1.2)
 
 A Python subset for programming a combinator. Programs are compiled to a flat stack-machine bytecode
 and run a fixed number of steps per tick, so state survives save/load and one processor can never
@@ -49,7 +49,7 @@ characters; a single step that would do more than 250 000 elements of work stops
   nested `{expr}`), `{expr=}` (self-documenting, shows `expr=` and the repr), `{{` / `}}` for braces.
   No triple-quoted or raw strings.
 - Keywords: `if elif else while for in break continue pass def return global del and or not is
-  True False None`. Reserved and rejected with a message: `class lambda try except finally import
+  True False None`. Reserved and rejected with a message: `class try except finally import
   from with yield nonlocal raise assert as async await`.
 
 ## 3. Statements and expressions
@@ -63,7 +63,11 @@ Supported, with Python semantics:
 - `def f(a, b=1): ... return v`: top level only; positional and keyword arguments, defaults.
   Defaults are evaluated at each call (so `def f(x=[])` gets a fresh list every time).
   Names assigned in a function are local unless declared `global`. Recursion works (depth 200).
-  Functions are not values (no passing `f` around, no lambdas).
+- Functions are values: `f = add`, `[abs, len]`, `{"+": lambda a, b: a + b}`, `g(f)`; builtins
+  too (`key=len`). `lambda a, b: expr` makes an unnamed function (no default arguments). A lambda
+  inside a `def` keeps a copy of the function's local variables it uses, taken when the lambda is
+  made; globals are read live, so a top-level `fact = lambda n: ... fact(n - 1)` recurses. Calling a
+  function value takes positional arguments only (defaults of a `def` still apply).
 - Expressions: `+ - * / // % **`, `& | ^ ~ << >>`, comparisons including chains (`0 < x < 10`),
   `in`, `not in`, `is`, `is not`, `and`/`or` (return an operand), `not`, `x if c else y`,
   indexing `a[i]` (negative ok), slicing `a[lo:hi:step]`, list/dict/set comprehensions
@@ -73,8 +77,8 @@ Supported, with Python semantics:
 
 ## 4. Builtins
 
-`print(*args, sep=" ", end="\n")`, `len`, `range`, `abs`, `min`/`max` (args or iterable, `default=`), `sum`,
-`sorted(it, reverse=)`, `reversed`, `enumerate(it, start=)`, `zip`, `any`, `all`, `list`, `tuple`,
+`print(*args, sep=" ", end="\n")`, `len`, `range`, `abs`, `min`/`max` (args or iterable, `key=`, `default=`), `sum`,
+`sorted(it, key=, reverse=)`, `reversed`, `enumerate(it, start=)`, `zip`, `any`, `all`, `list`, `tuple`,
 `dict` (also `dict(a=1)`, `dict(pairs)`, `dict(input.red)`), `set`, `str`, `repr`, `int`, `float`,
 `bool`, `round(x[, n])` (half to even), `divmod`, `pow`, `type` (returns the name as a string),
 `format(x, spec="")`, `tick()`, `wait(n=1)`, the event waits in 6.1, `halt()`, `clear(x)`, `cls()` (clear the console),
@@ -174,6 +178,12 @@ while True:
 
 ### 6.1 Event waits
 
+`wait_until(f, timeout=None)` calls `f()` right away and then once per tick until it returns
+something truthy, and returns that value (`None` on timeout). Its steps count like any other code,
+so keep the function short. `wait_until(lambda: input.A > 5 and input.B == 0)`.
+
+The engine-checked waits below cost no steps while waiting.
+
 Each takes an optional `timeout=` in ticks and returns `None` when it runs out. `wire=` (or a
 trailing positional `input`, `input.red`, `input.green`) picks the wire; the default is `input`
 (red + green). A signal is a name string (`"iron-plate"`, `"A"`, computed at run time is fine) or a
@@ -234,6 +244,8 @@ GETITEM  SETITEM  DELITEM  SLICE  SETSLICE  UNPACK n  GETITER  FORITER exit
 CALL builtin,argc,kwnames  CALLM method,argc,kwnames  CALLF fn,argc  RET
 READ wire,sig  READ_DYN wire  OUT_READ sig,wire  OUT_READ_DYN wire  WRITE sig,wire  WRITE_DYN wire
 VREAD wire  VWRITE wire  CLEAR_OUT wire  WAIT  WAIT_EV kind wire n  HALT
+MKFUNC fi ncap  PUSH_FN name  LOAD_LN slot  CALLV argc  JSET target slot
+KEYS_BEGIN  KEYS_NEXT target  KEYS_STORE  KEYS_END name kw  WU_BEGIN  WU_CALL  WU_TEST target
 ```
 
 VM state per processor is plain tables in `storage.processors[unit].vm` (code, consts, `pc`, value

@@ -28,6 +28,7 @@ local WAIT_EVENTS = {
   wait_neq = "neq", wait_any = "any", wait_power = "power",
 }
 for name in pairs(WAIT_EVENTS) do SPECIAL[name] = true end
+SPECIAL.wait_until = true
 
 local RESERVED = { input = true, output = true, math = true }
 
@@ -36,6 +37,15 @@ local function is_builtin(name)
 end
 
 local function err_at(n, msg) err(n.line, n.col, msg) end
+
+-- Every name read anywhere inside node (nested lambdas included).
+local function free_names(node, set)
+  if type(node) ~= "table" then return end
+  if node.k == "name" then set[node.name] = true end
+  for key, v in pairs(node) do
+    if type(v) == "table" and key ~= "paren" then free_names(v, set) end
+  end
+end
 
 ---------------------------------------------------------------------------
 -- Name collection
@@ -53,7 +63,7 @@ end
 local function collect(node, set, globals_decl)
   if type(node) ~= "table" then return end
   local k = node.k
-  if k == "def" then return end
+  if k == "def" or k == "lambda" then return end
   if k == "assign" then
     for _, t in ipairs(node.targets) do add_target_names(t, set) end
   elseif k == "aug" or k == "for" then
@@ -79,6 +89,7 @@ local function compile_ast(ast, resolve_signal)
 
   -- functions
   local funcs, func_index = {}, {}
+  local lambdas = {} -- compiled after the defs; function index = #funcs + i
   for _, s in ipairs(ast) do
     if s.k == "def" then
       if func_index[s.name] then err_at(s, "function '" .. s.name .. "' is defined twice") end
@@ -155,6 +166,16 @@ local function compile_ast(ast, resolve_signal)
       emit("LOAD_G", gslot(name))
       return
     end
+    -- functions as values
+    if func_index[name] then
+      emit("MKFUNC", func_index[name], 0)
+      return
+    end
+    if builtins.FUNCS[name] and not name:find("^_") then
+      emit("PUSH_FN", name)
+      return
+    end
+    if SPECIAL[name] then err_at(n, "'" .. name .. "' can't be used as a value; call it with " .. name .. "(...)") end
     check_name_usable(name, n)
     err_at(n, "name '" .. name .. "' is never assigned")
   end
@@ -176,6 +197,35 @@ local function compile_ast(ast, resolve_signal)
     local names = {}
     for i, kw in ipairs(kwargs) do names[i] = kw.name end
     return names
+  end
+
+  -- call of a function value: callee, then args, then CALLV
+  local function callv(n)
+    if #n.kwargs > 0 then
+      err_at(n.kwargs[1], "keyword arguments can't be used when calling a function value")
+    end
+    expr(n.func)
+    for _, a in ipairs(n.args) do expr(a) end
+    cur_line = n.line
+    emit("CALLV", #n.args)
+  end
+
+  -- lambda: pushes the enclosing locals it uses (copied now), then MKFUNC
+  local function lambda_expr(n)
+    local caps = {}
+    if scope then
+      local refs, params = {}, {}
+      free_names(n.body, refs)
+      for _, prm in ipairs(n.params) do params[prm.name] = true end
+      for name in pairs(refs) do
+        if not params[name] and scope.locals[name] and not scope.globals[name] then caps[#caps + 1] = name end
+      end
+      table.sort(caps)
+      for _, name in ipairs(caps) do emit("LOAD_LN", scope.locals[name]) end
+    end
+    lambdas[#lambdas + 1] = { node = n, caps = caps }
+    cur_line = n.line
+    emit("MKFUNC", #funcs + #lambdas, #caps)
   end
 
   local function call(n)
@@ -221,8 +271,58 @@ local function compile_ast(ast, resolve_signal)
         emit("CALLF", fi, #params)
         return
       end
-      if scope and scope.locals[name] or assigned_global[name] then
-        err_at(n, "'" .. name .. "' is a variable, not a function")
+      if (scope and scope.locals[name] and not scope.globals[name]) or assigned_global[name] then
+        callv(n)
+        return
+      end
+      if name == "wait_until" then
+        local timeout
+        for _, kw in ipairs(kwargs) do
+          if kw.name == "timeout" then timeout = kw.value
+          else err_at(kw, "wait_until() got an unexpected keyword argument '" .. kw.name .. "'") end
+        end
+        if #args ~= 1 then err_at(n, "wait_until() takes a function, e.g. wait_until(lambda: input.A > 5)") end
+        expr(args[1])
+        if timeout then expr(timeout) else emit("PUSH_NONE") end
+        cur_line = n.line
+        emit("WU_BEGIN")
+        local loop = here()
+        emit("WU_CALL")
+        emit("CALLV", 0)
+        emit("WU_TEST", loop)
+        return
+      end
+      local key_kw
+      if name == "sorted" or name == "min" or name == "max" then
+        for _, kw in ipairs(kwargs) do if kw.name == "key" then key_kw = kw end end
+      end
+      if key_kw then
+        -- key=: compute every key by calling the function from bytecode, then sort / pick
+        local rest = {}
+        for _, kw in ipairs(kwargs) do if kw ~= key_kw then rest[#rest + 1] = kw end end
+        if #args == 0 then err_at(n, name .. "() expected at least 1 argument") end
+        if name == "sorted" and #args ~= 1 then err_at(n, "sorted() takes 1 positional argument") end
+        if #args == 1 then
+          expr(args[1])
+          cur_line = n.line
+          emit("CALL", "list", 1)
+        else
+          for _, a in ipairs(args) do expr(a) end
+          emit("BUILD_LIST", #args)
+        end
+        expr(key_kw.value)
+        cur_line = n.line
+        emit("KEYS_BEGIN")
+        local loop = here()
+        local j = emit("KEYS_NEXT")
+        emit("CALLV", 1)
+        emit("KEYS_STORE")
+        emit("JMP", loop)
+        patch(j, here())
+        for _, kw in ipairs(rest) do expr(kw.value) end
+        cur_line = n.line
+        emit("KEYS_END", name, #rest > 0 and kwargs_table(rest) or nil)
+        return
       end
       if WAIT_EVENTS[name] then
         local kind = WAIT_EVENTS[name]
@@ -346,7 +446,7 @@ local function compile_ast(ast, resolve_signal)
       emit("CALLM", f.name, #args, #kwargs > 0 and kwargs_table(kwargs) or nil)
       return
     end
-    err_at(n, "this can't be called")
+    callv(n)
   end
 
   -- comprehension: container on stack, then nested for/if, then add
@@ -417,6 +517,8 @@ local function compile_ast(ast, resolve_signal)
       emit("PUSH", { t = "float", v = n.value })
     elseif k == "none" then
       emit("PUSH_NONE")
+    elseif k == "lambda" then
+      lambda_expr(n)
     elseif k == "name" then
       if n.name == "math" then err_at(n, "use math.something, e.g. math.sqrt(x) or math.pi") end
       load_name(n)
@@ -760,8 +862,63 @@ local function compile_ast(ast, resolve_signal)
     block(fn.body)
     emit("PUSH_NONE")
     emit("RET")
-    fn_table[fi] = { name = f.name, entry = entry, nparams = #fn.params, nlocals = #names, local_names = names }
+    -- entry for calls through a function value: fill in missing defaults first
+    local entry_v, defaults = entry, nil
+    for i, prm in ipairs(fn.params) do
+      if prm.default then
+        if not defaults then
+          defaults = {}
+          entry_v = here()
+          scope = nil
+        end
+        defaults[i] = true
+        local j = emit("JSET", nil, i)
+        expr(prm.default)
+        emit("STORE_L", i)
+        patch(j, here())
+      end
+    end
+    if defaults then emit("JMP", entry) end
+    fn_table[fi] = { name = f.name, entry = entry, entry_v = entry_v, defaults = defaults,
+      nparams = #fn.params, nlocals = #names, local_names = names }
     scope = nil
+  end
+
+  -- lambdas (compiling one can add more)
+  local li = 1
+  while lambdas[li] do
+    local lam = lambdas[li]
+    local n = lam.node
+    local locals, names = {}, {}
+    for _, prm in ipairs(n.params) do
+      if RESERVED[prm.name] or is_builtin(prm.name) or func_index[prm.name] then
+        err_at(prm, "'" .. prm.name .. "' can't be used as a parameter name")
+      end
+      if locals[prm.name] then err_at(prm, "duplicate parameter '" .. prm.name .. "'") end
+      names[#names + 1] = prm.name
+      locals[prm.name] = #names
+    end
+    for _, name in ipairs(lam.caps) do
+      names[#names + 1] = name
+      locals[name] = #names
+    end
+    local assigned, extra = {}, {}
+    collect(n.body, assigned)
+    for name in pairs(assigned) do if not locals[name] then extra[#extra + 1] = name end end
+    table.sort(extra)
+    for _, name in ipairs(extra) do
+      names[#names + 1] = name
+      locals[name] = #names
+    end
+    scope = { locals = locals, globals = {} }
+    cur_line = n.line
+    local entry = here()
+    expr(n.body)
+    emit("RET")
+    fn_table[#funcs + li] = { name = "<lambda>", entry = entry, entry_v = entry, nparams = #n.params,
+      nlocals = #names, local_names = names }
+    scope = nil
+    li = li + 1
   end
 
   return {

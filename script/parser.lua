@@ -34,7 +34,7 @@ local AUG_OPS = {
 local CMP_OPS = { ["<"] = true, ["<="] = true, [">"] = true, [">="] = true, ["=="] = true, ["!="] = true }
 
 local UNSUPPORTED = {
-  class = "classes", lambda = "lambda", try = "try/except", except = "try/except", finally = "try/finally",
+  class = "classes", try = "try/except", except = "try/except", finally = "try/finally",
   import = "import (math is always available)", from = "import", with = "with", yield = "generators",
   nonlocal = "nonlocal", raise = "raise", assert = "assert", as = "as", async = "async", await = "await",
 }
@@ -579,6 +579,19 @@ function M.parse(tokens, expr_only)
   end
 
   expr = function()
+    if is_kw("lambda") then
+      -- lambda [a, b, ...]: expr
+      local t = advance()
+      local params = {}
+      if not is_op(":") then
+        repeat
+          local nt = expect_name()
+          params[#params + 1] = node("param", nt, { name = nt.value })
+        until not is_op(",") or not advance() or is_op(":")
+      end
+      expect_op(":")
+      return node("lambda", t, { params = params, body = expr() })
+    end
     local e = or_test()
     if is_kw("if") then
       local t = advance()

@@ -16,12 +16,14 @@ while True:
 ## Features
 
 - **Python-like language:** ints (32-bit, wrapping like the circuit network), floats, strings,
-  f-strings, lists, tuples, dicts, sets, `if`/`while`/`for`, `def`, comprehensions, slicing and a
+  f-strings, lists, tuples, dicts, sets, `if`/`while`/`for`, `def`, `lambda`, comprehensions, slicing and a
   `math` module.
 - **Circuit access:** `input`, `input.red`, `input.green` to read; `output`, `output.red`,
   `output.green` to write. Red and green outputs can differ. Read or write one signal
   (`input["iron-plate"]`, `output.A = 5`) or a whole wire at once (`output = input * 2`,
   `for sig, value in input.red:`).
+- **Lambdas:** functions are values; `lambda`, `sorted(xs, key=...)`, and
+  `wait_until(lambda: input.A > 5 and input.B == 0, timeout=600)`.
 - **Event waits:** `wait_gt("iron-plate", 100)`, `wait_change()`, `wait_any("A", "B")` and friends
   sleep until the input changes, cost nothing while waiting, take a `timeout=`, and return the
   signal and value that fired.

@@ -1,4 +1,12 @@
 ---------------------------------------------------------------------------------------------------
+Version: 1.2.0
+Date: 2026-12-12
+  Features:
+    - lambda, and functions as values: store def'd functions, lambdas and builtins in variables, lists and dicts,
+      pass and call them.
+    - wait_until(f, timeout=): re-checks f() every tick and returns its value (None on timeout).
+    - key= for sorted, min and max.
+---------------------------------------------------------------------------------------------------
 Version: 1.1.0
 Date: 2026-12-12
   Features:

@@ -62,10 +62,12 @@ local function to_lua_number(name, x)
 end
 
 -- sort helper: stable merge sort with a comparison that can fail
-local function sort_values(arr, n, reverse)
+-- With keys, arr holds indices into keys and those are compared.
+local function sort_values(arr, n, reverse, keys)
   local err
   local function lt(a, b)
     if err then return false end
+    if keys then a, b = keys[a], keys[b] end
     local r, e = V.compare("<", a, b)
     if r == nil then err = e return false end
     return r
@@ -214,6 +216,36 @@ FUNCS.sorted = function(ctx, args, nargs, kw)
   local serr = sort_values(arr, arr.n, kw and kw.reverse and V.truthy(kw.reverse))
   if serr then return nil, serr end
   return list_from_array(arr)
+end
+
+-- sorted / min / max with key=: the VM computed keys[i] for items[i].
+function M.keyed(ctx, name, items, keys, kw)
+  local n = items.n
+  if name == "sorted" then
+    local e = kw_only("sorted", kw, { reverse = true })
+    if e then return nil, e end
+    local idx = {}
+    for i = 1, n do idx[i] = i end
+    ctx.cost = ctx.cost + n
+    local serr = sort_values(idx, n, kw and kw.reverse and V.truthy(kw.reverse), keys)
+    if serr then return nil, serr end
+    local out = {}
+    for i = 1, n do out[i] = items[idx[i]] end
+    return V.list(out, n)
+  end
+  local e = kw_only(name, kw, { default = true })
+  if e then return nil, e end
+  if n == 0 then
+    if kw and kw.default ~= nil then return kw.default end
+    return nil, name .. "() arg is an empty sequence"
+  end
+  local best = 1
+  for i = 2, n do
+    local r, err = V.compare(name == "min" and "<" or ">", keys[i], keys[best])
+    if r == nil then return nil, err end
+    if r then best = i end
+  end
+  return items[best]
 end
 
 FUNCS.reversed = function(ctx, args, nargs, kw)
