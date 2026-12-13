@@ -5,7 +5,7 @@ All output is drawn from scratch. The entity sprites and the item icon come from
 instead (blender/compose.py --install, see blender/README.md).
 
 Outputs:
-  icons/signal-{run,stop,reset}.png  control signal icons (120x64 with mipmaps)
+  icons/signal-{run,stop,pause,reset}.png  control signal icons (120x64 with mipmaps)
   icons/tool-{add,rename,delete}.png 32x32 light glyphs for the editor's Programs sidebar buttons
   ../thumbnail.png                   288x288 mod portal thumbnail, scaled from ../thumbnail.webp
                                      (or SOURCE); skipped if the source is missing
@@ -19,14 +19,28 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SIGNAL_FONT = os.environ.get(
     "FACTORIO_SIGNAL_FONT",
     "C:/Program Files (x86)/Steam/steamapps/common/Factorio/data/core/fonts/DejaVuSans-Bold.ttf")
-SIGNAL_CHARS = {"run": "\u25B6", "stop": "\u25A0", "reset": "\u21BB"}  # ▶ ■ ↻
+SIGNAL_CHARS = {"run": "\u25B6", "stop": "\u25A0", "reset": "\u21BB"}  # ▶ ■ ↻ (pause is drawn: ❚❚)
 SIGNAL_GLYPH_SIZE = {"run": 28, "stop": 22, "reset": 30}  # ink extent in 64 px units
 SIGNAL_FACE = (44, 112, 52)  # PCB green, as the body tint
 SIGNAL_INK = (229, 229, 229)  # vanilla signal white
 
 
+def _pause_glyph(S):
+    """L mask (64*S) of two upright bars, as tall as the stop square and as heavy as its strokes."""
+    mask = Image.new("L", (64 * S, 64 * S), 0)
+    d = ImageDraw.Draw(mask)
+    h, w, gap = 24, 7, 6
+    top = (64 - h) / 2
+    left = (64 - (2 * w + gap)) / 2
+    for x in (left, left + w + gap):
+        d.rounded_rectangle([x * S, top * S, (x + w) * S - 1, (top + h) * S - 1], radius=1 * S, fill=255)
+    return mask
+
+
 def _signal_glyph(kind, S):
     """L mask (64*S) of the DejaVu Sans Bold glyph for a control signal, centred."""
+    if kind == "pause":
+        return _pause_glyph(S)
     from PIL import ImageFont
     font = ImageFont.truetype(SIGNAL_FONT, 50 * S)
     tmp = Image.new("L", (100 * S, 100 * S), 0)
@@ -40,7 +54,7 @@ def _signal_glyph(kind, S):
 
 
 def signal_icon(kind):
-    """64px + 32/16/8 mipmaps (120x64) for the run / stop / reset control signals: a white Unicode
+    """64px + 32/16/8 mipmaps (120x64) for the run / stop / pause / reset control signals: a white Unicode
     glyph (DejaVu Sans Bold, read from the Factorio install) on a PCB-green tile shaped like the
     vanilla letter/symbol signal tiles."""
     S = 4
@@ -125,7 +139,7 @@ def save_thumbnail(src=THUMB_SRC):
 
 def main():
     os.makedirs(os.path.join(HERE, "icons"), exist_ok=True)
-    for kind in ("run", "stop", "reset"):
+    for kind in ("run", "stop", "pause", "reset"):
         signal_icon(kind).save(os.path.join(HERE, "icons", "signal-" + kind + ".png"), optimize=True)
     for kind in ("add", "rename", "delete"):
         tool_icon(kind).save(os.path.join(HERE, "icons", "tool-" + kind + ".png"), optimize=True)

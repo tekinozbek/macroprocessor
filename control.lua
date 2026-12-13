@@ -1,6 +1,7 @@
 -- Entity lifecycle, VM scheduling and the editor GUI.
 --
 -- storage.processors[unit_number] = {
+--   lib_name = string|nil,      -- library program this processor is linked to (editor header)
 --   entity = LuaEntity,         -- main macroprocessor
 --   out_red, out_green = LuaEntity, -- hidden constant combinators, one per output wire
 --   source = string,            -- program text (see docs/language-spec.md)
@@ -21,6 +22,7 @@ local MAIN = "macroprocessor"
 local OUTPUT = "macroprocessor-output"
 local TAG = "macroprocessor_source"
 local TAG_STOPPED = "macroprocessor_stopped" -- true when the program was not running
+local TAG_LIB = "macroprocessor_library" -- name of the library program it was loaded from / saved to
 local GUI_REFRESH_TICKS = 10
 
 local W = defines.wire_connector_id
@@ -115,29 +117,61 @@ local function start_program(proc, source, run)
   proc.console = nil
   if run == false then
     proc.vm.status = "halted"
+    proc.vm.stopped = true
   else
     vm_mod.log(proc.vm, vm_mod.stamp(game.tick) .. " started")
   end
   clear_outputs(proc)
 end
 
+-- Running or waiting, and not paused.
 local function is_running(proc)
   local vm = proc and proc.vm
-  return vm ~= nil and (vm.status == "running" or vm.status == "waiting")
+  return vm ~= nil and not vm.paused and (vm.status == "running" or vm.status == "waiting")
 end
 
+local function is_paused(proc)
+  return proc and proc.vm and proc.vm.paused or false
+end
+
+-- The compiled program a VM was made from, to make a fresh VM of it.
+local function program_of(vm)
+  return { version = vm.version, code = vm.code, lines = vm.lines, consts = vm.consts,
+    var_names = vm.var_names, functions = vm.functions }
+end
+
+-- Stop: end the program and rewind it to the top (variables and outputs
+-- cleared), keeping the console. Run then starts it from the top.
 local function stop_program(proc, why)
-  if proc.vm and (proc.vm.status == "running" or proc.vm.status == "waiting") then
-    proc.vm.status = "halted"
-    proc.vm.wake_tick = nil
-    proc.vm.wait = nil
-    vm_mod.log(proc.vm, vm_mod.stamp(game.tick) .. " stopped" .. (why or ""))
-  end
-  if proc.vm then
-    proc.vm.outputs, proc.vm.out_signals = { red = {}, green = {} }, {}
-    proc.vm.dirty = false
+  local vm = proc.vm
+  if vm then
+    if vm.paused or vm.status == "running" or vm.status == "waiting" then
+      vm_mod.log(vm, vm_mod.stamp(game.tick) .. " stopped" .. (why or ""))
+    end
+    local fresh = vm_mod.new(program_of(vm))
+    fresh.log = vm.log
+    fresh.status = "halted"
+    fresh.stopped = true
+    fresh.dirty = false
+    fresh.outputs, fresh.out_signals = { red = {}, green = {} }, {}
+    proc.vm = fresh
   end
   clear_outputs(proc)
+end
+
+-- Pause: freeze where it is; outputs stay. Returns true if it paused.
+local function pause_program(proc, why)
+  local vm = proc.vm
+  if not (vm and vm_mod.pause(vm, game.tick)) then return false end
+  vm_mod.log(vm, vm_mod.stamp(game.tick) .. " paused" .. (why or ""))
+  return true
+end
+
+local function resume_program(proc, why)
+  local vm = proc.vm
+  if not (vm and vm_mod.resume(vm, game.tick)) then return false end
+  vm_mod.log(vm, vm_mod.stamp(game.tick) .. " resumed" .. (why or ""))
+  return true
 end
 
 local function deep_equal(a, b)
@@ -167,9 +201,13 @@ local function recompile_after_update(proc)
   if vm and vm.version == prog.version and deep_equal(vm.code, prog.code) and deep_equal(vm.consts, prog.consts) then
     return
   end
-  local was_running = vm and (vm.status == "running" or vm.status == "waiting")
+  local was_running = vm and not vm.paused and (vm.status == "running" or vm.status == "waiting")
   proc.vm = vm_mod.new(prog)
-  if not was_running then proc.vm.status = "halted" end
+  if vm then proc.vm.log = vm.log end -- keep the console
+  if not was_running then
+    proc.vm.status = "halted"
+    proc.vm.stopped = true
+  end
   vm_mod.log(proc.vm, vm_mod.stamp(game.tick) .. " program reloaded after mod update")
   clear_outputs(proc)
 end
@@ -224,21 +262,23 @@ local function remember_removed(entity)
     if game.tick - r.tick > REMEMBER_TICKS then storage.removed[k] = nil end
   end
   local stopped = not is_running(proc)
-  storage.removed[pos_key(entity.surface_index, entity.position)] = { source = proc.source, stopped = stopped, tick = game.tick }
-  return proc.source, stopped
+  storage.removed[pos_key(entity.surface_index, entity.position)] = { source = proc.source, stopped = stopped,
+    lib = proc.lib_name, tick = game.tick }
+  return proc.source, stopped, proc.lib_name
 end
 
 local function remembered(surface_index, position)
   local r = storage.removed and storage.removed[pos_key(surface_index, position)]
-  if r and game.tick - r.tick <= REMEMBER_TICKS then return r.source, r.stopped end
+  if r and game.tick - r.tick <= REMEMBER_TICKS then return r.source, r.stopped, r.lib end
 end
 
-local function tag_ghost(ghost, source, stopped)
+local function tag_ghost(ghost, source, stopped, lib)
   if not (ghost and ghost.valid and source) then return end
   local tags = ghost.tags or {}
   if tags[TAG] then return end
   tags[TAG] = source
   tags[TAG_STOPPED] = stopped or nil
+  tags[TAG_LIB] = lib
   ghost.tags = tags
 end
 
@@ -273,14 +313,17 @@ local function on_built(event)
 
   local source = event.tags and event.tags[TAG]
   local stopped = event.tags and event.tags[TAG_STOPPED]
+  local lib = event.tags and event.tags[TAG_LIB]
   if event.source and event.source.valid then
     local src_proc = storage.processors[event.source.unit_number]
     source = src_proc and src_proc.source
     stopped = not is_running(src_proc)
+    lib = src_proc and src_proc.lib_name
   end
   if type(source) == "string" and source ~= "" then
     start_program(proc, source, not stopped)
   end
+  if type(lib) == "string" then proc.lib_name = lib end -- checked against the library when opened
 end
 
 local function on_destroyed(event)
@@ -319,7 +362,7 @@ end
 local function on_mined(event)
   local entity = event.entity
   if not (entity and entity.valid and entity.name == MAIN) then return end
-  local source, stopped = remember_removed(entity)
+  local source, stopped, lib = remember_removed(entity)
   if not (source and event.player_index) then return end
   local player = game.get_player(event.player_index)
   local pos = entity.position
@@ -332,6 +375,7 @@ local function on_mined(event)
           and math.abs(t.position.x - pos.x) < 0.01 and math.abs(t.position.y - pos.y) < 0.01 then
         stack.set_undo_tag(1, ai, TAG, source)
         if stopped then stack.set_undo_tag(1, ai, TAG_STOPPED, true) end
+        if lib then stack.set_undo_tag(1, ai, TAG_LIB, lib) end
       end
     end
   end)
@@ -365,7 +409,10 @@ local function on_settings_pasted(event)
   local src, dst = event.source, event.destination
   if not (src.valid and dst.valid and src.name == MAIN and dst.name == MAIN) then return end
   local sp, dp = storage.processors[src.unit_number], storage.processors[dst.unit_number]
-  if sp and dp then start_program(dp, sp.source, is_running(sp)) end
+  if sp and dp then
+    start_program(dp, sp.source, is_running(sp))
+    dp.lib_name = sp.lib_name
+  end
 end
 
 local function on_setup_blueprint(event)
@@ -387,6 +434,7 @@ local function on_setup_blueprint(event)
       if proc and proc.source ~= "" then
         pcall(bp.set_blueprint_entity_tag, index, TAG, proc.source)
         if not is_running(proc) then pcall(bp.set_blueprint_entity_tag, index, TAG_STOPPED, true) end
+        if proc.lib_name then pcall(bp.set_blueprint_entity_tag, index, TAG_LIB, proc.lib_name) end
       end
     end
   end
@@ -397,8 +445,10 @@ end
 ---------------------------------------------------------------------------
 
 -- Circuit control signals, handled by the engine before the program runs.
-local CONTROL = { ["macroprocessor-run"] = true, ["macroprocessor-stop"] = true, ["macroprocessor-reset"] = true }
+local CONTROL = { ["macroprocessor-run"] = true, ["macroprocessor-pause"] = true, ["macroprocessor-stop"] = true,
+  ["macroprocessor-reset"] = true }
 local CTL_RUN = { type = "virtual", name = "macroprocessor-run" }
+local CTL_PAUSE = { type = "virtual", name = "macroprocessor-pause" }
 local CTL_STOP = { type = "virtual", name = "macroprocessor-stop" }
 local CTL_RESET = { type = "virtual", name = "macroprocessor-reset" }
 
@@ -460,8 +510,9 @@ local function restart_by_circuit(proc, what)
   end
 end
 
--- Run / stop / reset from the circuit: each acts on the tick its signal turns
--- non-zero (holding it does nothing more). Same tick: reset, then stop, then run.
+-- Run / pause / stop / reset from the circuit: each acts on the tick its signal
+-- turns non-zero (holding it does nothing more). When several turn on in the
+-- same tick, only the strongest acts: reset, then stop, then pause, then run.
 -- A processor's first tick after it's built only records what is on the wire.
 local function circuit_control(proc, entity)
   local prev = proc.ctl or {}
@@ -471,23 +522,29 @@ local function circuit_control(proc, entity)
   end
   local r, g = W.combinator_input_red, W.combinator_input_green
   local run = entity.get_signal(CTL_RUN, r, g) ~= 0
+  local pause = entity.get_signal(CTL_PAUSE, r, g) ~= 0
   local stop = entity.get_signal(CTL_STOP, r, g) ~= 0
   local reset = entity.get_signal(CTL_RESET, r, g) ~= 0
-  proc.ctl = (run or stop or reset) and { run = run, stop = stop, reset = reset } or nil
+  proc.ctl = (run or pause or stop or reset) and { run = run, pause = pause, stop = stop, reset = reset } or nil
   if prev.prime then return end
-  local edge_reset, edge_stop, edge_run = reset and not prev.reset, stop and not prev.stop, run and not prev.run
-  if not (edge_reset or edge_stop or edge_run) then return end
-  if edge_reset then restart_by_circuit(proc, "reset") end
-  if edge_stop then
+  if reset and not prev.reset then
+    restart_by_circuit(proc, "reset")
+  elseif stop and not prev.stop then
     stop_program(proc, " by circuit") -- like the Stop button: also clears a halted program's outputs
-  elseif edge_run and not edge_reset and not is_running(proc) then
-    restart_by_circuit(proc, "started")
+  elseif pause and not prev.pause then
+    pause_program(proc, " by circuit")
+  elseif run and not prev.run then
+    if is_paused(proc) then
+      resume_program(proc, " by circuit")
+    elseif not is_running(proc) then
+      restart_by_circuit(proc, "started")
+    end
   end
 end
 
 local function step(proc, unit, entity, now, budget)
   local vm = proc.vm
-  if not vm or (vm.status ~= "running" and vm.status ~= "waiting") then return end
+  if not vm or vm.paused or (vm.status ~= "running" and vm.status ~= "waiting") then return end
   proc.no_power = entity.status == defines.entity_status.no_power
   if proc.no_power then return end
   -- asleep in wait(n) with no wait_until timeout to watch: nothing to do until wake_tick
@@ -538,6 +595,9 @@ local function on_gui_opened(event)
   local player = game.get_player(event.player_index)
   local proc = storage.processors[entity.unit_number] or register(entity)
   gui.open(player, entity.unit_number, proc)
+  -- the library program it is linked to: header and highlight (dropped if it is gone)
+  if proc.lib_name and not library.get(player.force.index, proc.lib_name) then proc.lib_name = nil end
+  if proc.lib_name then gui.set_library_current(player, proc.lib_name) end
 end
 
 -- Unsaved editor text is kept as a draft; proc.source stays the program that
@@ -619,13 +679,32 @@ end
 -- Program library (script/library.lua): shared by the player's force
 ---------------------------------------------------------------------------
 
+-- The library program shown in this player's editor, also kept on the open
+-- processor (proc.lib_name) so the editor shows it again when reopened.
+local function set_current(player, name)
+  gui.set_library_current(player, name)
+  local unit = storage.open_guis[player.index]
+  local proc = unit and storage.processors[unit]
+  if proc then proc.lib_name = name end
+end
+
+-- A force's program was renamed (new) or deleted (new = nil): every processor
+-- of that force linked to it follows or is unlinked.
+local function relink(force_index, old, new)
+  for _, proc in pairs(storage.processors) do
+    if proc.lib_name == old and proc.entity.valid and proc.entity.force.index == force_index then
+      proc.lib_name = new
+    end
+  end
+end
+
 -- Redraw the list in every open editor of this force (teammates too). After a
 -- rename, editors that had the old name loaded follow it to the new one.
 local function refresh_libraries(force_index, renamed_from, renamed_to)
   for player_index in pairs(storage.open_guis) do
     local p = game.get_player(player_index)
     if p and p.force.index == force_index then
-      if renamed_from and gui.library_current(p) == renamed_from then gui.set_library_current(p, renamed_to) end
+      if renamed_from and gui.library_current(p) == renamed_from then set_current(p, renamed_to) end
       gui.refresh_library(p)
     end
   end
@@ -655,7 +734,7 @@ local function lib_load(player, proc)
   gui.show_library_name(player, nil)
   gui.set_source_text(player, entry.source)
   proc.draft = entry.source ~= proc.source and entry.source or nil
-  gui.set_library_current(player, name)
+  set_current(player, name)
   gui.library_message(player, { "macroprocessor.lib-loaded", name })
 end
 
@@ -666,7 +745,7 @@ local function save_as(player, name)
   if not ok then return gui.library_message(player, e) end
   gui.show_library_name(player, nil)
   refresh_libraries(force)
-  gui.set_library_current(player, name)
+  set_current(player, name)
   gui.library_message(player, { "macroprocessor.lib-saved", name })
 end
 
@@ -691,8 +770,9 @@ lib_save = function(player)
     local new, e = library.rename(force, current, name)
     if not new then return gui.library_message(player, e) end
     gui.show_library_name(player, nil)
+    relink(force, current, new)
     refresh_libraries(force, current, new)
-    gui.set_library_current(player, new)
+    set_current(player, new)
     return gui.library_message(player, { "macroprocessor.lib-renamed", current, new })
   end
   local existing = library.get(force, name)
@@ -713,7 +793,8 @@ local function lib_delete(player)
     return gui.library_message(player, { "macroprocessor.lib-delete-sure", name })
   end
   library.delete(player.force.index, name)
-  gui.set_library_current(player, nil)
+  relink(player.force.index, name, nil)
+  set_current(player, nil)
   refresh_libraries(player.force.index)
   gui.library_message(player, { "macroprocessor.lib-deleted", name })
 end
@@ -776,11 +857,25 @@ local function on_gui_click(event)
   if action == "lib_rename" then return lib_rename(player) end
   if action == "lib_new" then return lib_new(player) end
   gui.disarm_library(player)
+  local text = gui.source_text(player) or proc.source
   if action == "run" then
-    start_program(proc, gui.source_text(player) or proc.source)
+    -- like a media player: a paused program carries on, a running one keeps running;
+    -- edited code, or a stopped / finished / failed program, starts from the top
+    local same = text == proc.source and not proc.compile_error
+    if same and is_paused(proc) then
+      proc.draft = nil
+      resume_program(proc)
+    elseif not (same and is_running(proc)) then
+      start_program(proc, text)
+    end
+  elseif action == "pause" then
+    save_draft(player)
+    pause_program(proc)
   elseif action == "stop" then
     save_draft(player)
     stop_program(proc)
+  elseif action == "reset" then
+    start_program(proc, text) -- stop, then run from the top
   end
   gui.refresh(player, proc)
 end
@@ -828,7 +923,10 @@ script.on_event(defines.events.on_gui_confirmed, on_gui_confirmed)
 script.on_event(defines.events.on_gui_text_changed, on_gui_text_changed)
 script.on_event(defines.events.on_gui_selection_state_changed, on_gui_selection_state_changed)
 script.on_event(defines.events.on_forces_merging, function(event)
-  library.merge(event.source.index, event.destination.index)
+  -- runs before the entities change force: clashing names that merge renamed are followed
+  for old, new in pairs(library.merge(event.source.index, event.destination.index)) do
+    relink(event.source.index, old, new)
+  end
 end)
 
 -- Remote interface (scripting / automated tests).
@@ -849,6 +947,7 @@ remote.add_interface("macroprocessor", {
       source = proc.source,
       compile_error = proc.compile_error,
       status = vm and vm.status,
+      paused = vm and vm.paused or false,
       error = vm and vm.error,
       outputs = vm and vm.outputs,
       log = gui.console_lines(proc),
@@ -857,6 +956,14 @@ remote.add_interface("macroprocessor", {
   stop = function(unit)
     local proc = storage.processors[unit]
     if proc then stop_program(proc) end
+  end,
+  pause = function(unit)
+    local proc = storage.processors[unit]
+    return proc ~= nil and pause_program(proc)
+  end,
+  resume = function(unit)
+    local proc = storage.processors[unit]
+    return proc ~= nil and resume_program(proc)
   end,
   console = function(unit, line)
     local proc = storage.processors[unit]

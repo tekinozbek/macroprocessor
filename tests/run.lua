@@ -1283,7 +1283,8 @@ test("program library", function()
   assert(not lib.get(1, "Belt counter"))
   eq(lib.rename(1, "Belts", "Belt counter"), "Belt counter")
   -- merging forces keeps both versions of a clashing name
-  lib.merge(2, 1)
+  local renamed = lib.merge(2, 1)
+  eq(renamed.alarm, "alarm (2)") -- reported, so linked processors can follow
   eq(table.concat(lib.names(1), ","), "alarm,alarm (2),Belt counter")
   eq(lib.get(1, "alarm (2)").source, "other force")
   eq(#lib.names(2), 0)
@@ -1376,6 +1377,44 @@ test("1.3.0 review fixes", function()
   local n1 = vm_mod.run(v, hst, 50)
   local n2 = vm_mod.run(v, hst, 50)
   assert(n1 >= 50 and n2 >= 0, n1 .. " " .. n2)
+end)
+
+test("pause and resume", function()
+  -- drives a VM tick by tick; pauses over [p0, p1)
+  local function drive(src, p0, p1, ticks, inputs)
+    local prog = assert(compiler.compile(src, resolve))
+    local v = vm_mod.new(prog)
+    local h = make_host(inputs)
+    for t = 0, ticks do
+      h.now = t
+      if t == p0 then assert(vm_mod.pause(v, t)) end
+      if t == p1 then assert(vm_mod.resume(v, t)) end
+      vm_mod.wake(v, t, h)
+      if v.status == "running" then vm_mod.run(v, h, 1000) end
+      if v.status == "halted" or v.status == "error" then break end
+    end
+    local l = {}
+    for _, line in ipairs(v.log) do l[#l + 1] = line end
+    return table.concat(l, "\n"), v
+  end
+  -- wait(10) from tick 0, paused over ticks 3..23: 20 ticks later, at 30
+  eq(drive("wait(10)\nprint(tick())", 3, 23, 100), "[30] 30")
+  -- nothing runs while paused, and the place is kept
+  local out, v = drive("x = 0\nwhile True:\n    x += 1\n    wait()", 5, nil, 50)
+  eq(v.paused, true)
+  local x = v.vars[1]
+  assert(x >= 4 and x <= 6, x)
+  -- timeout= of an event wait is shifted too: timeout 10 from tick 0, paused 3..13 -> None at 20
+  eq(drive("print(wait_gt('A', 5, timeout=10), tick())", 3, 13, 100), "[20] None 20")
+  -- wait_until's timeout as well
+  eq(drive("print(wait_until(lambda: False, timeout=10), tick())", 2, 12, 100), "[20] None 20")
+  -- the event can still fire after resuming
+  eq(drive("print(wait_gt('signal-A', 5, timeout=50), tick())", 3, 13, 100, { red = { ["virtual:signal-A"] = 9 } }),
+    "[0] ('signal-A', 9) 0")
+  -- pause only applies to a running or waiting program; resume only to a paused one
+  local _, done = drive("x = 1", nil, nil, 3)
+  eq(vm_mod.pause(done, 5), false)
+  eq(vm_mod.resume(done, 5), false)
 end)
 
 print(string.format("%d passed, %d failed", passed, failed))

@@ -1,182 +1,30 @@
 ---------------------------------------------------------------------------------------------------
-Version: 1.3.0
-Date: 2026-12-13
-  Features:
-    - Program library: a Library sidebar in the editor saves programs by name and loads them into any
-      processor, like an editor's file list. It is shared by your force and saved with the map.
-    - ANY_SIGNAL and EVERY_SIGNAL in the event waits: wait_gt(ANY_SIGNAL, 100) fires when any signal
-      passes 100, wait_eq(EVERY_SIGNAL, 0) when the wire is empty. The vanilla Anything and Everything
-      signal names work too.
-    - wait_empty() and wait_nonempty() wait for a wire to become empty or to carry a signal.
-    - random module: random.randint, random.random, random.uniform, random.choice, random.shuffle and
-      random.seed. Each processor has its own stream, which is the same on every multiplayer client and
-      survives save/load.
-    - help() is reworked: help(events), help(random), help(wait_until) and more, with a section on
-      choosing a wait and what each one costs. help(repr) has its own entry.
-  Graphics:
-    - New 3D model of the Macroprocessor, rendered in Blender: a terminal with a screen, keyboard and
-      nixie tubes on a base plate whose arrows show the input and output ends. Wires attach to its
-      terminal posts. New item icon to match.
-    - Icons for the Library sidebar buttons.
-  Changes:
-    - Plain-language rewrite of the help, tooltips, setting description, docs and changelog.
-    - wait_empty and wait_nonempty cost 1 step per 16 signals on the wire while waiting, and large
-      outputs cost 1 step per 16 signals each time they change (the engine rewrites the whole wire).
-    - Processors sleeping in wait(n) cost almost nothing per tick, and running processors no longer
-      rebuild their helper functions every tick (better UPS with many processors).
-    - Reading or writing a wildcard signal (input[ANY_SIGNAL]) gives a clearer error.
-    - A Macroprocessor created by another mod without a build event is set up when it is first opened.
-  Bugfixes:
-    - random.seed() of inf or nan is an error. It could have given different numbers on different
-      machines and desynced multiplayer games.
-    - Seeds are mixed exactly, so large seeds and late-game ticks no longer give similar streams.
-    - When a teammate renames the program your editor has loaded, your editor follows the new name.
-    - Library error messages are translatable.
----------------------------------------------------------------------------------------------------
-Version: 1.2.1
-Date: 2026-12-12
-  Bugfixes:
-    - The circuit stop signal now clears the outputs of a halted or errored program, like the Stop button.
-    - wait_until(f, timeout=) times out even while f() is still running or is itself waiting.
-    - timeout=0 now checks once without yielding, for every wait (event waits used to wait one tick).
-    - Run, stop and reset signals that are already on the wire when a processor is built, pasted, cloned
-      or undone no longer count as turning on.
-    - wait_any accepts a trailing wire argument (wait_any("A", "B", input.red)) like the other waits.
-    - An error while checking a wait shows its message instead of "internal: table: ...".
-    - The status line now names the signals a program waits for correctly, and shows the event that a
-      wait_until's function is waiting on.
-  Changes:
-    - wait_change pays for reading the whole wire (1 step per 4 signals) out of the tick's budget.
-    - Processors with no input wire don't read the run/stop/reset signals.
-    - Clearer error when a lambda in a def uses a variable that had no value when the lambda was made.
----------------------------------------------------------------------------------------------------
-Version: 1.2.0
-Date: 2026-12-12
-  Features:
-    - lambda, and functions as values: def'd functions, lambdas and builtins can be stored in variables, lists
-      and dicts, passed around and called.
-    - wait_until(f, timeout=): checks f() every tick and returns its value (None on timeout).
-    - key= for sorted, min and max.
----------------------------------------------------------------------------------------------------
-Version: 1.1.0
-Date: 2026-12-12
-  Features:
-    - Event waits: wait_change, wait_signal, wait_lt, wait_gt, wait_eq, wait_neq, wait_any and wait_power. They
-      cost no steps while waiting, take timeout= (None on timeout) and return the (signal, value) that fired.
-    - Circuit control: the new Macroprocessor run, stop and reset signals on the input wires start, stop or
-      restart the program. They act when they turn non-zero and are left out of whole-wire reads.
-    - The status line shows what a waiting program is waiting for.
-  Graphics:
-    - Icons for the run, stop and reset signals.
----------------------------------------------------------------------------------------------------
 Version: 1.0.0
-Date: 2026-12-12
+Date: 2026-12-13
   Major Features:
-    - First release.
+    - The Macroprocessor: a combinator that runs a small Python-like language. It reads red and green
+      signals on its input side and writes signals on its output side, with separate red and green outputs.
+  Features:
+    - Language: ints (32-bit, wrapping like signals), floats, strings, lists, tuples, dicts and sets;
+      if/elif/else, while, for, comprehensions, slicing and f-strings; def, lambda and functions as
+      values; the math and random modules.
+    - Circuit API: input / input.red / input.green and output / output.red / output.green, single
+      signals by name, whole-wire operations (output = input * 2) and iterating a wire.
+    - Waits: wait(n), wait_until(f) and event waits (wait_change, wait_signal, wait_lt, wait_gt,
+      wait_eq, wait_neq, wait_any, wait_empty, wait_nonempty, wait_power) that cost (almost) nothing
+      while waiting, with timeout= and ANY_SIGNAL / EVERY_SIGNAL.
+    - Run, Pause, Stop and Reset like a media player, from the editor's buttons or from the
+      Macroprocessor run, pause, stop and reset signals on the input. Pause freezes the program, its
+      outputs and its timers, and Run carries on.
+    - Editor with auto-indent, a console for print() output, and a command line that runs one line
+      against the live inputs. help() and help(name) explain every builtin.
+    - Library sidebar: save programs by name and load them into any processor. Shared by the force and
+      saved with the map. A processor remembers which library program it was loaded from.
+    - Programs are kept in blueprints, copy/paste, clones, undo and death ghosts, together with whether
+      they were running.
+    - Each processor runs a fixed number of steps per tick (a map setting). Big operations cost extra
+      steps, so one processor can't stall the game. All state is saved, so programs carry on after
+      loading, and they run the same on every multiplayer client.
   Graphics:
-    - PCB-green combinator body, a ">_" dot-matrix display in place of the operator symbols, and a matching icon.
-    - Mod portal thumbnail.
-  Changes:
-    - One step can do at most 250,000 elements of work (was 2,000,000). Error messages are cut at 500 characters.
-    - Only death and undo ghosts get a removed processor's program. Ghosts placed later start empty.
-  Bugfixes:
-    - Remote interface console calls can no longer raise a Lua error.
----------------------------------------------------------------------------------------------------
-Version: 0.5.2
-Date: 2026-12-12
-  Bugfixes:
-    - Scroll to end is a plain toggle: moving the mouse over the console no longer turns it off.
-    - While following, the console jumps back to the bottom on every refresh, so it keeps following past 200 lines.
----------------------------------------------------------------------------------------------------
-Version: 0.5.1
-Date: 2026-12-12
-  Bugfixes:
-    - A stopped (or halted / errored) program stays stopped when the processor is rebuilt from undo, a death
-      ghost, a blueprint, a clone or a settings paste. Running programs still start again.
----------------------------------------------------------------------------------------------------
-Version: 0.5.0
-Date: 2026-12-12
-  Features:
-    - print(input), print(output.red) etc. show the wire like a dict: {'iron-plate': 50, 'signal-A': 7}.
-    - print(..., end="") continues the same console line.
-    - Programs survive death ghosts and mining + undo (the rebuilt ghosts carry the program).
-  Bugfixes:
-    - A program can no longer freeze the game or exhaust memory in one tick: string +, replace, join,
-      str()/repr()/f-strings of big collections, deep ==/in/</sorting, dict/set deletion and whole-wire
-      operations are size-capped and cost steps; one step is limited to 2,000,000 elements of work.
-    - Self-referencing lists/dicts print as [...] instead of crashing. Deep nesting is an error, not a Lua crash.
-    - Lua errors inside a running or console program stop that program with a message instead of crashing.
-    - dict.get(k, False) and setdefault(k, False) returned None instead of False.
-    - Default argument values now see top-level names, not the caller's variables.
-    - a += [x] (and |= on sets/dicts) changes the object in place, like Python.
-    - list +, insert, split and str.format results respect the 100,000 limits; sum() of strings is rejected.
-    - Unsaved editor text no longer replaces the running program in blueprints, copy/paste or mod updates.
-    - clone_area no longer duplicates the hidden output combinators.
-    - Console lines longer than 2,000 characters are cut.
-    - Added the string escapes \r, \0 and \xHH. Unknown escapes keep the backslash, like Python.
-    - Fixed math.gcd(-2**31) overflow, math.isnan/isinf/isclose type checks, float % inf, and set < and >.
-    - Per-player GUI state is cleared when a player is removed.
----------------------------------------------------------------------------------------------------
-Version: 0.4.4
-Date: 2026-12-12
-  Changes:
-    - The console is now a list of lines that new output is added to, so it no longer jumps when lines arrive.
-    - Scroll to end turns following on (the button shows pressed). Pointing the mouse at the console turns it off.
----------------------------------------------------------------------------------------------------
-Version: 0.4.3
-Date: 2026-12-12
-  Changes:
-    - Console: "Scroll to end" button (right of Run/Stop) replaces the Autoscroll checkbox.
-    - Scrolling to the end now happens a tick after the text updates, so it lands on the last line.
----------------------------------------------------------------------------------------------------
-Version: 0.4.2
-Date: 2026-12-12
-  Changes:
-    - Console: Autoscroll checkbox replaces the hover pause.
-    - Clear output button removed; cls() clears the console.
-    - The console is as tall as the program editor (both 360 high), so help text fits.
-    - Editors left open in a save are closed on mod update so they reopen with the new layout.
----------------------------------------------------------------------------------------------------
-Version: 0.4.0
-Date: 2026-12-11
-  Features:
-    - f-strings with format specs: f"{x:>6.2f}", f"{x!r}", f"{x=}", nested {w} in specs.
-    - format(x, spec) and str.format().
-    - cls() clears the console; "Clear output" button next to the console title.
-  Changes:
-    - The console is kept across Run, Stop and compile errors (last 200 lines); Run adds a "started" line.
-    - Console expressions show their repr like the Python REPL (no tick prefix; None is hidden).
-    - help() output is wrapped to 80 columns and has no tick prefix.
-    - The console follows new lines and holds still while the mouse is over it.
----------------------------------------------------------------------------------------------------
-Version: 0.3.0
-Date: 2026-12-11
-  Features:
-    - Floats, true division, math module (math.sqrt, math.pi, ...).
-    - for loops and range(); for sig, value in input.red iterates a wire.
-    - Lists, tuples, dicts, sets and strings with their common methods, plus comprehensions and slicing.
-    - def / return / global, keyword arguments and defaults, recursion.
-    - clear(output), clear(output.red), clear(output.green) replace out_clear().
-    - Dynamic signal names: input[name], output[name] = v; output = {"iron-plate": 5}.
-  Changes:
-    - Comparisons give True/False. Reading a variable before assigning it is an error.
-    - The Instructions per tick setting's description explains the UPS tradeoff.
----------------------------------------------------------------------------------------------------
-Version: 0.2.0
-Date: 2026-12-11
-  Features:
-    - Circuit names input / input.red / input.green / output / output.red / output.green; red and green outputs can differ.
-    - help() and help(name).
-    - Editor: console with a command line, auto-indent on Enter, smart Backspace, tabs become spaces.
-  Changes:
-    - The old names red / green / inp / out are gone, so existing programs need updating.
----------------------------------------------------------------------------------------------------
-Version: 0.1.0
-Date: 2026-12-11
-  Features:
-    - First version: macroprocessor entity, hidden output combinator, item, recipe and technology unlock.
-    - Compiler (lexer, parser, codegen) and VM for the v0.1 language, state kept across save/load.
-    - Whole-wire operations (out = red + green, out = inp * 2, ...) cost one instruction each.
-    - Program source is kept in blueprints, copy-paste and clones.
-  Changes:
-    - Licence changed to MIT.
+    - A 3D model of the Macroprocessor (a terminal with a screen, keyboard and nixie tubes) and its
+      icon, icons for the run, pause, stop and reset signals, and the Library buttons.

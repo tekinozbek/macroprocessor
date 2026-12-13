@@ -70,13 +70,17 @@ function M.open(player, unit, proc)
   local row = inner.add({ type = "flow", direction = "horizontal" })
   row.style.vertical_align = "center"
   row.style.top_margin = 8
-  row.add({ type = "button", caption = { "macroprocessor.run" }, style = "green_button", tags = { mp_action = "run" },
-    tooltip = { "macroprocessor.run-tooltip" } })
-  row.add({ type = "button", caption = { "macroprocessor.stop" }, style = "red_button", tags = { mp_action = "stop" } })
+  row.style.horizontal_spacing = 4
+  -- media-player controls: Run (or carry on), Pause, Stop, Reset (stop, then run)
+  for _, b in ipairs({ { "run", "green_button" }, { "pause" }, { "stop", "red_button" }, { "reset" } }) do
+    local btn = row.add({ type = "button", caption = { "macroprocessor." .. b[1] }, style = b[2] or "button",
+      tags = { mp_action = b[1] }, tooltip = { "macroprocessor." .. b[1] .. "-tooltip" } })
+    btn.style.minimal_width = 72
+  end
   local status = row.add({ type = "label", name = "mp_status" })
   status.style.left_margin = 8
   status.style.single_line = false
-  status.style.maximal_width = 340
+  status.style.maximal_width = 250
   local gap = row.add({ type = "empty-widget" })
   gap.style.horizontally_stretchable = true
   row.add({ type = "button", name = "mp_scroll_end", caption = { "macroprocessor.scroll-to-end" },
@@ -115,6 +119,11 @@ function M.status_text(proc)
   if not vm then return "No program yet. Write some code and press Run." end
   local s = vm.status
   local text
+  if vm.paused then
+    text = "[color=yellow]Paused[/color]"
+    if vm.wait then text = text .. " (waiting for " .. vm_mod.describe_wait(vm.wait, signals.name_of) .. ")" end
+    return text .. ". Run carries on."
+  end
   if s == "running" then
     text = "[color=green]Running[/color]"
   elseif s == "waiting" then
@@ -126,7 +135,7 @@ function M.status_text(proc)
       text = "[color=green]Running[/color] (waiting until tick " .. tostring(vm.wake_tick) .. ")"
     end
   elseif s == "halted" then
-    text = "Halted"
+    text = vm.stopped and "Stopped" or "Finished"
   elseif s == "error" then
     text = "[color=red]Error: " .. tostring(vm.error) .. "[/color]"
   else

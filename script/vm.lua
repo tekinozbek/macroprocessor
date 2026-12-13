@@ -428,7 +428,7 @@ local run_inner
 -- Errors raised deep inside an operation (too much work, too deep nesting,
 -- or a Lua error) stop the program with a message instead of escaping.
 function M.run(vm, host, budget)
-  if vm.status ~= "running" then return 0 end
+  if vm.paused or vm.status ~= "running" then return 0 end
   V.ops = 0
   local ok, r = pcall(run_inner, vm, host, budget)
   V.ops = 0
@@ -1387,6 +1387,33 @@ local function expire_untils(vm, now)
   end
 end
 
+-- Pause / resume. A paused VM keeps its place, variables and outputs; the
+-- host just doesn't step it (see M.wake / M.run). Every tick deadline it
+-- holds (wait(n), timeout= of the event waits and of wait_until) is moved
+-- later by the paused time on resume, so a pause doesn't eat into them.
+function M.pause(vm, now)
+  if vm.paused or (vm.status ~= "running" and vm.status ~= "waiting") then return false end
+  vm.paused = true
+  vm.paused_at = now
+  return true
+end
+
+function M.resume(vm, now)
+  if not vm.paused then return false end
+  local d = now - (vm.paused_at or now)
+  vm.paused, vm.paused_at = nil, nil
+  if d > 0 then
+    if vm.wake_tick then vm.wake_tick = vm.wake_tick + d end
+    if vm.wait and vm.wait.deadline then vm.wait.deadline = vm.wait.deadline + d end
+    for _, u in ipairs(vm.untils or {}) do u.deadline = u.deadline + d end
+    for i = 1, vm.sp do -- wait_until states on the stack
+      local x = vm.stack[i]
+      if type(x) == "table" and x.t == "until" and x.deadline then x.deadline = x.deadline + d end
+    end
+  end
+  return true
+end
+
 -- Called each tick before run(): wakes a waiting VM when its time has come
 -- or its event fired, and enforces wait_until timeouts. Event checks need
 -- `host`. They cost no steps, except that wait_change pays for reading the
@@ -1394,7 +1421,7 @@ end
 -- that costs more than the budget leaves debt, and checks are skipped until
 -- it is paid off. Without `budget` (tests) checks are free.
 function M.wake(vm, now, host, budget)
-  if vm.status ~= "running" and vm.status ~= "waiting" then return end
+  if vm.paused or (vm.status ~= "running" and vm.status ~= "waiting") then return end
   expire_untils(vm, now)
   if vm.status ~= "waiting" then return end
   local w = vm.wait

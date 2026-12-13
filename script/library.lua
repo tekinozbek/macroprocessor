@@ -86,10 +86,11 @@ function M.rename(force_index, old, new)
 end
 
 -- Forces merging: move `from`'s programs into `to`. A name taken in `to` with
--- different text gets " (2)", " (3)" ...
+-- different text gets " (2)", " (3)" ... Returns { [old name] = new name } for those.
 function M.merge(from, to)
+  local renamed = {}
   local src = lib(from)
-  if not src then return end
+  if not src then return renamed end
   local dst = lib(to, true)
   for _, name in ipairs(M.names(from)) do
     local p = src[name]
@@ -100,8 +101,10 @@ function M.merge(from, to)
       i = i + 1
     end
     dst[target] = p
+    if target ~= name then renamed[name] = target end
   end
   storage.library[from] = nil
+  return renamed
 end
 
 return M

@@ -1,4 +1,4 @@
-# Macroprocessor language spec (v1.3)
+# Macroprocessor language spec (v1.0)
 
 The Macroprocessor runs a subset of Python. Programs are compiled to a flat stack-machine bytecode
 and run a fixed number of steps per tick. That way the program state survives save/load, and one
@@ -189,7 +189,7 @@ and `x = input.red` (which takes a snapshot).
   the end of the processor's turn. They appear on the network the following tick. A wire whose
   outputs changed is rewritten whole, which costs 1 step per 16 output signals out of the next
   tick's budget (free for small outputs).
-- Reaching the end of the program halts it, like `halt()`. Outputs keep their values.
+- Reaching the end of the program ends it, like `halt()`. Outputs keep their values.
 - An unpowered processor doesn't run, but its state is kept. A runtime error halts the program and
   shows the message, with the line (and function), in the editor.
 
@@ -290,22 +290,28 @@ else:
 
 ### 6.2 Circuit control
 
-The mod adds three signals (Macroprocessor run, stop and reset, in the Signals tab). On the input
-wires, they control the program. Each one acts on the tick it turns non-zero. Holding it does
-nothing more, so the editor's Run and Stop buttons still work while one is held. A signal that is
+The editor has Run, Pause, Stop and Reset buttons, and the mod adds four signals of the same names
+(Macroprocessor run, pause, stop and reset, in the Signals tab). They work like a media player. On
+the input wires, each signal acts on the tick it turns non-zero. Holding it does nothing more, so
+the editor's buttons still work while one is held. A signal that is
 already on the wire when the processor is built, placed from a blueprint, cloned or brought back by
 undo doesn't count. It has to turn off and on again.
 
-- run: starts a stopped, halted or errored program from the top. It does nothing if the program is
-  running.
-- stop: stops the program and clears its outputs, like the Stop button. This includes outputs left
-  set by a halted or errored program.
-- reset: restarts the program from the top with variables and outputs cleared, even if it is
-  running.
+- run: a paused program carries on where it was. A stopped, finished or failed program starts from
+  the top. It does nothing if the program is running. The Run button also starts from the top when
+  the code in the editor was changed.
+- pause: freezes the program where it is, with its variables and outputs as they are. Time spent
+  paused doesn't count towards `wait(n)` or any `timeout=`: a `wait(600)` paused halfway still has
+  300 ticks to go when it runs again. Event waits are checked again once it runs (a `wait_change`
+  sees changes made during the pause). Pausing a program that isn't running does nothing.
+- stop: ends the program, rewinds it to the top and clears its outputs. This includes outputs left
+  set by a finished or failed program. Run then starts it from the top.
+- reset: stop, then run. The program restarts from the top with variables and outputs cleared, even
+  if it is running or paused.
 
-If several turn on in the same tick, the order is reset, then stop, then run (so reset + stop leaves
-a cleared, stopped program). They are handled before the program runs that tick, and they run the
-last saved program (text still being edited is kept as a draft). Whole-wire reads (`input`,
+If several turn on in the same tick, only the strongest acts: reset, then stop, then pause, then
+run. They are handled before the program runs that tick. The signals act on the last program that
+was run (text still being edited is kept as a draft), while the buttons use the editor's text. Whole-wire reads (`input`,
 `for s, v in input`, `wait_change`) leave them out, but reading one by name still works.
 
 ### 6.3 Program library

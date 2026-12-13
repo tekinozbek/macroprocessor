@@ -34,7 +34,7 @@ help(list), help(f), help(for) ...
   wait_any  wait_power  wait_empty  wait_nonempty
   ANY_SIGNAL  EVERY_SIGNAL           see help(events)
   wait_until(f)                      see help(wait_until)
-  run / stop / reset signals         see help(control)
+  run / pause / stop / reset         see help(control)
 
 ## Strings
   f"x = {x}  {y:.2f}"   "{} {}".format(a, b)   see help(f), help(str)
@@ -177,18 +177,22 @@ when you do work every tick anyway.
       sig, v = r
       print(f"{sig} reached {v}")]],
   control = [[
-## Circuit control
-The Macroprocessor run, stop and reset signals (Signals tab) on the input
-act on the tick they turn non-zero:
+## Run, Pause, Stop, Reset
+The editor's buttons and the Macroprocessor signals of the same names
+(Signals tab, on the input) work like a media player:
 
-  run      start a stopped, halted or errored program from the top
-  stop     stop it and clear its outputs
-  reset    restart from the top with variables and outputs cleared
+  run      carry on after a pause; otherwise start from the top
+           (after Stop, the end of the program, an error or a code edit)
+  pause    freeze where it is: outputs stay, waits and timeouts stop
+           counting until it runs again
+  stop     end it, clear its outputs; Run starts again from the top
+  reset    stop, then run: from the top with variables and outputs cleared
 
-Holding a signal does nothing more. If several turn on in the same tick,
-the order is reset, then stop, then run. Whole-wire reads (input,
-for x in input) leave these out.]],
-  halt = "halt(): stop the program. Outputs keep their values. Press Run to restart.",
+A signal acts on the tick it turns non-zero; holding it does nothing more.
+If several turn on in the same tick, only the strongest acts: reset, then
+stop, then pause, then run. Whole-wire reads (input, for x in input) leave
+these signals out.]],
+  halt = "halt(): end the program. Outputs keep their values. Press Run to start it again.",
   print = [[
 ## print(x, ..., sep=" ", end="\n")
 Write to the console, prefixed with the game tick. With end="", the next
@@ -382,6 +386,10 @@ TOPICS["in"] = TOPICS["for"]
 TOPICS["fstring"] = TOPICS["f"]
 TOPICS["format"] = TOPICS["f"]
 TOPICS["ANY_SIGNAL"] = TOPICS["events"]
+TOPICS["pause"] = TOPICS["control"]
+TOPICS["stop"] = TOPICS["control"]
+TOPICS["reset"] = TOPICS["control"]
+TOPICS["run"] = TOPICS["control"]
 TOPICS["EVERY_SIGNAL"] = TOPICS["events"]
 
 local LATER = { class = true, import = true, try = true, map = true, filter = true,

@@ -14,8 +14,8 @@ points that `../prototypes/graphics.lua` reads:
 
 `python graphics/generate.py` (needs Pillow) draws the flat art:
 
-- `icons/signal-{run,stop,reset}.png`: the control signal icons (64px plus mipmaps). They show a
-  white ▶ ■ ↻ on a PCB-green tile shaped like the vanilla letter and symbol signals.
+- `icons/signal-{run,stop,pause,reset}.png`: the control signal icons (64px plus mipmaps). They
+  show a white ▶ ■ ❚❚ ↻ on a PCB-green tile shaped like the vanilla letter and symbol signals.
 - `icons/tool-{add,rename,delete}.png`: 32x32 light glyphs (+, pencil, trash can) for the small
   buttons in the editor's Library sidebar.
 - `../thumbnail.png`: the 288x288 mod portal thumbnail, scaled down (Lanczos) from `thumbnail.webp`
@@ -27,7 +27,7 @@ The signal icons are wired up in `prototypes/signals.lua`, the button icons in `
 
 ## Credits
 
-The ▶ ■ ↻ glyphs in the signal icons are rendered from DejaVu Sans Bold. The font is read from
+The ▶ ■ ↻ glyphs in the signal icons are rendered from DejaVu Sans Bold (the pause bars are drawn). The font is read from
 Factorio's `data/core/fonts` when the icons are generated, and the font file is not shipped. DejaVu
 fonts are free software under the Bitstream Vera license plus public domain changes; see
 https://dejavu-fonts.github.io/License.html.

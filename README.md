@@ -29,7 +29,9 @@ while True:
   the signal and value that fired.
 - A Library sidebar in the editor works like a file list: save programs by name and click one to
   load it into any processor. The library is shared by your force and saved with the map.
-- The Macroprocessor run, stop and reset signals on the input start, stop or restart the program.
+- Run, Pause, Stop and Reset work like a media player, from the editor's buttons or from the
+  Macroprocessor signals of the same names on the input. Pause freezes the program, its outputs and
+  its timers; Run carries on.
 - The editor has auto-indent and a console. The console shows `print()` output and has a command
   line that runs one line against the live inputs. `help()` and `help(name)` explain every builtin.
 - Each processor runs a fixed number of steps per tick (a map setting), so one processor can't
@@ -43,8 +45,8 @@ while True:
    combinator, 5 advanced circuits).
 2. Place it and connect power. Connect wires to its input side, and to its output side for
    whatever reads its signals.
-3. Click it to open the editor. Write a program and press **Run**. **Stop** halts it and clears its
-   outputs.
+3. Click it to open the editor. Write a program and press **Run**. **Pause** freezes it, and
+   **Run** carries on. **Stop** ends it and clears its outputs. **Reset** restarts it from the top.
 4. Use the console line below the editor to try things out, for example `help()`, `input.red` or
    `sorted(input.red.keys())`. `cls()` clears the console.
 
