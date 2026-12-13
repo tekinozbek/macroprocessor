@@ -44,7 +44,7 @@ while True:
 ## Usage
 
 1. Research Circuit network, then craft a Macroprocessor (arithmetic combinator, constant
-   combinator, 5 advanced circuits).
+   combinator, 5 electronic circuits).
 2. Place it and connect power. Connect wires to its input side, and to its output side for
    whatever reads its signals.
 3. Click it to open the editor. Write a program and press **Run**. **Pause** freezes it, and
