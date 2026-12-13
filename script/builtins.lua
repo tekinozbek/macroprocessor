@@ -662,6 +662,124 @@ FUNCS.pow = function(ctx, args, nargs, kw)
 end
 
 ---------------------------------------------------------------------------
+-- random: a per-program xorshift32 stream. Its state is one number in
+-- vm.rng (save-safe, the same on every multiplayer client). Unless the
+-- program calls random.seed(n), it is seeded on first use from the game tick
+-- and the processor (host.rng_salt), so processors differ but replays match.
+---------------------------------------------------------------------------
+
+local TWO32 = 4294967296
+
+-- (a * b) % 2^32 for 0 <= a, b < 2^32, exact: a plain a * b can pass 2^53 and lose the low bits.
+local function mul32(a, b)
+  local alo, ahi = a % 65536, floor(a / 65536)
+  return (alo * b + (ahi * (b % 65536) % 65536) * 65536) % TWO32
+end
+M.mul32 = mul32
+
+-- n: an integer in [0, 2^32)
+local function mix(n)
+  -- spread a seed over 32 bits (golden-ratio multiply, then xorshift rounds)
+  local x = (mul32(floor(n) % TWO32, 2654435761) + 2654435769) % TWO32
+  if x == 0 then x = 0x9E3779B9 end
+  for _ = 1, 4 do
+    x = bit32.bxor(x, bit32.lshift(x, 13))
+    x = bit32.bxor(x, bit32.rshift(x, 17))
+    x = bit32.bxor(x, bit32.lshift(x, 5))
+  end
+  return x
+end
+
+local function next_u32(ctx)
+  local vm = ctx.vm
+  local x = vm.rng
+  if not x then
+    local host = ctx.host
+    local salt = host.rng_salt and host.rng_salt() or 0
+    x = mix(((host.tick() % TWO32) * 7919 + salt) % TWO32)
+  end
+  x = bit32.bxor(x, bit32.lshift(x, 13))
+  x = bit32.bxor(x, bit32.rshift(x, 17))
+  x = bit32.bxor(x, bit32.lshift(x, 5))
+  vm.rng = x
+  return x
+end
+
+-- uniform int in [0, n), without modulo bias
+local function below(ctx, n)
+  local limit = TWO32 - (TWO32 % n)
+  while true do
+    local x = next_u32(ctx)
+    if x < limit then return x % n end
+  end
+end
+
+FUNCS["random.random"] = function(ctx, args, nargs)
+  local e = argn("random.random", nargs, 0, 0)
+  if e then return nil, e end
+  return F(next_u32(ctx) / TWO32)
+end
+
+FUNCS["random.uniform"] = function(ctx, args, nargs)
+  local e = argn("random.uniform", nargs, 2, 2)
+  if e then return nil, e end
+  local a, ea = to_lua_number("random.uniform", args[1])
+  if a == nil then return nil, ea end
+  local b, eb = to_lua_number("random.uniform", args[2])
+  if b == nil then return nil, eb end
+  return F(a + (b - a) * (next_u32(ctx) / TWO32))
+end
+
+FUNCS["random.randint"] = function(ctx, args, nargs)
+  local e = argn("random.randint", nargs, 2, 2)
+  if e then return nil, e end
+  if not (V.intlike(args[1]) and V.intlike(args[2])) then return nil, "random.randint(a, b) needs two ints" end
+  local a, b = V.num(args[1]), V.num(args[2])
+  if b < a then return nil, "random.randint(a, b) needs a <= b, got " .. a .. ", " .. b end
+  local n = b - a + 1
+  if n > TWO32 then return nil, "random.randint range is too large" end
+  return a + below(ctx, n)
+end
+
+FUNCS["random.choice"] = function(ctx, args, nargs)
+  local e = argn("random.choice", nargs, 1, 1)
+  if e then return nil, e end
+  local arr, err = array_of(ctx, args[1])
+  if not arr then return nil, err end
+  if arr.n == 0 then return nil, "random.choice() from an empty sequence" end
+  return arr[below(ctx, arr.n) + 1]
+end
+
+FUNCS["random.shuffle"] = function(ctx, args, nargs)
+  local e = argn("random.shuffle", nargs, 1, 1)
+  if e then return nil, e end
+  local l = args[1]
+  if V.typename(l) ~= "list" then return nil, "random.shuffle() needs a list, got " .. V.typename(l) end
+  for i = l.n, 2, -1 do
+    local j = below(ctx, i) + 1
+    l[i], l[j] = l[j], l[i]
+  end
+  ctx.cost = ctx.cost + floor(l.n / 4)
+  return V.none()
+end
+
+FUNCS["random.seed"] = function(ctx, args, nargs)
+  local e = argn("random.seed", nargs, 0, 1)
+  if e then return nil, e end
+  local a = args[1]
+  if nargs == 0 or V.is_none(a) then
+    ctx.vm.rng = nil -- back to the tick-based seed
+    return V.none()
+  end
+  if not (V.intlike(a) or V.is_float(a)) then return nil, "random.seed(n) needs a number" end
+  local n = V.num(a)
+  -- inf / nan would reach bit32, whose result for them can differ between machines (a desync)
+  if n ~= n or n == math.huge or n == -math.huge then return nil, "random.seed(n) needs a finite number" end
+  ctx.vm.rng = mix(floor(n) % TWO32)
+  return V.none()
+end
+
+---------------------------------------------------------------------------
 -- math
 ---------------------------------------------------------------------------
 

@@ -25,7 +25,7 @@ local SPECIAL = { wait = true, halt = true, help = true, clear = true }
 -- Event waits: the engine checks them each tick without spending steps.
 local WAIT_EVENTS = {
   wait_change = "change", wait_signal = "signal", wait_lt = "lt", wait_gt = "gt", wait_eq = "eq",
-  wait_neq = "neq", wait_any = "any", wait_power = "power",
+  wait_neq = "neq", wait_any = "any", wait_power = "power", wait_empty = "empty", wait_nonempty = "nonempty",
 }
 for name in pairs(WAIT_EVENTS) do SPECIAL[name] = true end
 SPECIAL.wait_until = true
@@ -173,6 +173,11 @@ local function compile_ast(ast, resolve_signal)
     end
     if builtins.FUNCS[name] and not name:find("^_") then
       emit("PUSH_FN", name)
+      return
+    end
+    if name == "ANY_SIGNAL" or name == "EVERY_SIGNAL" then
+      -- some / all signals on the wire, for the event waits (see vm.ANY_NAMES, vm.EVERY_NAMES)
+      emit("PUSH", name == "ANY_SIGNAL" and "signal-anything" or "signal-everything")
       return
     end
     if SPECIAL[name] then err_at(n, "'" .. name .. "' can't be used as a value; call it with " .. name .. "(...)") end
@@ -364,7 +369,7 @@ local function compile_ast(ast, resolve_signal)
             expr(a)
           end
         end
-        local want = ({ change = 0, power = 0, signal = 1, lt = 2, gt = 2, eq = 2, neq = 2 })[kind]
+        local want = ({ change = 0, power = 0, empty = 0, nonempty = 0, signal = 1, lt = 2, gt = 2, eq = 2, neq = 2 })[kind]
         if kind == "any" then
           if #pos == 0 then err_at(n, "wait_any() needs at least one signal name") end
           for _, a in ipairs(pos) do signal_arg(a) end
@@ -430,6 +435,17 @@ local function compile_ast(ast, resolve_signal)
     end
 
     if f.k == "attr" then
+      -- random.x(...): the random module, unless the program has its own variable called random
+      if f.obj.k == "name" and f.obj.name == "random" and not (scope and scope.locals.random)
+          and not assigned_global.random then
+        local fname = "random." .. f.name
+        if not builtins.FUNCS[fname] then err_at(f, "random has no function '" .. f.name .. "'") end
+        if #kwargs > 0 then err_at(n, "random functions take no keyword arguments") end
+        for _, a in ipairs(args) do expr(a) end
+        cur_line = n.line
+        emit("CALL", fname, #args)
+        return
+      end
       if f.obj.k == "name" and f.obj.name == "math" then
         local fname = "math." .. f.name
         if not builtins.FUNCS[fname] then err_at(f, "math has no function '" .. f.name .. "'") end

@@ -35,7 +35,7 @@ local CMP_OPS = { ["<"] = true, ["<="] = true, [">"] = true, [">="] = true, ["==
 
 local UNSUPPORTED = {
   class = "classes", try = "try/except", except = "try/except", finally = "try/finally",
-  import = "import (math is always available)", from = "import", with = "with", yield = "generators",
+  import = "import (math and random are always available)", from = "import", with = "with", yield = "generators",
   nonlocal = "nonlocal", raise = "raise", assert = "assert", as = "as", async = "async", await = "await",
 }
 

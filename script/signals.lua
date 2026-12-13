@@ -37,7 +37,8 @@ function M.resolve(s)
     if not typ then return nil, "unknown signal '" .. name .. "'" end
   end
   if typ == "virtual" and WILDCARDS[name] then
-    return nil, "wildcard signal '" .. name .. "' is not supported yet"
+    return nil, "the wildcard signal '" .. name .. "' can't be read or written (ANY_SIGNAL and EVERY_SIGNAL"
+      .. " only work in the event waits, see help(events))"
   end
   return typ .. ":" .. name .. "@" .. quality, { type = typ, name = name, quality = quality }
 end

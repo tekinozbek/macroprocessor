@@ -1,119 +1,20 @@
-"""Generates the Macroprocessor art (requires Pillow): python graphics/generate.py
+"""Generates the Macroprocessor's flat art (requires Pillow): python graphics/generate.py
 Only the thumbnail: python graphics/generate.py thumbnail [SOURCE]
 
-All output is drawn from scratch. The vanilla arithmetic combinator is not copied: the mod
-layers these PNGs on top of __base__ sprites (see prototypes/graphics.lua).
+All output is drawn from scratch. The entity sprites and the item icon come from the Blender model
+instead (blender/compose.py --install, see blender/README.md).
 
 Outputs:
-  entity/macroprocessor-display.png  30x22 hi-res (scale 0.5) ">_" panel in the style of the vanilla
-                                     combinator displays (same bezel/grid/green); replaces the operator symbols
-  icons/macroprocessor-overlay.png   64px + 32/16/8 mipmaps (120x64), layered on the vanilla icon
   icons/signal-{run,stop,reset}.png  control signal icons (120x64 with mipmaps)
+  icons/tool-{add,rename,delete}.png 32x32 light glyphs for the editor's Programs sidebar buttons
   ../thumbnail.png                   288x288 mod portal thumbnail, scaled from ../thumbnail.webp
                                      (or SOURCE); skipped if the source is missing
 """
 import os
-import random
 import sys
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-
-LIT = (40, 200, 36)       # vanilla green display median
-LIT_PEAK = (25, 248, 14)  # vanilla green display peak
-
-
-def display(seed=1):
-    """30x22 panel in the vanilla display style: faint bezel, grey grid with dark lines on a
-    4x3 px lattice, and ">_" as soft round dots in the vanilla green (grid lines show through)."""
-    rnd = random.Random(seed)
-    img = Image.new("RGBA", (30, 22), (0, 0, 0, 0))
-    px = img.load()
-    dark_cols = {3, 7, 11, 15, 19, 23}
-    dark_rows = {2, 5, 8, 10, 13, 16, 19}
-    grid = {}
-    for y in range(0, 21):
-        for x in range(0, 29):
-            if y == 0 and 1 <= x <= 27:
-                px[x, y] = (132, 130, 128, 80 if x > 2 else 37)
-            elif y == 20 and 1 <= x <= 27:
-                px[x, y] = (120, 118, 116, 150)
-            elif x in (0, 28) and 1 <= y <= 19:
-                px[x, y] = (145, 145, 145, 14)
-            elif 1 <= x <= 27 and 1 <= y <= 19:
-                line = (x in dark_cols) + (y in dark_rows)
-                v = (64, 38, 18)[line] + rnd.randint(-12, 12)
-                if x in (1, 27) or y in (1, 19):
-                    v = 70 + rnd.randint(-6, 6)
-                v = max(4, v)
-                grid[x, y] = line
-                px[x, y] = (v + 2, v, max(0, v - 4), 255)
-    # lit dots, 4x supersampled for soft round edges like vanilla
-    S = 4
-    mask = Image.new("L", (30 * S, 22 * S), 0)
-    d = ImageDraw.Draw(mask)
-    dots = [(5, 5), (8.5, 7.5), (12, 10.5), (8.5, 13.5), (5, 16),   # >
-            (15.5, 16.5), (18.5, 16.5), (21.5, 16.5), (24.5, 16.5)]  # _
-    for cx, cy in dots:
-        d.ellipse([(cx - 2.0) * S, (cy - 1.6) * S, (cx + 2.0) * S, (cy + 1.6) * S], fill=255)
-    mask = mask.resize((30, 22), Image.LANCZOS)
-    m = mask.load()
-    for (x, y), line in grid.items():
-        k = m[x, y] / 255
-        if k < 0.08:
-            continue
-        k *= 1.35 * (1.0, 0.82, 0.65)[line] * rnd.uniform(0.9, 1.05)
-        k = min(1.0, k)
-        target = LIT_PEAK if k > 0.9 else LIT
-        r, g, b, _ = px[x, y]
-        px[x, y] = (int(r + (target[0] - r) * k), int(g + (target[1] - g) * k), int(b + (target[2] - b) * k), 255)
-    return img
-
-
-# Only needed when USE_WASH is on: path to the vanilla arithmetic-combinator icon, e.g.
-# <Factorio>/data/base/graphics/icons/arithmetic-combinator.png (set FACTORIO_ICON).
-VANILLA_ICON = os.environ.get("FACTORIO_ICON")
-IVORY = (232, 228, 214)
-USE_WASH = False  # only for a lightening (overlay) body tint such as ivory
-
-
-def ivory_wash(vanilla):
-    """Flat ivory layer shaped like the vanilla icon (its alpha, minus the red/green wires), so the
-    icon matches the ivory-tinted body. Icons cannot use overlay tints, and plain tints only darken.
-    Only the silhouette is taken from the vanilla icon; no vanilla pixels are copied."""
-    w, h = vanilla.size
-    wash = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    src, dst = vanilla.load(), wash.load()
-    for y in range(h):
-        for x in range(w):
-            r, g, b, a = src[x, y]
-            wire = (r > g + 40 and r > b + 40) or (g > r + 40 and g > b + 30)
-            if a and not wire:
-                dst[x, y] = IVORY + (a * 105 // 255,)
-    return wash
-
-
-def icon():
-    """Optional ivory wash plus a ">_" screen over the vanilla icon's "+" (about x 18..46, y 12..32 at 64 px)."""
-    vanilla = None
-    if USE_WASH:
-        if not VANILLA_ICON:
-            raise SystemExit("USE_WASH needs FACTORIO_ICON set to the vanilla arithmetic-combinator icon")
-        vanilla = Image.open(VANILLA_ICON).convert("RGBA")
-    out = Image.new("RGBA", (120, 64), (0, 0, 0, 0))
-    big = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-    big.alpha_composite(display(seed=2).resize((28, 20), Image.LANCZOS), (18, 12))
-    x = 0
-    for size in (64, 32, 16, 8):
-        if USE_WASH:
-            level = ivory_wash(vanilla.crop((x, 0, x + size, size)))
-        else:
-            level = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-        level.alpha_composite(big if size == 64 else big.resize((size, size), Image.LANCZOS))
-        out.alpha_composite(level, (x, 0))
-        x += size
-    return out
-
 
 SIGNAL_FONT = os.environ.get(
     "FACTORIO_SIGNAL_FONT",
@@ -162,6 +63,37 @@ def signal_icon(kind):
     return out
 
 
+def tool_icon(kind):
+    """32x32 light glyph for the editor's small library buttons (frame_action_button style, like
+    the window's close button): add (+), rename (pencil), delete (trash can). Drawn 4x and
+    downsampled."""
+    S = 4
+    n = 32 * S
+    img = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    ink = (226, 226, 226, 255)
+    if kind == "add":
+        d.rectangle([14 * S, 6 * S, 18 * S - 1, 26 * S - 1], fill=ink)
+        d.rectangle([6 * S, 14 * S, 26 * S - 1, 18 * S - 1], fill=ink)
+    elif kind == "rename":
+        # pencil from bottom-left to top-right: body, ferrule, tip
+        body = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+        b = ImageDraw.Draw(body)
+        b.rectangle([9 * S, 13 * S, 25 * S, 19 * S - 1], fill=ink)          # body
+        b.rectangle([26 * S, 13 * S, 28 * S, 19 * S - 1], fill=ink)         # eraser end
+        b.polygon([(9 * S, 13 * S), (9 * S, 19 * S - 1), (3 * S, 16 * S)], fill=ink)  # tip
+        body = body.rotate(45, resample=Image.BICUBIC, center=(n / 2, n / 2))
+        img.alpha_composite(body)
+        d.rectangle([6 * S, 27 * S, 26 * S, 28 * S], fill=ink)              # line underneath
+    elif kind == "delete":
+        d.rectangle([7 * S, 7 * S, 25 * S - 1, 9 * S - 1], fill=ink)        # lid
+        d.rectangle([13 * S, 4 * S, 19 * S - 1, 7 * S - 1], fill=ink)       # handle
+        d.polygon([(9 * S, 11 * S), (23 * S, 11 * S), (21 * S, 28 * S), (11 * S, 28 * S)], fill=ink)
+        for x in (13, 16, 19):                                              # slots
+            d.rectangle([x * S - S // 2, 14 * S, x * S + S // 2, 25 * S], fill=(0, 0, 0, 0))
+    return img.resize((32, 32), Image.LANCZOS)
+
+
 THUMB_SRC = os.path.join(HERE, "..", "thumbnail.webp")
 THUMB_SIZE = 288
 
@@ -192,12 +124,11 @@ def save_thumbnail(src=THUMB_SRC):
 
 
 def main():
-    os.makedirs(os.path.join(HERE, "entity"), exist_ok=True)
     os.makedirs(os.path.join(HERE, "icons"), exist_ok=True)
-    display().save(os.path.join(HERE, "entity", "macroprocessor-display.png"), optimize=True)
-    icon().save(os.path.join(HERE, "icons", "macroprocessor-overlay.png"), optimize=True)
     for kind in ("run", "stop", "reset"):
         signal_icon(kind).save(os.path.join(HERE, "icons", "signal-" + kind + ".png"), optimize=True)
+    for kind in ("add", "rename", "delete"):
+        tool_icon(kind).save(os.path.join(HERE, "icons", "tool-" + kind + ".png"), optimize=True)
     save_thumbnail()
 
 

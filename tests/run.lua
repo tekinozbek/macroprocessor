@@ -12,6 +12,7 @@ if not bit32 then
     function M.bxor(a, b) return (math.floor(a) ~ math.floor(b)) & MASK end
     function M.bnot(a) return (~math.floor(a)) & MASK end
     function M.lshift(a, n) return (math.floor(a) << n) & MASK end
+    function M.rshift(a, n) return ((math.floor(a) & MASK) >> n) & MASK end
     function M.arshift(a, n)
       a = math.floor(a) & MASK
       if a >= 0x80000000 then a = a - 0x100000000 end
@@ -32,6 +33,9 @@ local function resolve(s)
   end
   if quality == "" then quality = "normal" end
   if name == "bogus" then return nil, "unknown signal '" .. s .. "'" end
+  if typ == "virtual" and (name == "signal-anything" or name == "signal-everything" or name == "signal-each") then
+    return nil, "the wildcard signal '" .. name .. "' can't be read or written" -- like script/signals.lua
+  end
   return typ .. ":" .. name .. "@" .. quality, { type = typ, name = name, quality = quality }
 end
 
@@ -596,7 +600,7 @@ test("help", function()
   assert(help_text("help(wait)"):find("wait%(n=1%)"))
   assert(help_text('help("while")'):find("while cond"))
   assert(help_text("help(range)"):find("range%(stop%)"))
-  assert(help_text("help(input.red)"):find("signals arriving"))
+  assert(help_text("help(input.red)"):find("Signals arriving"))
   assert(help_text("help(math.sqrt)"):find("math.sqrt"))
   assert(help_text("help(lambda_)"):find("No help"))
   assert(help_text("help(for)"):find("for x in iterable"))
@@ -607,11 +611,17 @@ test("help", function()
   local help = require("script.help")
   for _, t in ipairs({ "input", "output", "clear", "wait", "print", "len", "enumerate", "zip", "int",
       "round", "math", "list", "tuple", "dict", "set", "str", "for", "def", "help", "while", "if",
-      "and", "None", "f" }) do
-    for line in (help.get(t) .. "\n"):gmatch("([^\n]*)\n") do
-      assert(#line <= 80, t .. ": " .. line)
+      "and", "None", "f", "events", "control", "wait_until", "lambda", "sorted", "range", false }) do
+    for line in (help.get(t or nil) .. "\n"):gmatch("([^\n]*)\n") do
+      line = line:gsub("^\1", "")
+      assert(#line <= 78, tostring(t) .. ": " .. line)
+      assert(not line:find("^## "), "unconverted heading: " .. line)
     end
   end
+  -- headings are marked for the console, and the text is laid out in sections
+  assert(help.get("events"):find("^\1Event waits\n"))
+  assert(help.get("events"):find("\n\n\1Options\n"))
+  assert(help.get("wait_until"):find("\1Cost\n"))
   -- the wrapper breaks long lines at spaces
   help.WIDTH = 20
   local w = help.get("while")
@@ -1172,6 +1182,200 @@ test("1.2.1 review fixes", function()
     if v.status == "running" then vm_mod.run(v, host, 20) end
   end
   eq(v.status, "halted", v.error)
+end)
+
+test("ANY_SIGNAL in event waits", function()
+  local function lines(vm)
+    local l = {}
+    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^%[%d+%] ", "")) end
+    return table.concat(l, "\n")
+  end
+  -- first signal on the wire, in iteration order (type, then name)
+  local vm = run("print(wait_neq(ANY_SIGNAL, 0, input.red), tick())", { on_tick = function(t, h)
+    if t == 3 then h.red["virtual:signal-A"] = 2; h.red["item:iron-plate"] = 4; h.green["item:coal"] = 1 end
+  end })
+  eq(lines(vm), "('iron-plate', 4) 3")
+  vm = run("print(wait_gt(ANY_SIGNAL, 10), tick())", { inputs = { red = { ["item:a"] = 3 } },
+    on_tick = function(t, h) if t == 5 then h.green["item:b"] = 20 end end })
+  eq(lines(vm), "('b', 20) 5")
+  eq(lines(run("print(wait_eq(ANY_SIGNAL, 7))", { inputs = { green = { ["item:z"] = 7, ["item:y"] = 7 } } })), "('y', 7)")
+  -- wait_signal(ANY_SIGNAL): the first signal that changed, also to 0
+  vm = run("print(wait_signal(ANY_SIGNAL), tick())", { inputs = { red = { ["item:a"] = 3 } },
+    on_tick = function(t, h) if t == 4 then h.red["item:a"] = nil end end })
+  eq(lines(vm), "('a', 0) 4")
+  eq(lines(run("print(wait_any(ANY_SIGNAL, timeout=3), wait_lt('signal-anything', 0, timeout=0))")), "None None")
+  vm = run("wait_eq(ANY_SIGNAL, 0)")
+  eq(vm.status, "error")
+  assert(vm.error:find("never fires"), vm.error)
+  -- ANY_SIGNAL is an ordinary name if the program assigns it
+  eq(lines(run("ANY_SIGNAL = 5\nprint(ANY_SIGNAL)")), "5")
+  local prog = assert(compiler.compile("wait_gt(ANY_SIGNAL, 3)", resolve))
+  local v = vm_mod.new(prog)
+  vm_mod.run(v, make_host(), 100)
+  eq(vm_mod.describe_wait(v.wait), "ANY_SIGNAL > 3")
+
+  -- EVERY_SIGNAL: all signals pass; the whole wire comes back
+  vm = run("print(wait_gt(EVERY_SIGNAL, 0, input.red), tick())", { inputs = { red = { ["item:a"] = 3, ["item:b"] = -1 } },
+    on_tick = function(t, h) if t == 4 then h.red["item:b"] = 2 end end })
+  eq(lines(vm), "[('a', 3), ('b', 2)] 4")
+  -- vacuously true on an empty wire (like vanilla Everything): wait for the wire to empty
+  vm = run("print(wait_eq(EVERY_SIGNAL, 0), tick())", { inputs = { green = { ["item:a"] = 3 } },
+    on_tick = function(t, h) if t == 6 then h.green["item:a"] = nil end end })
+  eq(lines(vm), "[] 6")
+  eq(lines(run("print(wait_gt('signal-everything', 0, timeout=2) is None)", { inputs = { red = { ["item:a"] = -3 } } })), "True")
+  vm = run("wait_signal(EVERY_SIGNAL)")
+  eq(vm.status, "error")
+  assert(vm.error:find("EVERY_SIGNAL works with"), vm.error)
+  vm = run("wait_any('A', EVERY_SIGNAL)")
+  assert(vm.error:find("EVERY_SIGNAL works with"), vm.error)
+  -- wait_empty / wait_nonempty: cheap while waiting, return at once if already true
+  vm = run("print(wait_nonempty(input.red), tick())\nprint(wait_empty(input.red), tick())", {
+    inputs = { green = { ["item:x"] = 1 } },
+    on_tick = function(t, h)
+      if t == 3 then h.red["item:b"] = 2; h.red["item:a"] = 5 end
+      if t == 7 then h.red = {} end
+    end })
+  eq(lines(vm), "[('a', 5), ('b', 2)] 3\nTrue 7")
+  eq(lines(run("print(wait_empty(timeout=0), wait_nonempty(timeout=2), tick())")), "True None 2")
+  local cprog = assert(compiler.compile("wait_nonempty()", resolve))
+  local cv = vm_mod.new(cprog)
+  local chost = make_host()
+  vm_mod.run(cv, chost, 100)
+  eq(vm_mod.describe_wait(cv.wait), "a signal on the wire")
+  for i = 1, 400 do chost.green["item:z" .. i] = 0 end -- zero entries don't fire it
+  cv.debt = 0
+  vm_mod.wake(cv, 1, chost, 20)
+  eq(cv.status, "waiting")
+  eq(cv.debt, 5) -- but reading 400 entries costs 400 / 16 = 25 steps: 20 from this tick, 5 owed
+  vm_mod.wake(cv, 2, chost, 1000)
+  eq(cv.debt, 0)
+  -- any() / all() builtins are separate from ANY_SIGNAL / EVERY_SIGNAL
+  eq(lines(run("print(any([0, 2]), all([1, 0]))")), "True False")
+end)
+
+test("program library", function()
+  local saved_storage = storage
+  storage = {}
+  local lib = require("script.library")
+  assert(lib.save(1, "  Belt counter ", "x = 1", "tekin", 10))
+  assert(lib.save(1, "alarm", "y = 2", "sam", 11))
+  assert(lib.save(1, "Zeta", "z = 3", "sam", 12))
+  assert(lib.save(2, "alarm", "other force", "kim", 13))
+  eq(table.concat(lib.names(1), ","), "alarm,Belt counter,Zeta")
+  eq(lib.get(1, "Belt counter").source, "x = 1")
+  eq(lib.get(1, "Belt counter").by, "tekin")
+  eq(lib.get(2, "alarm").source, "other force") -- forces don't see each other's programs
+  local ok, e = lib.save(1, "   ", "x")
+  eq(not ok and e[1], "macroprocessor.lib-err-no-name") -- errors are LocalisedStrings
+  ok, e = lib.save(1, string.rep("n", 41), "x")
+  eq(not ok and e[1], "macroprocessor.lib-err-too-long")
+  eq(e[2], 40)
+  assert(lib.save(1, "alarm", "y = 3", "tekin", 20)) -- overwrite (the GUI asks first)
+  eq(lib.get(1, "alarm").source, "y = 3")
+  assert(lib.delete(1, "Zeta"))
+  assert(not lib.delete(1, "Zeta"))
+  eq(table.concat(lib.names(1), ","), "alarm,Belt counter")
+  -- rename refuses to replace another program
+  local r, re = lib.rename(1, "Belt counter", "alarm")
+  eq(not r and re[1], "macroprocessor.lib-err-taken")
+  eq(lib.rename(1, "Belt counter", " Belts "), "Belts")
+  eq(lib.get(1, "Belts").source, "x = 1")
+  assert(not lib.get(1, "Belt counter"))
+  eq(lib.rename(1, "Belts", "Belt counter"), "Belt counter")
+  -- merging forces keeps both versions of a clashing name
+  lib.merge(2, 1)
+  eq(table.concat(lib.names(1), ","), "alarm,alarm (2),Belt counter")
+  eq(lib.get(1, "alarm (2)").source, "other force")
+  eq(#lib.names(2), 0)
+  storage = saved_storage
+end)
+
+test("random", function()
+  local function lines(vm)
+    local l = {}
+    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^%[%d+%] ", "")) end
+    return table.concat(l, "\n")
+  end
+  local src = "random.seed(42)\na = [random.randint(1, 6) for i in range(200)]\nrandom.seed(42)\n"
+    .. "b = [random.randint(1, 6) for i in range(200)]\nprint(a == b, min(a), max(a), len(set(a)))\n"
+    .. "x = [random.random() for i in range(100)]\nprint(min(x) >= 0, max(x) < 1)\n"
+    .. "l = list(range(20))\nrandom.shuffle(l)\nprint(sorted(l) == list(range(20)), l != list(range(20)))\n"
+    .. "print(random.choice('abc') in 'abc', 2 <= random.uniform(2, 3) < 3)"
+  eq(lines(run(src)), "True 1 6 6\nTrue True\nTrue True\nTrue True")
+  -- the same seed gives the same numbers on every run (multiplayer clients agree)
+  local a = lines(run("random.seed(7)\nprint([random.randint(0, 99) for i in range(5)])"))
+  eq(lines(run("random.seed(7)\nprint([random.randint(0, 99) for i in range(5)])")), a)
+  -- unseeded: depends on the tick and the processor, so two processors differ
+  local function unseeded(salt)
+    local prog = assert(compiler.compile("print([random.randint(0, 999) for i in range(4)])", resolve))
+    local v = vm_mod.new(prog)
+    local h = make_host()
+    h.now = 100
+    h.rng_salt = function() return salt end
+    vm_mod.run(v, h, 1000)
+    return v.log[1]
+  end
+  eq(unseeded(5), unseeded(5))
+  assert(unseeded(5) ~= unseeded(6))
+  -- the stream survives save/load: state is a plain number in vm.rng
+  local prog = assert(compiler.compile("random.seed(3)\nprint(random.randint(0, 999))\nwait()\nprint(random.randint(0, 999))", resolve))
+  local v = vm_mod.new(prog)
+  local h = make_host()
+  vm_mod.run(v, h, 1000)
+  eq(type(v.rng), "number")
+  local copy = {}
+  for k, val in pairs(v) do copy[k] = val end
+  h.now = 1
+  vm_mod.wake(copy, 1, h)
+  vm_mod.run(copy, h, 1000)
+  local ref = lines(run("random.seed(3)\nprint(random.randint(0, 999))\nprint(random.randint(0, 999))"))
+  eq(lines(copy), ref)
+  -- errors, and a variable called random still works
+  assert(run("random.randint(3, 1)").error:find("a <= b"))
+  assert(run("random.choice([])").error:find("empty"))
+  assert(run("random.shuffle((1, 2))").error:find("needs a list"))
+  eq(lines(run("random = 5\nprint(random)")), "5")
+  assert(compile_err("random.foo()"):find("random has no function 'foo'"))
+  -- 1.3.0: non-finite seeds would reach bit32 (machine-dependent result): refused
+  assert(run("random.seed(float('inf'))").error:find("finite"))
+  assert(run("random.seed(float('nan'))").error:find("finite"))
+  -- seed mixing multiplies exactly mod 2^32 (a plain multiply passes 2^53 and drops low bits)
+  local B = require("script.builtins")
+  eq(B.mul32(4294967295, 2654435761), (4294967296 - 2654435761) % 4294967296)
+  eq(B.mul32(123456789, 987654321), 4227814277) -- 121932631112635269 % 2^32, exact
+  eq(B.mul32(65536, 65536), 0)
+  eq(B.mul32(3, 5), 15)
+  local seen, distinct = {}, 0
+  for n = 0, 199 do
+    local l = lines(run("random.seed(" .. (4000000000 + n) .. ")\nprint(random.randint(0, 2**31 - 1))"))
+    if not seen[l] then seen[l] = true; distinct = distinct + 1 end
+  end
+  eq(distinct, 200) -- neighbouring large seeds give different streams
+end)
+
+test("1.3.0 review fixes", function()
+  local function lines(vm)
+    local l = {}
+    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^%[%d+%] ", "")) end
+    return table.concat(l, "\n")
+  end
+  -- wildcards can't be read or written, only waited on
+  assert(run("x = input[ANY_SIGNAL]").error:find("wildcard"))
+  assert(run("output[EVERY_SIGNAL] = 1").error:find("wildcard"))
+  assert(compile_err("x = input['signal-each']"):find("wildcard")) -- a literal name: at compile time
+  -- help(repr) is its own entry, not str's
+  local h = lines(run("help(repr)"))
+  assert(h:find("repr%(\"hi\"%)"), h)
+  assert(not h:find("methods: upper"), h)
+  -- import names both always-available modules
+  assert(compile_err("import random"):find("math and random"))
+  -- a VM run over several ticks reuses its ctx and still counts cost per run
+  local prog = assert(compiler.compile("while True:\n    x = sorted(range(400))\n", resolve))
+  local v = vm_mod.new(prog)
+  local hst = make_host()
+  local n1 = vm_mod.run(v, hst, 50)
+  local n2 = vm_mod.run(v, hst, 50)
+  assert(n1 >= 50 and n2 >= 0, n1 .. " " .. n2)
 end)
 
 print(string.format("%d passed, %d failed", passed, failed))

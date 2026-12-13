@@ -358,9 +358,26 @@ local function fail(vm, pc, msg, host)
   M.log(vm, M.stamp(host.tick()) .. " error: " .. vm.error)
 end
 
+-- One ctx per (vm, host), reused every tick instead of building its closures again. Weak keys:
+-- a VM that is dropped (or replaced after a load) lets its ctx go. Nothing here is saved.
+local ctx_cache = setmetatable({}, { __mode = "k" })
+
+local build_ctx
+
 local function make_ctx(vm, host)
-  local ctx = { vm = vm, host = host, cost = 0 }
   V.name_of = host.signal_name
+  local ctx = ctx_cache[vm]
+  if ctx and ctx.host == host then
+    ctx.cost = 0
+    return ctx
+  end
+  ctx = build_ctx(vm, host)
+  ctx_cache[vm] = ctx
+  return ctx
+end
+
+build_ctx = function(vm, host)
+  local ctx = { vm = vm, host = host, cost = 0 }
   ctx.resolve = function(name)
     if host.resolve then return host.resolve(name) end
     return nil, "signal names can't be resolved here"
@@ -480,7 +497,7 @@ run_inner = function(vm, host, budget)
         local name = fd.local_names[ins[2]]
         if fd.ncaps and ins[2] > fd.nparams and ins[2] <= fd.nparams + fd.ncaps then
           err_out("'" .. name .. "' had no value yet when this lambda was made (a lambda inside a def copies"
-            .. " the def's variables at that moment)")
+            .. " the def's variables when it is made)")
         else
           err_out("local variable '" .. name .. "' used before it was assigned")
         end
@@ -1118,7 +1135,7 @@ run_inner = function(vm, host, budget)
       -- args: [names... | name [value]] timeout ; see M.check_wait
       local kind, chan, count = ins[2], ins[3], ins[4]
       local timeout = stack[sp]
-      local nnames = (kind == "any" and count) or ((kind == "change" or kind == "power") and 0) or 1
+      local nnames = (kind == "any" and count) or ((kind == "change" or kind == "power" or kind == "empty" or kind == "nonempty") and 0) or 1
       local nvals = (kind == "lt" or kind == "gt" or kind == "eq" or kind == "neq") and 1 or 0
       local first = sp - 1 - nvals - nnames -- timeout is on top
       local w = { kind = kind, chan = chan, sigs = {} }
@@ -1135,13 +1152,24 @@ run_inner = function(vm, host, budget)
           err_out("signal names are strings, e.g. \"iron-plate\", got " .. typename(name))
           return executed
         end
-        local key, sig = ctx.resolve(name)
-        if not key then
-          err_out(sig)
-          return executed
+        if M.ANY_NAMES[name] then
+          w.any = true -- ANY_SIGNAL: some signal on the wire (see check_any)
+        elseif M.EVERY_NAMES[name] then
+          if nvals ~= 1 then
+            err_out("EVERY_SIGNAL works with wait_lt, wait_gt, wait_eq and wait_neq")
+            return executed
+          end
+          w.every = true -- EVERY_SIGNAL: all signals on the wire (see check_every)
+        else
+          local key, sig = ctx.resolve(name)
+          if not key then
+            err_out(sig)
+            return executed
+          end
+          w.sigs[#w.sigs + 1] = { key = key, sig = sig }
         end
-        w.sigs[i] = { key = key, sig = sig }
       end
+      if w.any or w.every then w.sigs = {} end
       if nvals == 1 then
         local v = stack[sp - 1]
         if not (V.intlike(v) or V.is_float(v)) then
@@ -1149,6 +1177,11 @@ run_inner = function(vm, host, budget)
           return executed
         end
         w.value = V.num(v)
+        if w.any and kind == "eq" and w.value == 0 then
+          err_out("wait_eq(ANY_SIGNAL, 0) never fires, because ANY_SIGNAL only sees signals on the wire, and"
+            .. " those are never 0 (use wait_change() or wait_until)")
+          return executed
+        end
       end
       for i = first + 1, sp do stack[i] = nil end
       sp = first + 1
@@ -1156,6 +1189,9 @@ run_inner = function(vm, host, budget)
       pc = pc + 1
       -- snapshot for change waits
       if kind == "change" then
+        local now = vec_read(vm, host, chan)
+        w.snap, w.snap_s = now.v, now.s
+      elseif kind == "signal" and w.any then
         local now = vec_read(vm, host, chan)
         w.snap, w.snap_s = now.v, now.s
       elseif kind == "signal" then
@@ -1188,6 +1224,12 @@ run_inner = function(vm, host, budget)
   return executed
 end
 
+-- Names a wait accepts for "some signal on the wire": ANY_SIGNAL in programs, or the
+-- vanilla Anything signal by name.
+M.ANY_NAMES = { ["signal-anything"] = true, ["virtual:signal-anything"] = true }
+-- ... and for "all signals on the wire": EVERY_SIGNAL, or the vanilla Everything signal.
+M.EVERY_NAMES = { ["signal-everything"] = true, ["virtual:signal-everything"] = true }
+
 local function sig_result(host, key, sig, v)
   local name = host.signal_name and host.signal_name(key, sig) or V.short_signal(key)
   return V.tuple({ name, v }, 2)
@@ -1201,8 +1243,68 @@ local CMP = {
 -- Checks an event wait. Returns the value wait_*() gives back when it fires,
 -- or nil to keep waiting. `first` is the check made when the call starts:
 -- thresholds, wait_any and wait_power can fire at once, changes can't.
+local function check_any(vm, host, w, first)
+  local kind = w.kind
+  if kind == "signal" then
+    if first then return nil end
+    local now = vec_read(vm, host, w.chan)
+    local keys = {}
+    for k, v in pairs(now.v) do if w.snap[k] ~= v then keys[#keys + 1] = k end end
+    for k in pairs(w.snap) do if now.v[k] == nil then keys[#keys + 1] = k end end
+    if #keys == 0 then return nil end
+    table.sort(keys)
+    local k = keys[1]
+    return sig_result(host, k, now.s[k] or w.snap_s[k], now.v[k] or 0)
+  end
+  local now = vec_read(vm, host, w.chan)
+  local cmp = CMP[kind]
+  for _, k in ipairs(V.sorted_keys(now.v)) do
+    local v = now.v[k]
+    if kind == "any" or cmp(v, w.value) then return sig_result(host, k, now.s[k], v) end
+  end
+  return nil
+end
+
+-- EVERY_SIGNAL: fires when every signal on the wire passes the comparison, and
+-- (like vanilla Everything) at once on an empty wire. Returns the list of
+-- (sig, v) on the wire, in iteration order ([] when it was empty).
+local function check_every(vm, host, w)
+  local now = vec_read(vm, host, w.chan)
+  local cmp = CMP[w.kind]
+  local keys = V.sorted_keys(now.v)
+  for _, k in ipairs(keys) do
+    if not cmp(now.v[k], w.value) then return nil end
+  end
+  local out = {}
+  for i, k in ipairs(keys) do out[i] = sig_result(host, k, now.s[k], now.v[k]) end
+  return V.list(out, #keys)
+end
+
 function M.check_wait(vm, host, w, first)
   local kind = w.kind
+  if w.any then return check_any(vm, host, w, first) end
+  if w.every then return check_every(vm, host, w) end
+  if kind == "empty" or kind == "nonempty" then
+    -- cheap while waiting: only looks for the first non-zero entry, no per-signal work, but the
+    -- engine still hands over the whole wire, so a check costs 1 step per 16 signals
+    local entries = host.read_all(w.chan)
+    local has = false
+    if entries then
+      V.touch(floor(#entries / 4))
+      for i = 1, #entries do
+        if entries[i].count ~= 0 then has = true break end
+      end
+    end
+    if kind == "empty" then return (not has) or nil end
+    if not has then return nil end
+    -- fired: return the wire, like wait_change (V.touch is only paid now)
+    local now = vec_read(vm, host, w.chan)
+    local out = {}
+    local keys = V.sorted_keys(now.v)
+    for i, k in ipairs(keys) do out[i] = sig_result(host, k, now.s[k], now.v[k]) end
+    if #keys == 0 then return nil end -- red and green cancel out
+    return V.list(out, #keys)
+  end
   if kind == "power" then
     if host.full_power == nil or host.full_power() then return true end
     return nil
@@ -1246,7 +1348,10 @@ local function describe_wait(w, namer)
   for i, s in ipairs(w.sigs or {}) do
     names[i] = namer and namer(s.key, s.sig) or V.short_signal(s.key)
   end
+  if w.any then names = { "ANY_SIGNAL" } end
+  if w.every then names = { "EVERY_SIGNAL" } end
   local what = ({ change = "any input change", power = "full power", signal = "a change of ",
+    empty = "an empty wire", nonempty = "a signal on the wire",
     any = "any of ", lt = "< ", gt = "> ", eq = "== ", neq = "!= " })[w.kind]
   if w.kind == "signal" or w.kind == "any" then return what .. table.concat(names, ", ") end
   if w.value then return names[1] .. " " .. what .. tostring(w.value) end

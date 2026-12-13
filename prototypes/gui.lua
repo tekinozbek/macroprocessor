@@ -3,6 +3,15 @@ data:extend({
   { type = "font", name = "macroprocessor-mono", from = "default-mono", size = 14 },
 })
 
+-- Icons for the Programs sidebar buttons (graphics/generate.py)
+for _, kind in ipairs({ "add", "rename", "delete" }) do
+  data:extend({ {
+    type = "sprite", name = "macroprocessor-tool-" .. kind,
+    filename = "__macroprocessor__/graphics/icons/tool-" .. kind .. ".png",
+    size = 32, flags = { "gui-icon" },
+  } })
+end
+
 local styles = data.raw["gui-style"].default
 
 styles.macroprocessor_code_textbox = {
@@ -31,6 +40,13 @@ styles.macroprocessor_log_line = {
   font = "macroprocessor-mono",
   rich_text_setting = "disabled",
   single_line = true,
+}
+
+-- help() headings (console lines starting with "\1", see script/help.lua)
+styles.macroprocessor_log_heading = {
+  type = "label_style",
+  parent = "macroprocessor_log_line",
+  font_color = { 255, 230, 192 },
 }
 
 styles.macroprocessor_console_textfield = {

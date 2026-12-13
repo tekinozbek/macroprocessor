@@ -15,6 +15,7 @@ local vm_mod = require("script.vm")
 local signals = require("script.signals")
 local gui = require("script.gui")
 local int32 = require("script.int32")
+local library = require("script.library")
 
 local MAIN = "macroprocessor"
 local OUTPUT = "macroprocessor-output"
@@ -24,10 +25,15 @@ local GUI_REFRESH_TICKS = 10
 
 local W = defines.wire_connector_id
 
+-- Per-processor host tables (see make_host), by unit number. Not in storage: they hold functions.
+-- They are rebuilt on demand after a load and only wrap the entity, so every client acts the same.
+local hosts = {}
+
 local function init_storage()
   storage.processors = storage.processors or {}
   storage.by_registration = storage.by_registration or {}
   storage.open_guis = storage.open_guis or {}
+  library.init()
 end
 
 ---------------------------------------------------------------------------
@@ -52,19 +58,26 @@ local function write_wire(proc, output, values, out_signals)
     proc.vm.status = "error"
     proc.vm.error = "could not set outputs: " .. tostring(e)
   end
+  return #filters
 end
 
+-- Returns how many signals were written.
 local function write_outputs(proc, outputs, out_signals)
-  write_wire(proc, proc.out_red, outputs.red, out_signals)
-  write_wire(proc, proc.out_green, outputs.green, out_signals)
+  return write_wire(proc, proc.out_red, outputs.red, out_signals) or 0,
+    write_wire(proc, proc.out_green, outputs.green, out_signals) or 0
 end
 
+-- The engine rewrites a wire's whole output section when any of its signals
+-- changed. Large outputs pay for that: 1 step per 16 signals written, taken
+-- from the next tick's budget.
 local function flush(proc)
   local vm = proc.vm
   if vm then
     if vm.dirty then
-      write_outputs(proc, vm.outputs, vm.out_signals)
+      local nr, ng = write_outputs(proc, vm.outputs, vm.out_signals)
       vm.dirty = false
+      local cost = math.floor((nr + ng) / 16)
+      if cost > 0 then vm.debt = (vm.debt or 0) + cost end
     end
   end
 end
@@ -229,16 +242,9 @@ local function tag_ghost(ghost, source, stopped)
   ghost.tags = tags
 end
 
-local function on_built(event)
-  local entity = event.entity or event.destination
-  if not (entity and entity.valid) then return end
-  if entity.name == OUTPUT then
-    -- clone_area copies the hidden outputs too; the cloned processor makes its own
-    if event.source then entity.destroy() end
-    return
-  end
-  if entity.name ~= MAIN then return end
-
+-- Starts tracking a processor (empty program). Also used for one that another
+-- mod created without raising an event, the first time someone opens it.
+local function register(entity)
   local reg = script.register_on_object_destroyed(entity)
   storage.by_registration[reg] = entity.unit_number
   local proc = {
@@ -250,6 +256,20 @@ local function on_built(event)
   }
   storage.processors[entity.unit_number] = proc
   ensure_outputs(proc)
+  return proc
+end
+
+local function on_built(event)
+  local entity = event.entity or event.destination
+  if not (entity and entity.valid) then return end
+  if entity.name == OUTPUT then
+    -- clone_area copies the hidden outputs too; the cloned processor makes its own
+    if event.source then entity.destroy() end
+    return
+  end
+  if entity.name ~= MAIN then return end
+
+  local proc = register(entity)
 
   local source = event.tags and event.tags[TAG]
   local stopped = event.tags and event.tags[TAG_STOPPED]
@@ -269,6 +289,7 @@ local function on_destroyed(event)
   storage.by_registration[event.registration_number] = nil
   local proc = storage.processors[unit]
   storage.processors[unit] = nil
+  hosts[unit] = nil
   if proc then
     for _, field in ipairs({ "output", "out_red", "out_green" }) do
       local e = proc[field]
@@ -416,7 +437,27 @@ local function make_host(entity)
     resolve = signals.resolve,
     signal_name = signals.name_of,
     tick = function() return game.tick end,
+    rng_salt = function() return entity.unit_number end, -- random's default seed differs per processor
   }
+end
+
+local function get_host(unit, entity)
+  local h = hosts[unit]
+  if not h then
+    h = make_host(entity)
+    hosts[unit] = h
+  end
+  return h
+end
+
+local function restart_by_circuit(proc, what)
+  local draft = proc.draft -- keep unsaved editor text
+  start_program(proc, proc.source, false)
+  proc.draft = draft
+  if proc.vm then
+    proc.vm.status = "running"
+    vm_mod.log(proc.vm, vm_mod.stamp(game.tick) .. " " .. what .. " by circuit")
+  end
 end
 
 -- Run / stop / reset from the circuit: each acts on the tick its signal turns
@@ -428,37 +469,33 @@ local function circuit_control(proc, entity)
     proc.ctl = nil -- no input wire: skip the three signal reads
     return
   end
-  local function on(sig)
-    return entity.get_signal(sig, W.combinator_input_red, W.combinator_input_green) ~= 0
-  end
-  local run, stop, reset = on(CTL_RUN), on(CTL_STOP), on(CTL_RESET)
+  local r, g = W.combinator_input_red, W.combinator_input_green
+  local run = entity.get_signal(CTL_RUN, r, g) ~= 0
+  local stop = entity.get_signal(CTL_STOP, r, g) ~= 0
+  local reset = entity.get_signal(CTL_RESET, r, g) ~= 0
   proc.ctl = (run or stop or reset) and { run = run, stop = stop, reset = reset } or nil
   if prev.prime then return end
   local edge_reset, edge_stop, edge_run = reset and not prev.reset, stop and not prev.stop, run and not prev.run
   if not (edge_reset or edge_stop or edge_run) then return end
-  local function restart(what)
-    local draft = proc.draft -- keep unsaved editor text
-    start_program(proc, proc.source, false)
-    proc.draft = draft
-    if proc.vm then
-      proc.vm.status = "running"
-      vm_mod.log(proc.vm, vm_mod.stamp(game.tick) .. " " .. what .. " by circuit")
-    end
-  end
-  if edge_reset then restart("reset") end
+  if edge_reset then restart_by_circuit(proc, "reset") end
   if edge_stop then
     stop_program(proc, " by circuit") -- like the Stop button: also clears a halted program's outputs
   elseif edge_run and not edge_reset and not is_running(proc) then
-    restart("started")
+    restart_by_circuit(proc, "started")
   end
 end
 
-local function step(proc, entity, now, budget)
+local function step(proc, unit, entity, now, budget)
   local vm = proc.vm
   if not vm or (vm.status ~= "running" and vm.status ~= "waiting") then return end
   proc.no_power = entity.status == defines.entity_status.no_power
   if proc.no_power then return end
-  local host = make_host(entity)
+  -- asleep in wait(n) with no wait_until timeout to watch: nothing to do until wake_tick
+  if vm.status == "waiting" and not vm.wait and vm.wake_tick and now < vm.wake_tick
+      and not (vm.untils and vm.untils[1]) then
+    return
+  end
+  local host = get_host(unit, entity)
   vm_mod.wake(vm, now, host, budget)
   if vm.status == "running" then vm_mod.run(vm, host, budget) end
 end
@@ -470,7 +507,7 @@ local function on_tick(event)
     local entity = proc.entity
     if entity.valid then
       circuit_control(proc, entity)
-      local ok, e = pcall(step, proc, entity, now, budget)
+      local ok, e = pcall(step, proc, unit, entity, now, budget)
       local vm = proc.vm
       if not ok and vm then
         vm.status = "error"
@@ -499,11 +536,7 @@ local function on_gui_opened(event)
   local entity = event.entity
   if not (entity and entity.valid and entity.name == MAIN) then return end
   local player = game.get_player(event.player_index)
-  local proc = storage.processors[entity.unit_number]
-  if not proc then
-    player.opened = nil
-    return
-  end
+  local proc = storage.processors[entity.unit_number] or register(entity)
   gui.open(player, entity.unit_number, proc)
 end
 
@@ -543,7 +576,7 @@ local function run_console(proc, line)
   end
   local scratch = vm_mod.new(prog)
   scratch.log = gui.console_lines(proc) -- prints and cls() act on the real console
-  vm_mod.run(scratch, make_host(proc.entity), CONSOLE_BUDGET)
+  vm_mod.run(scratch, get_host(proc.entity.unit_number, proc.entity), CONSOLE_BUDGET)
   if scratch.status == "running" then
     console_log(proc, "(stopped after " .. CONSOLE_BUDGET .. " instructions)")
   elseif scratch.status == "waiting" then
@@ -551,8 +584,16 @@ local function run_console(proc, line)
   end
 end
 
+local lib_save -- program library, below
+
 local function on_gui_confirmed(event)
   local el = event.element
+  if el and el.valid and el.name == "mp_lib_name" then
+    -- Enter in the name field saves
+    local player = game.get_player(event.player_index)
+    if storage.open_guis[player.index] then lib_save(player) end
+    return
+  end
   if not (el and el.valid and el.name == "mp_console_input") then return end
   local player = game.get_player(event.player_index)
   local unit = storage.open_guis[player.index]
@@ -569,7 +610,137 @@ local function on_gui_text_changed(event)
   local el = event.element
   if el and el.valid and el.name == "mp_code" then
     gui.on_text_changed(game.get_player(event.player_index), el)
+  elseif el and el.valid and el.name == "mp_lib_name" then
+    gui.disarm_library(game.get_player(event.player_index)) -- a pending overwrite was for the old name
   end
+end
+
+---------------------------------------------------------------------------
+-- Program library (script/library.lua): shared by the player's force
+---------------------------------------------------------------------------
+
+-- Redraw the list in every open editor of this force (teammates too). After a
+-- rename, editors that had the old name loaded follow it to the new one.
+local function refresh_libraries(force_index, renamed_from, renamed_to)
+  for player_index in pairs(storage.open_guis) do
+    local p = game.get_player(player_index)
+    if p and p.force.index == force_index then
+      if renamed_from and gui.library_current(p) == renamed_from then gui.set_library_current(p, renamed_to) end
+      gui.refresh_library(p)
+    end
+  end
+end
+
+-- Clicking a name loads it into the editor. Text that was neither run nor
+-- saved needs a second click on the same name.
+local function lib_load(player, proc)
+  local name = gui.library_clicked(player)
+  if not name then return end
+  local entry = library.get(player.force.index, name)
+  if not entry then
+    gui.refresh_library(player)
+    return gui.library_message(player, { "macroprocessor.lib-gone", name })
+  end
+  local text = gui.source_text(player) or ""
+  local current = gui.library_current(player)
+  local current_entry = current and library.get(player.force.index, current)
+  local unsaved = text ~= "" and text ~= proc.source and text ~= entry.source
+    and not (current_entry and current_entry.source == text)
+  if unsaved and gui.library_load_armed(player) ~= name then
+    gui.arm_library_load(player, name)
+    gui.set_library_current(player, current) -- keep the loaded one highlighted
+    return gui.library_message(player, { "macroprocessor.lib-load-unsaved", name })
+  end
+  gui.disarm_library(player)
+  gui.show_library_name(player, nil)
+  gui.set_source_text(player, entry.source)
+  proc.draft = entry.source ~= proc.source and entry.source or nil
+  gui.set_library_current(player, name)
+  gui.library_message(player, { "macroprocessor.lib-loaded", name })
+end
+
+local function save_as(player, name)
+  local force = player.force.index
+  local text = gui.source_text(player) or ""
+  local ok, e = library.save(force, name, text, player.name, game.tick)
+  if not ok then return gui.library_message(player, e) end
+  gui.show_library_name(player, nil)
+  refresh_libraries(force)
+  gui.set_library_current(player, name)
+  gui.library_message(player, { "macroprocessor.lib-saved", name })
+end
+
+-- Save: to the loaded program, or ask for a name when there is none.
+local function lib_save_button(player)
+  gui.disarm_library(player)
+  local current = gui.library_current(player)
+  if current and library.get(player.force.index, current) then return save_as(player, current) end
+  gui.show_library_name(player, "new", "")
+  gui.library_message(player, { "macroprocessor.lib-name-prompt" })
+end
+
+-- Enter in the name field: finish New (save as) or Rename.
+lib_save = function(player)
+  local mode, text, armed = gui.library_name_field(player)
+  if not mode then return end
+  local name, err = library.clean_name(text)
+  if not name then return gui.library_message(player, err) end
+  local force = player.force.index
+  if mode == "rename" then
+    local current = gui.library_current(player)
+    local new, e = library.rename(force, current, name)
+    if not new then return gui.library_message(player, e) end
+    gui.show_library_name(player, nil)
+    refresh_libraries(force, current, new)
+    gui.set_library_current(player, new)
+    return gui.library_message(player, { "macroprocessor.lib-renamed", current, new })
+  end
+  local existing = library.get(force, name)
+  if existing and existing.source ~= (gui.source_text(player) or "") and armed ~= name then
+    gui.arm_library_name(player, name)
+    return gui.library_message(player, { "macroprocessor.lib-exists", name, existing.by or "?" })
+  end
+  save_as(player, name)
+end
+
+local function lib_delete(player)
+  local name = gui.library_current(player)
+  if not (name and library.get(player.force.index, name)) then
+    return gui.library_message(player, { "macroprocessor.lib-pick" })
+  end
+  if gui.library_delete_armed(player) ~= name then
+    gui.arm_library_delete(player, name)
+    return gui.library_message(player, { "macroprocessor.lib-delete-sure", name })
+  end
+  library.delete(player.force.index, name)
+  gui.set_library_current(player, nil)
+  refresh_libraries(player.force.index)
+  gui.library_message(player, { "macroprocessor.lib-deleted", name })
+end
+
+local function lib_rename(player)
+  gui.disarm_library(player)
+  local name = gui.library_current(player)
+  if not (name and library.get(player.force.index, name)) then
+    return gui.library_message(player, { "macroprocessor.lib-pick" })
+  end
+  gui.show_library_name(player, "rename", name)
+  gui.library_message(player, { "macroprocessor.lib-rename-prompt", name })
+end
+
+local function lib_new(player)
+  gui.disarm_library(player)
+  gui.show_library_name(player, "new", "")
+  gui.library_message(player, { "macroprocessor.lib-name-prompt" })
+end
+
+local function on_gui_selection_state_changed(event)
+  local e = event.element
+  if not (e and e.valid and e.name == "mp_lib_list") then return end
+  local player = game.get_player(event.player_index)
+  local unit = storage.open_guis[player.index]
+  local proc = unit and storage.processors[unit]
+  if proc then lib_load(player, proc) end
 end
 
 local function on_gui_closed(event)
@@ -600,6 +771,11 @@ local function on_gui_click(event)
     return
   end
   if not proc then return end
+  if action == "lib_save" then return lib_save_button(player) end
+  if action == "lib_delete" then return lib_delete(player) end
+  if action == "lib_rename" then return lib_rename(player) end
+  if action == "lib_new" then return lib_new(player) end
+  gui.disarm_library(player)
   if action == "run" then
     start_program(proc, gui.source_text(player) or proc.source)
   elseif action == "stop" then
@@ -650,6 +826,10 @@ script.on_event(defines.events.on_gui_closed, on_gui_closed)
 script.on_event(defines.events.on_gui_click, on_gui_click)
 script.on_event(defines.events.on_gui_confirmed, on_gui_confirmed)
 script.on_event(defines.events.on_gui_text_changed, on_gui_text_changed)
+script.on_event(defines.events.on_gui_selection_state_changed, on_gui_selection_state_changed)
+script.on_event(defines.events.on_forces_merging, function(event)
+  library.merge(event.source.index, event.destination.index)
+end)
 
 -- Remote interface (scripting / automated tests).
 remote.add_interface("macroprocessor", {

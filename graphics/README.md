@@ -1,23 +1,33 @@
 # Graphics
 
-The Macroprocessor reuses the vanilla arithmetic-combinator body (sprites, shadow, wire points,
-activity LEDs) from `__base__`, optionally tinted (`BODY_TINT` in `prototypes/graphics.lua`), and
-layers its own art on top. No vanilla PNGs are shipped here.
+The entity is a Blender model; nothing from `__base__` is drawn or shipped. Its sources and render
+scripts are in `../blender/` (see `../blender/README.md`). `python blender/compose.py --install`
+writes these files, plus `../prototypes/model.lua` with the sprite sizes, shifts and wire connection
+points that `../prototypes/graphics.lua` reads:
 
-- `entity/macroprocessor-display.png`: 30x22 dot-matrix `>_`, drawn as glow in place of every
-  arithmetic operator symbol (only visible while powered).
-- `icons/macroprocessor-overlay.png`: 64px icon with 32/16/8 mipmaps, layered on the vanilla icon.
-- `icons/signal-{run,stop,reset}.png`: control signal icons (64px + mipmaps), white ▶ ■ ↻ on a
-  PCB-green tile shaped like the vanilla letter/symbol signals.
-- `../thumbnail.png`: 288x288 mod portal thumbnail, scaled down from `thumbnail.webp` in the mod
-  root (Lanczos; a non-square source is centred on a transparent square). Swap the webp and run
-  `python graphics/generate.py thumbnail` (or pass another image: `... thumbnail path/to/art.png`).
+- `entity/macroprocessor/body.png`, `shadow.png`: the body and its shadow, four frames (N, E, S, W)
+  at 64 px per tile, drawn at `scale = 0.5`.
+- `entity/macroprocessor/screen.png`: the screen and nixie glow, drawn as a glow in place of the
+  arithmetic operator symbols, so it only shows while the processor has power.
+- `entity/macroprocessor/led.png`: the activity LED.
+- `icons/macroprocessor.png`: the item and entity icon, 64px with 32/16/8 mipmaps.
 
-All are generated: `python graphics/generate.py` (needs Pillow). Wiring is in
-`prototypes/graphics.lua`; set `USE_CUSTOM = false` there to go back to the tinted placeholder.
+`python graphics/generate.py` (needs Pillow) draws the flat art:
+
+- `icons/signal-{run,stop,reset}.png`: the control signal icons (64px plus mipmaps). They show a
+  white ▶ ■ ↻ on a PCB-green tile shaped like the vanilla letter and symbol signals.
+- `icons/tool-{add,rename,delete}.png`: 32x32 light glyphs (+, pencil, trash can) for the small
+  buttons in the editor's Library sidebar.
+- `../thumbnail.png`: the 288x288 mod portal thumbnail, scaled down (Lanczos) from `thumbnail.webp`
+  in the mod root. A non-square source is centred on a transparent square. To change it, replace the
+  webp and run `python graphics/generate.py thumbnail`, or pass another image:
+  `... thumbnail path/to/art.png`.
+
+The signal icons are wired up in `prototypes/signals.lua`, the button icons in `prototypes/gui.lua`.
 
 ## Credits
 
-The ▶ ■ ↻ glyphs in the signal icons are rendered from DejaVu Sans Bold (read from Factorio's
-`data/core/fonts` at generation time; the font file is not shipped). DejaVu fonts are free
-software: Bitstream Vera license plus public domain changes, see https://dejavu-fonts.github.io/License.html.
+The ▶ ■ ↻ glyphs in the signal icons are rendered from DejaVu Sans Bold. The font is read from
+Factorio's `data/core/fonts` when the icons are generated, and the font file is not shipped. DejaVu
+fonts are free software under the Bitstream Vera license plus public domain changes; see
+https://dejavu-fonts.github.io/License.html.

@@ -3,6 +3,7 @@
 
 local vm_mod = require("script.vm")
 local signals = require("script.signals")
+local library = require("script.library")
 local M = {}
 
 local FRAME = "macroprocessor_editor"
@@ -48,7 +49,21 @@ function M.open(player, unit, proc)
     tags = { mp_action = "close" }, tooltip = { "gui.close-instruction" },
   })
 
-  local inner = frame.add({ type = "frame", style = "inside_shallow_frame_with_padding", direction = "vertical" })
+  local body = frame.add({ type = "flow", direction = "horizontal" })
+  body.style.horizontal_spacing = 8
+  M.build_sidebar(body, player)
+  local inner = body.add({ type = "frame", style = "inside_shallow_frame_with_padding", direction = "vertical" })
+  local phead = inner.add({ type = "flow", direction = "horizontal" })
+  phead.style.vertical_align = "center"
+  phead.style.bottom_margin = 4
+  phead.add({ type = "label", name = "mp_prog_title", caption = { "macroprocessor.program-untitled" },
+    style = "caption_label" })
+  local pgap = phead.add({ type = "empty-widget" })
+  pgap.style.horizontally_stretchable = true
+  local save = phead.add({ type = "button", name = "mp_lib_save", caption = { "macroprocessor.lib-save" },
+    tags = { mp_action = "lib_save" }, tooltip = { "macroprocessor.lib-save-tooltip" } })
+  save.style.minimal_width = 0
+  save.style.height = 28
   local code = inner.add({ type = "text-box", name = "mp_code", text = proc.draft or proc.source or "", style = "macroprocessor_code_textbox" })
   code.word_wrap = false
 
@@ -86,6 +101,7 @@ function M.open(player, unit, proc)
   storage.open_guis[player.index] = unit
   storage.editor_prev = storage.editor_prev or {}
   storage.editor_prev[player.index] = code.text
+  M.refresh_library(player)
   M.refresh(player, proc)
   M.request_scroll(player)
   code.focus()
@@ -96,7 +112,7 @@ function M.status_text(proc)
     return "[color=red]Compile error: " .. proc.compile_error .. "[/color]"
   end
   local vm = proc.vm
-  if not vm then return "No program. Write code and press Run." end
+  if not vm then return "No program yet. Write some code and press Run." end
   local s = vm.status
   local text
   if s == "running" then
@@ -151,7 +167,11 @@ function M.render_console(player, pane, lines)
   end
   for i = #lines - added + 1, #lines do
     local text = lines[i]
-    pane.add({ type = "label", caption = text ~= "" and text or " ", style = "macroprocessor_log_line",
+    local style = "macroprocessor_log_line"
+    if text:sub(1, 1) == "\1" then -- help() heading
+      text, style = text:sub(2), "macroprocessor_log_heading"
+    end
+    pane.add({ type = "label", caption = text ~= "" and text or " ", style = style,
       ignored_by_interaction = true })
   end
   -- drop lines trimmed off the front of the log
@@ -283,6 +303,197 @@ function M.on_text_changed(player, element)
     element.select(caret + 1, caret)
   end
   storage.editor_prev[player.index] = element.text
+end
+
+---------------------------------------------------------------------------
+-- Program library sidebar (like an editor's file list)
+--
+--   Library             [+] [rename] [delete]
+--   [ name field, shown for New / Rename ]
+--   list-box of names (the loaded one highlighted); click one to load it
+--   [ Save ]
+--   message line
+--
+-- State in element tags: mp_lib_list.tags = { current = name loaded/saved
+-- last, armed = name whose load awaits a second click }, mp_lib_name.tags =
+-- { mode = "new" | "rename", armed = name to overwrite }, mp_lib_delete.tags
+-- = { armed = name }.
+---------------------------------------------------------------------------
+
+local SIDEBAR_WIDTH = 200
+
+-- Small icon button in the style of the window's close button. If the sprite
+-- can't be used for any reason, falls back to a short text button instead of
+-- breaking the editor.
+local FALLBACK = { add = "+", rename = "Ren", delete = "Del" }
+local function icon_button(parent, name, kind, action, tooltip)
+  -- (LuaGuiElement methods are bound: parent.add takes only the spec, so wrap it in a closure)
+  local ok, b = pcall(function()
+    return parent.add({ type = "sprite-button", name = name, sprite = "macroprocessor-tool-" .. kind,
+      style = "frame_action_button", tags = { mp_action = action }, tooltip = tooltip })
+  end)
+  if ok then return b end
+  log("macroprocessor: icon button " .. kind .. " fell back to text: " .. tostring(b))
+  b = parent.add({ type = "button", name = name, caption = FALLBACK[kind], tags = { mp_action = action },
+    tooltip = tooltip })
+  b.style.minimal_width = 0
+  b.style.height = 24
+  return b
+end
+
+function M.build_sidebar(body, player)
+  local side = body.add({ type = "frame", name = "mp_lib_side", style = "inside_shallow_frame_with_padding",
+    direction = "vertical" })
+  side.style.width = SIDEBAR_WIDTH
+  side.style.vertically_stretchable = true
+  local head = side.add({ type = "flow", direction = "horizontal" })
+  head.style.vertical_align = "center"
+  head.style.horizontal_spacing = 2
+  head.add({ type = "label", caption = { "macroprocessor.library-heading" }, style = "caption_label",
+    tooltip = { "macroprocessor.library-tooltip" } })
+  local gap = head.add({ type = "empty-widget" })
+  gap.style.horizontally_stretchable = true
+  icon_button(head, "mp_lib_new", "add", "lib_new", { "macroprocessor.lib-new-tooltip" })
+  icon_button(head, "mp_lib_rename", "rename", "lib_rename", { "macroprocessor.lib-rename-tooltip" })
+  icon_button(head, "mp_lib_delete", "delete", "lib_delete", { "macroprocessor.lib-delete-tooltip" })
+
+  local name = side.add({ type = "textfield", name = "mp_lib_name", lose_focus_on_confirm = true,
+    tooltip = { "macroprocessor.lib-name-tooltip" } })
+  name.style.horizontally_stretchable = true
+  name.style.maximal_width = SIDEBAR_WIDTH - 24
+  name.style.top_margin = 4
+  name.visible = false
+
+  local list = side.add({ type = "list-box", name = "mp_lib_list", items = {} })
+  list.style.top_margin = 4
+  list.style.horizontally_stretchable = true
+  list.style.vertically_stretchable = true
+  list.style.minimal_height = 300
+
+  local msg = side.add({ type = "label", name = "mp_lib_msg", caption = "" })
+  msg.style.single_line = false
+  msg.style.maximal_width = SIDEBAR_WIDTH - 24
+  msg.visible = false
+end
+
+local function el(player, name)
+  local frame = M.get_frame(player)
+  return frame and find(frame, name)
+end
+
+local function set_tag(e, key, value)
+  local t = e.tags
+  t[key] = value
+  e.tags = t
+end
+
+-- Forget pending second clicks (any other action cancels them).
+function M.disarm_library(player)
+  local list, del, name = el(player, "mp_lib_list"), el(player, "mp_lib_delete"), el(player, "mp_lib_name")
+  if list then set_tag(list, "armed", nil) end
+  if del then set_tag(del, "armed", nil); del.toggled = false end
+  if name then set_tag(name, "armed", nil) end
+end
+
+function M.library_message(player, text)
+  local msg = el(player, "mp_lib_msg")
+  if not msg then return end
+  msg.caption = text or ""
+  msg.visible = text ~= nil and text ~= ""
+end
+
+-- The program this editor has loaded / saved last (highlighted in the list).
+function M.library_current(player)
+  local list = el(player, "mp_lib_list")
+  return list and list.tags.current
+end
+
+function M.set_library_current(player, name)
+  local title = el(player, "mp_prog_title")
+  if title then
+    title.caption = name and { "macroprocessor.program-named", name } or { "macroprocessor.program-untitled" }
+  end
+  local list = el(player, "mp_lib_list")
+  if not list then return end
+  set_tag(list, "current", name)
+  list.selected_index = 0
+  if name then
+    for i, n in ipairs(library.names(player.force.index)) do
+      if n == name then list.selected_index = i end
+    end
+  end
+end
+
+-- Refill the list from the force's library (after anyone on the force changed it).
+function M.refresh_library(player)
+  local list = el(player, "mp_lib_list")
+  if not list then return end
+  list.items = library.names(player.force.index)
+  local current = list.tags.current
+  if current and not library.get(player.force.index, current) then current = nil end
+  M.set_library_current(player, current)
+  M.disarm_library(player)
+end
+
+-- Name clicked in the list (list.selected_index already moved to it).
+function M.library_clicked(player)
+  local list = el(player, "mp_lib_list")
+  if not (list and list.selected_index > 0) then return nil end
+  return list.get_item(list.selected_index)
+end
+
+function M.library_load_armed(player)
+  local list = el(player, "mp_lib_list")
+  return list and list.tags.armed
+end
+
+function M.arm_library_load(player, name)
+  M.disarm_library(player)
+  local list = el(player, "mp_lib_list")
+  if list then set_tag(list, "armed", name) end
+end
+
+function M.library_delete_armed(player)
+  local b = el(player, "mp_lib_delete")
+  return b and b.tags.armed
+end
+
+function M.arm_library_delete(player, name)
+  M.disarm_library(player)
+  local b = el(player, "mp_lib_delete")
+  if b then set_tag(b, "armed", name); b.toggled = true end
+end
+
+-- Name field for New / Rename: mode, text; nil mode hides it.
+function M.show_library_name(player, mode, text)
+  local f = el(player, "mp_lib_name")
+  if not f then return end
+  f.visible = mode ~= nil
+  f.tags = { mode = mode }
+  f.text = text or ""
+  if mode then
+    f.focus()
+    f.select_all()
+  end
+end
+
+function M.library_name_field(player)
+  local f = el(player, "mp_lib_name")
+  if not (f and f.visible) then return nil end
+  return f.tags.mode, f.text, f.tags.armed
+end
+
+function M.arm_library_name(player, name)
+  local f = el(player, "mp_lib_name")
+  if f then set_tag(f, "armed", name) end
+end
+
+function M.set_source_text(player, text)
+  local code = el(player, "mp_code")
+  if not code then return end
+  code.text = text
+  storage.editor_prev = storage.editor_prev or {}
+  storage.editor_prev[player.index] = text
 end
 
 M.FRAME = FRAME

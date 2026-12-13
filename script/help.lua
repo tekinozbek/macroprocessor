@@ -2,199 +2,371 @@
 
 local M = {}
 
+-- Layout: a line "## Title" is a heading (shown in colour in the console,
+-- see HEADING), entries are indented two spaces with descriptions in an
+-- aligned column, and sections are separated by a blank line.
+
 local OVERVIEW = [[
-Macroprocessor help. help(name) for details, e.g. help(wait), help(input),
-help(list), help(math), help(for), help(f).
-Circuit:   input  input.red  input.green  output  output.red  output.green
-           clear(output)
-Control:   if elif else  while  for x in ...  break continue pass
-           def return global  del
-Types:     int (32-bit, wraps)  float  bool  str  None  list  tuple  dict  set
-           range
-Builtins:  print len range abs min max sum sorted reversed enumerate zip any
-           all list tuple dict set str int float bool round divmod pow type
-           repr format tick wait halt clear cls help
-Events:    wait_until(lambda: ...)  wait_change wait_signal wait_lt wait_gt wait_eq wait_neq
-           wait_any wait_power   (help(events); circuit control: help(control))
-Strings:   f"x = {x}  {y:.2f}"   "{} {}".format(a, b)
-Math:      math.sqrt sin cos tan asin acos atan atan2 exp log log2 log10
-           floor ceil trunc hypot gcd degrees radians fabs isnan isinf
-           isclose  math.pi e tau inf nan
-Operators: + - * / // % ** & | ^ ~ << >>  == != < <= > >= in is not and or
-           x if c else y
-Each processor runs a fixed number of steps per tick (mod setting);
-wait() ends the tick.]]
+## Macroprocessor help
+help(name) explains one thing: help(wait), help(events), help(input),
+help(list), help(f), help(for) ...
+
+## Circuit
+  input  input.red  input.green  output  output.red  output.green
+  clear(output)                      see help(input), help(output)
+
+## Control flow
+  if elif else   while   for x in ...   break  continue  pass
+  def  return  global  del  lambda
+
+## Types
+  int (32-bit, wraps)  float  bool  str  None
+  list  tuple  dict  set  range
+
+## Builtins
+  print len range abs min max sum sorted reversed enumerate zip any all
+  list tuple dict set str int float bool round divmod pow type repr
+  format tick halt clear cls help
+
+## Waiting
+  wait(n)                            see help(wait)
+  wait_change  wait_signal  wait_lt  wait_gt  wait_eq  wait_neq
+  wait_any  wait_power  wait_empty  wait_nonempty
+  ANY_SIGNAL  EVERY_SIGNAL           see help(events)
+  wait_until(f)                      see help(wait_until)
+  run / stop / reset signals         see help(control)
+
+## Strings
+  f"x = {x}  {y:.2f}"   "{} {}".format(a, b)   see help(f), help(str)
+
+## Random
+  random.randint(a, b)  random.random()  random.uniform(a, b)
+  random.choice(seq)  random.shuffle(list)  random.seed(n)   see help(random)
+
+## Math
+  math.sqrt sin cos tan asin acos atan atan2 exp log log2 log10
+  floor ceil trunc hypot gcd degrees radians fabs isnan isinf isclose
+  math.pi  math.e  math.tau  math.inf  math.nan
+
+## Operators
+  + - * / // % **   & | ^ ~ << >>   == != < <= > >=
+  in  is  not  and  or   x if c else y
+
+Each processor runs a fixed number of steps per tick (a map setting),
+and wait() ends the tick early. The Library sidebar in the editor saves
+programs by name. They are shared with your force and kept with the map.]]
 
 local TOPICS = {
   input = [[
-input: signals arriving on the processor's input side (read-only).
-  input["iron-plate"]   red + green, what a vanilla combinator sees
-  input.red.A           only the red wire (input.green for green)
-  input.A               shorthand for the virtual signal-A (also input.0, input.red.dot ...)
-  input[name]           name can be any string expression
-  input["fluid:water"], input["iron-plate@rare"]   type and quality
-  input, input.red      the whole signal set: output = input * 2 is one step
-  for sig, value in input.red:   every signal on the wire
-                                 (stable order: type, then name)
-  input.red.items() / .keys() / .values() / .get(name, default)
-  len(input), dict(input.red)]],
+## input
+Signals arriving on the processor's input side (read-only).
+
+  input["iron-plate"]     red + green, what a vanilla combinator sees
+  input.red.A             only the red wire (input.green for green)
+  input.A                 shorthand for signal-A (also input.0, input.red.dot)
+  input[name]             name can be any string expression
+  input["fluid:water"]    type prefix; input["iron-plate@rare"] for quality
+  input, input.red        the whole signal set: output = input * 2 is one step
+
+## Whole wire
+  for sig, value in input.red:    every signal (ordered by type, then name)
+  input.red.items()  .keys()  .values()  .get(name, default)
+  len(input)  dict(input.red)]],
   output = [[
-output: signals sent from the processor's output side.
-They stay set until changed.
-  output.A = 5               on both wires (floats truncate toward zero)
-  output.red.A = 5           red wire only (output.green for green)
-  output["iron-plate"] = 0   0 removes the signal
-  output[name] = v           name can be any string expression
-  output.A += 1              reading output.X gives the red-wire value
-  output = input * 2         set every signal at once (one step)
+## output
+Signals sent from the processor's output side. They stay set until you
+change them.
+
+  output.A = 5                on both wires (floats truncate toward zero)
+  output.red.A = 5            red wire only (output.green for green)
+  output["iron-plate"] = 0    0 removes the signal
+  output[name] = v            name can be any string expression
+  output.A += 1               reading output.X gives the red-wire value
+  output = input * 2          set every signal at once (one step)
   output.red = {"iron-plate": 10, "signal-A": 1}
-  clear(output), clear(output.red), clear(output.green)]],
+  clear(output)               also clear(output.red), clear(output.green)]],
   clear = [[
-clear(output) removes all output signals.
-clear(output.red) / clear(output.green) clear one wire.
-clear(x) also empties a list, dict or set (same as x.clear()).
+## clear
+  clear(output)       remove every output signal
+  clear(output.red)   one wire (or output.green)
+  clear(x)            empty a list, dict or set (same as x.clear())
+
 To clear the console, use cls().]],
-  cls = "cls(): clear the console. The console is otherwise kept across Run/Stop.",
+  cls = "cls(): clear the console. Otherwise the console is kept across Run and Stop.",
   wait = [[
-wait(n=1): pause this program for n game ticks (n >= 1), then continue.
-  wait() ends the current tick: the program resumes next tick. Outputs
-  written before the wait are on the wire from the next tick. Use it in a
-  'while True:' loop to run once per tick:
-    while True:
-        output.A = input.A * 2
-        wait()
-  Without wait() a loop still only runs N steps per tick, but it does not
-  line up with ticks.]],
+## wait(n=1)
+Pause this program for n game ticks (n >= 1), then continue.
+
+wait() ends the current tick and resumes on the next one. Outputs written
+before the wait are on the wire from the next tick. Without wait(), a loop
+still only runs N steps per tick, but it doesn't line up with ticks.
+
+## Example: run once per tick
+  while True:
+      output.A = input.A * 2
+      wait()
+
+To wait for the input instead, see help(events) and help(wait_until).]],
   events = [[
-Event waits pause until something happens on the input. They cost no steps
-while waiting (wait_change: 1 step per 4 signals on the wire each tick).
-Each takes timeout=ticks and returns None on timeout (0: check once). wire=
-(or a last argument) picks input, input.red or input.green; default input.
-  wait_change()             any input signal changes -> list of (sig, v)
-  wait_signal(sig)          that signal's value changes -> (sig, v)
-  wait_lt(sig, x)           value < x  -> (sig, v)    (also wait_gt >,
-  wait_eq(sig, x)           value == x -> (sig, v)     wait_neq !=)
-  wait_any(sig, sig, ...)   one becomes non-zero -> (sig, v) of the first
-  wait_power()              full power (no brownout) -> True
-Thresholds and wait_any return at once if already true; changes count from
-the moment of the call. sig is a name ("iron-plate", "A") or input.red.A.
+## Event waits
+These pause until something happens on the input. The engine checks them
+once a tick, before the program runs. See Cost below.
+
+  wait_change()            any signal changes      -> [(sig, v), ...]
+  wait_signal(sig)         sig's value changes     -> (sig, v)
+  wait_lt(sig, x)          value < x               -> (sig, v)
+  wait_gt(sig, x)          value > x               -> (sig, v)
+  wait_eq(sig, x)          value == x              -> (sig, v)
+  wait_neq(sig, x)         value != x              -> (sig, v)
+  wait_any(sig, sig, ...)  one becomes non-zero    -> (sig, v) of the first
+  wait_power()             full power (no brownout) -> True
+  wait_empty()             no signals on the wire  -> True
+  wait_nonempty()          any signal on the wire  -> [(sig, v), ...]
+  wait_until(f)            f() is truthy (costs steps, see help(wait_until))
+
+## Options
+  timeout=n      give up after n ticks and return None (0: check once)
+  wire=input     or input.red / input.green; a last argument works too:
+                 wait_gt("A", 5, input.red)
+
+sig is a name ("iron-plate", "A") or a reference like input.red.A.
+Thresholds, wait_any and wait_power return at once if they already hold.
+wait_change and wait_signal count changes from the moment of the call.
+
+## ANY_SIGNAL and EVERY_SIGNAL: any / all signals on the wire
+  wait_neq(ANY_SIGNAL, 0, input.red)  anything on the red wire -> (sig, v)
+  wait_gt(ANY_SIGNAL, 100)            some signal over 100     -> (sig, v)
+  wait_signal(ANY_SIGNAL)             some signal changes      -> (sig, v)
+  wait_gt(EVERY_SIGNAL, 0)            every signal positive    -> [(sig, v)]
+  wait_eq(EVERY_SIGNAL, 0)            the wire is empty        -> []
+
+ANY_SIGNAL returns the first match in iteration order (type, then name);
+only signals on the wire count, so wait_eq(ANY_SIGNAL, 0) is an error.
+EVERY_SIGNAL works with wait_lt/gt/eq/neq and, like vanilla Everything,
+is true on an empty wire. It returns the whole wire, and [] is falsy:
+check for a timeout with `is None`. To wait for an empty or non-empty
+wire, wait_empty() and wait_nonempty() are cheaper (1 step per 16 signals).
+
+## Cost (steps per tick while waiting, out of the processor's budget)
+  0                     wait_signal, wait_lt/gt/eq/neq, wait_any (named
+                        signals), wait_power
+  1 per 16 signals      wait_empty, wait_nonempty
+  1 per 4 signals       wait_change, ANY_SIGNAL, EVERY_SIGNAL: they read
+                        the whole wire. Over a tick's budget, they check
+                        less often than every tick.
+  all of f()            wait_until(f): f runs every tick, see help(wait_until)
+Once a wait fires, the program goes on with that tick's remaining steps.
+
+## Which wait should I use?
+Several can express the same thing. Pick the most specific one, since
+it's the cheapest:
+  wait for one signal        wait_gt("A", 5)                    free
+  anything / nothing there   wait_nonempty(), wait_empty()      free
+  a threshold on any signal  wait_gt(ANY_SIGNAL, 100)           per signal
+  or on all of them          wait_gt(EVERY_SIGNAL, 0)           per signal
+  anything else              wait_until(lambda: input.A > input.B)
+                                                       f() every tick
+A while loop with wait() costs its whole body every tick, so use it only
+when you do work every tick anyway.
+
+## Example
   r = wait_gt("iron-plate", 100, timeout=600)
-  if r is None: print("timed out")
+  if r is None:
+      print("timed out")
   else:
       sig, v = r
       print(f"{sig} reached {v}")]],
   control = [[
-Circuit control: the signals Macroprocessor run, stop and reset (in the
-signals tab) on the input act when they turn non-zero:
-  run    starts a stopped or halted program (from the top)
-  stop   stops it and clears its outputs
-  reset  restarts it from the top with variables and outputs cleared
-Holding a signal does nothing more. On the same tick: reset, then stop,
-then run. Whole-wire reads (input, for x in input) leave these signals out.]],
-  halt = "halt(): stop the program. Outputs keep their values. Run restarts.",
+## Circuit control
+The Macroprocessor run, stop and reset signals (Signals tab) on the input
+act on the tick they turn non-zero:
+
+  run      start a stopped, halted or errored program from the top
+  stop     stop it and clear its outputs
+  reset    restart from the top with variables and outputs cleared
+
+Holding a signal does nothing more. If several turn on in the same tick,
+the order is reset, then stop, then run. Whole-wire reads (input,
+for x in input) leave these out.]],
+  halt = "halt(): stop the program. Outputs keep their values. Press Run to restart.",
   print = [[
-print(x, ..., sep=" ", end="\n"): write to the console, prefixed with the
-game tick. end="" makes the next print continue the same line.
-  print("plates", input["iron-plate"])   ->   [1234] plates 50
-  print(f"plates: {input['iron-plate']:>6}")   see help(f)
-  print(input.red)   ->   [1234] {'iron-plate': 50, 'signal-A': 7}
+## print(x, ..., sep=" ", end="\n")
+Write to the console, prefixed with the game tick. With end="", the next
+print continues the same line.
+
+  print("plates", input["iron-plate"])    [1234] plates 50
+  print(input.red)                        [1234] {'iron-plate': 50}
+  print(f"{input['iron-plate']:>6}")      formatting: see help(f)
+
 The console keeps the last 200 lines; cls() clears it.]],
   tick = "tick(): the current game tick (60 per second), wrapped to 32 bits.",
   abs = "abs(x): absolute value.",
   min = "min(a, b, ..., key=f) or min(iterable, key=f, default=...): smallest value.",
   max = "max(a, b, ..., key=f) or max(iterable, key=f, default=...): largest value.",
-  sum = "sum(iterable, start=0): add everything up.",
+  sum = "sum(iterable, start=0): the total of all the items.",
   len = "len(x): length of a str, list, tuple, dict, set or range, or the\n"
     .. "number of signals on a wire.",
   range = [[
-range(stop), range(start, stop), range(start, stop, step): integers, used with for:
-  for i in range(10): ...        0..9
-  for i in range(10, 0, -2): ... 10 8 6 4 2]],
+## range(stop), range(start, stop), range(start, stop, step)
+A sequence of integers, mostly used with for:
+
+  for i in range(10): ...           0 1 2 ... 9
+  for i in range(10, 0, -2): ...    10 8 6 4 2]],
   sorted = [[
-sorted(iterable, key=None, reverse=False): a new sorted list. key is a
-function giving the value to sort by: sorted(words, key=len),
-sorted(input, key=lambda p: p[1]) (signals by value).]],
+## sorted(iterable, key=None, reverse=False)
+Returns a new sorted list. key is a function that gives the value to sort by:
+
+  sorted(words, key=len)                  shortest first
+  sorted(input, key=lambda p: p[1])       signals by value
+  sorted(xs, reverse=True)                largest first]],
   lambda = [[
-lambda a, b: expr   a small unnamed function. Functions are values: store
-them in variables, lists and dicts, pass them to other functions.
+## lambda a, b: expr
+A small unnamed function. Functions are values, so you can store them in
+variables, lists and dicts, and pass them to other functions.
+
   sq = lambda x: x * x      sq(4) -> 16
-  f = abs; f(-3) -> 3       def'd functions work the same way
-Inside a def, a lambda keeps the values the function's variables had when
-the lambda was made (globals are read live). So inside a def a lambda can't
-call itself through a local variable; use a def for recursion.]],
+  f = abs                   f(-3) -> 3 (def'd functions work the same way)
+
+Inside a def, a lambda keeps the values the def's variables had when the
+lambda was made (globals are read live). This means a lambda in a def can't
+call itself through a local variable. Use a def for recursion.]],
   wait_until = [[
-wait_until(f, timeout=None): call f() every tick until it returns something
-truthy, and return that value (None on timeout, in ticks). Its steps count
-like any other code. Checks right away first. The timeout also ends a call
+## wait_until(f, timeout=None)
+Calls f() now, then once per tick until it returns something truthy,
+and returns that value (None on timeout). The timeout also ends a call
 of f() that is still running.
+
   wait_until(lambda: input["iron-plate"] > 100)
-  v = wait_until(lambda: input.A > 0 and input.A, timeout=600)]],
+  v = wait_until(lambda: input.A > 0 and input.A, timeout=600)
+
+## Cost
+f() runs every tick for as long as you wait, and its steps come out of
+the processor's steps per tick (a map setting), like any other code. A
+short lambda costs a few steps a tick. One that loops over the wire costs
+that loop every tick. If f() needs more than a tick's steps, it is checked
+less often.
+
+The event waits (wait_gt, wait_eq, wait_any, wait_change ...) are checked
+by the engine and cost (almost) no steps while waiting. Use them when one
+signal or "anything changed" is enough, and keep wait_until for conditions
+they can't express, like wait_until(lambda: input.A > 5 and input.B == 0).
+See help(events).]],
   reversed = "reversed(seq): a new list in reverse order.",
-  enumerate = "enumerate(iterable, start=0): list of (index, item) pairs.\n"
+  enumerate = "enumerate(iterable, start=0): a list of (index, item) pairs.\n"
     .. "  for i, x in enumerate(items): ...",
-  zip = "zip(a, b, ...): list of tuples pairing up items.\n  for x, y in zip(xs, ys): ...",
+  zip = "zip(a, b, ...): a list of tuples that pair up the items.\n  for x, y in zip(xs, ys): ...",
   any = "any(iterable): True if any item is true.  all(iterable): True if every item is true.",
   int = "int(x): convert to a 32-bit int (floats truncate toward zero,\n"
     .. "strings are parsed).",
-  float = "float(x): convert to float. float('inf'), float('nan') work.",
+  float = "float(x): convert to float. float('inf') and float('nan') work too.",
   str = [[
-str(x): text form of x. repr(x) adds quotes to strings.
-str: 'text' or "text". s + t, s * 3, s[0], s[1:3], x in s, len(s)
+## str
+'text' or "text". str(x) gives the text form of x; repr(x) adds quotes.
+
+  s + t   s * 3   s[0]   s[1:3]   x in s   len(s)
   methods: upper lower strip split join startswith endswith find replace
-           format ("{} and {:.2f}".format(a, b), see help(f))
-  f"..." strings fill in values: f"x = {x}", see help(f)]],
+           format ("{} and {:.2f}".format(a, b))
+  f"x = {x}" fills in values: see help(f)]],
+  repr = [[
+## repr
+repr(x): x written the way you would type it in code. It differs from
+str(x) only for strings, which come out quoted:
+  str("hi")   -> hi        repr("hi")   -> 'hi'
+  str(5)      -> 5         repr(5)      -> 5
+Handy for debugging, to see '' or ' x ' clearly: print(repr(s)).
+f"{x!r}" is the same as repr(x). Lists, dicts and tuples always show
+their items this way: str(["a"]) -> ['a'].
+The console shows a bare expression with repr, so typing "hi" shows 'hi'.]],
   round = "round(x): nearest int (halves go to even).\n"
     .. "round(x, n): float with n decimals.",
   type = "type(x): the type name as a string, e.g. 'int', 'list'.",
   math = [[
-math: math.sqrt(x) sin cos tan asin acos atan atan2(y, x) exp log(x, base)
-      log2 log10 floor ceil trunc (give ints) fabs hypot gcd degrees
-      radians isnan isinf isclose
-      constants math.pi math.e math.tau math.inf math.nan]],
+## math
+  math.sqrt(x)  sin cos tan asin acos atan atan2(y, x)  exp  log(x, base)
+  log2  log10  floor ceil trunc (give ints)  fabs  hypot  gcd
+  degrees  radians  isnan  isinf  isclose
+  constants: math.pi  math.e  math.tau  math.inf  math.nan]],
+  random = [[
+## random
+  random.randint(a, b)     an int from a to b, both included
+  random.random()          a float in [0, 1)
+  random.uniform(a, b)     a float between a and b
+  random.choice(seq)       one item of a list, tuple, str, range ...
+  random.shuffle(lst)      shuffle a list in place
+  random.seed(n)           restart the numbers: the same n gives the same
+                           numbers every run; random.seed() undoes it
+
+Each processor has its own stream, seeded from the processor and the game
+tick of its first draw. The numbers are the same for every player in
+multiplayer, and they carry on across save/load.]],
   list = [[
-list: [1, 2, 3]. a[0], a[-1], a[1:3], a[::-1], len(a), x in a, a + b, a * 3
+## list
+[1, 2, 3]
+
+  a[0]  a[-1]  a[1:3]  a[::-1]  len(a)  x in a  a + b  a * 3
   methods: append extend insert pop remove index count sort(reverse=)
            reverse clear copy
-  [x * 2 for x in a if x > 0] builds a new list]],
-  tuple = "tuple: (1, 2) or 1, 2. Like a list but can't be changed; usable as\n"
-    .. "dict keys. a, b = b, a swaps.",
+  [x * 2 for x in a if x > 0]   builds a new list]],
+  tuple = "tuple: (1, 2) or 1, 2. Like a list, but it can't be changed, and it\n"
+    .. "can be a dict key. a, b = b, a swaps two values.",
   dict = [[
-dict: {"a": 1, "b": 2}. d[key], d[key] = v, del d[key], key in d, len(d)
+## dict
+{"a": 1, "b": 2}. Keys keep insertion order.
+
+  d[key]  d[key] = v  del d[key]  key in d  len(d)
   methods: get(k, default) keys values items pop setdefault update clear copy
-  for k in d: ...   for k, v in d.items(): ...   {k: v for k, v in pairs}
-  keys keep insertion order]],
+  for k in d: ...    for k, v in d.items(): ...    {k: v for k, v in pairs}]],
   set = [[
-set: {1, 2, 3} (empty: set()). x in s, len(s), a | b, a & b, a - b, a ^ b
+## set
+{1, 2, 3} (empty: set())
+
+  x in s  len(s)  a | b  a & b  a - b  a ^ b
   methods: add remove discard pop clear copy union intersection difference]],
   f = [[
-f-strings: f"text {expr} more {expr:spec}" puts values into text.
-  f"{x}"         str(x)            f"{x!r}"     repr(x)
-  f"{x=}"        x=<repr of x>     f"{{"        a literal {
-  f"{v:.2f}"     2 decimals        f"{v:8.3f}"  width 8, 3 decimals
-  f"{n:>6}"      right-align       f"{n:<6}" left    f"{n:^6}" center
-  f"{n:06}"      zero-pad          f"{n:+}"     always show the sign
-  f"{n:,}"       1,234,567         f"{n:x}" hex  f"{n:b}" binary  f"{n:#x}" 0x..
-  f"{r:.1%}"     percent           f"{v:e}"     exponent   f"{v:g}" general
-  f"{s:*^10}"    fill with *       f"{v:{w}.{p}f}"  nested width/precision
+## f-strings
+f"text {expr} more {expr:spec}" puts values into text.
+
+  f"{x}"            str(x)
+  f"{x!r}"          repr(x)
+  f"{x=}"           x=<repr of x>
+  f"{{"             a literal {
+  f"{v:.2f}"        2 decimals
+  f"{v:8.3f}"       width 8, 3 decimals
+  f"{n:>6}"         right-align (< left, ^ center)
+  f"{s:*^10}"       center, filled with *
+  f"{n:06}"         zero-pad
+  f"{n:+}"          always show the sign
+  f"{n:,}"          1,234,567
+  f"{n:x}"          hex (b binary, o octal, #x 0x...)
+  f"{r:.1%}"        percent
+  f"{v:e}"          exponent (g: general)
+  f"{v:{w}.{p}f}"   width and precision from variables
+
 Same specs work in format(x, spec) and "{} {:>5}".format(a, b).]],
   ["for"] = [[
-for x in iterable:  run the block for each item; break / continue work.
+## for x in iterable:
+Runs the block once for each item. break and continue work.
+
   for i in range(10): ...
   for x in [3, 1, 2]: ...
   for k, v in d.items(): ...
-  for sig, value in input.red: ...   every signal on the red input wire]],
+  for sig, value in input.red: ...     every signal on the red input wire]],
   def = [[
-def name(a, b=1):  define a function at the top level.
-  return sends a value back (None without one).
-  Names assigned inside are local; 'global x' assigns a top-level variable.
-  Default values are evaluated at each call. Recursion works (up to 200 deep).]],
+## def name(a, b=1):
+Defines a function. Only allowed at the top level.
+
+  return x      send a value back (None without one)
+  global x      assign a top-level variable; other names are local
+
+Defaults are evaluated at each call. Recursion works (up to 200 deep).
+Functions are values too: see help(lambda).]],
   help = "help() lists everything; help(name) explains one builtin or type.",
-  ["while"] = "while cond:  repeat the block while cond is true.\n"
+  ["while"] = "while cond:  repeats the block while cond is true.\n"
     .. "  'break' leaves the loop, 'continue' starts the next round.",
   ["if"] = "if cond: ... elif cond: ... else: ...\n"
     .. "  Also: x if cond else y. Comparisons chain: 0 < x < 10.",
-  ["and"] = "a and b / a or b: short-circuit; return one of the operands like\n"
-    .. "Python. not x gives True/False.",
+  ["and"] = "a and b / a or b: short-circuit, and return one of the operands\n"
+    .. "like Python. not x gives True/False.",
   ["None"] = "None: no value. Functions without return give None. Test with x is None.",
 }
 TOPICS["or"] = TOPICS["and"]
@@ -206,10 +378,11 @@ TOPICS["continue"] = TOPICS["while"]
 TOPICS["return"] = TOPICS["def"]
 TOPICS["global"] = TOPICS["def"]
 TOPICS["all"] = TOPICS["any"]
-TOPICS["repr"] = TOPICS["str"]
 TOPICS["in"] = TOPICS["for"]
 TOPICS["fstring"] = TOPICS["f"]
 TOPICS["format"] = TOPICS["f"]
+TOPICS["ANY_SIGNAL"] = TOPICS["events"]
+TOPICS["EVERY_SIGNAL"] = TOPICS["events"]
 
 local LATER = { class = true, import = true, try = true, map = true, filter = true,
   open = true, input_ = true }
@@ -245,8 +418,12 @@ local function lookup(topic)
   return "No help for '" .. topic .. "'. Try help()."
 end
 
+-- Console lines starting with HEADING are drawn as headings (script/gui.lua).
+M.HEADING = "\1"
+
 function M.get(topic)
-  return wrap(lookup(topic))
+  local text = wrap(lookup(topic))
+  return (text:gsub("^## ", M.HEADING):gsub("\n## ", "\n" .. M.HEADING))
 end
 
 return M

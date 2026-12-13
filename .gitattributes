@@ -1,2 +1,10 @@
 * text=auto eol=lf
 *.png binary
+# Not shipped in the mod zip (git archive, see README "Releasing")
+/blender export-ignore
+/tests export-ignore
+/graphics/generate.py export-ignore
+/graphics/README.md export-ignore
+/thumbnail.webp export-ignore
+/.gitattributes export-ignore
+/.gitignore export-ignore
