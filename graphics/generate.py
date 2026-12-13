@@ -10,6 +10,7 @@ Outputs:
   icons/tool-{follow,clear}.png      32x32 light glyphs for the console's buttons
   icons/media-{run,pause,stop,reset}.png  32x32 light glyphs for the Run / Pause / Stop / Reset
                                      buttons: the control signals' glyphs without the tile
+  icons/media-step.png               the Step button: a play triangle against a bar
   ../thumbnail.png                   288x288 mod portal thumbnail, scaled from ../thumbnail.webp
                                      (or SOURCE); skipped if the source is missing
 """
@@ -128,7 +129,13 @@ def media_icon(kind):
     matching control signal (_signal_glyph), without its green tile, so the buttons and the
     circuit signals match. Tool buttons invert it when they are disabled."""
     S = 4
-    mask = _signal_glyph(kind, S)  # 64*S, the glyph about 24..30 units across
+    if kind == "step":  # no signal of its own: a smaller run triangle against a bar, like ▶|
+        mask = Image.new("L", (64 * S, 64 * S), 0)
+        d = ImageDraw.Draw(mask)
+        d.polygon([(20 * S, 20 * S), (20 * S, 44 * S), (38 * S, 32 * S)], fill=255)
+        d.rounded_rectangle([39 * S, 20 * S, 46 * S - 1, 44 * S - 1], radius=1 * S, fill=255)
+    else:
+        mask = _signal_glyph(kind, S)  # 64*S, the glyph about 24..30 units across
     mask = mask.crop((10 * S, 10 * S, 54 * S, 54 * S))  # 44 units around the centre
     img = Image.new("RGBA", mask.size, (240, 240, 240, 255))
     img.putalpha(mask)
@@ -168,7 +175,7 @@ def main():
     os.makedirs(os.path.join(HERE, "icons"), exist_ok=True)
     for kind in ("run", "stop", "pause", "reset"):
         signal_icon(kind).save(os.path.join(HERE, "icons", "signal-" + kind + ".png"), optimize=True)
-    for kind in ("run", "pause", "stop", "reset"):
+    for kind in ("run", "pause", "stop", "reset", "step"):
         media_icon(kind).save(os.path.join(HERE, "icons", "media-" + kind + ".png"), optimize=True)
     for kind in ("add", "rename", "delete", "follow", "clear"):
         tool_icon(kind).save(os.path.join(HERE, "icons", "tool-" + kind + ".png"), optimize=True)

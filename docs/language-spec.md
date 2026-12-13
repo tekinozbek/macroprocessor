@@ -318,6 +318,22 @@ undo doesn't count. It has to turn off and on again.
 - reset: stop, then run. The program restarts from the top with variables and outputs cleared, even
   if it is running or paused.
 
+The editor also has a Step button (there is no Step signal). On a paused program it runs up to the
+next source line, into a function call if the line calls one, and pauses there. Stepping over a
+`wait()` takes as long as the wait. A running program pauses, and a stopped or finished program, or
+edited code, starts paused at its first line.
+
+Clicking a line number sets a breakpoint (a red dot), and clicking it again clears it. The program
+pauses just before it runs a line with a breakpoint, and the console says so. `breakpoint()` in the
+code pauses there too (it does nothing in the console). Breakpoints belong to the processor and are
+kept in the save. They move with their lines as you edit, a line you delete loses its breakpoint,
+and loading other text into the editor clears them. A breakpoint is checked when the program moves
+onto its line, so a loop that stays on one line (`while x < 10: x += 1`) stops there only once.
+
+The Debug pane on the right of the editor shows the live input and output signals as tiles in
+their wire's colour, with the value in the corner and the name as the tooltip. While the program is paused or stopped on an error it also shows its variables
+(globals, plus the locals of each function call in progress), read-only.
+
 The buttons grey out when they would do nothing: Run while the editor's code is already running,
 Pause unless the program is running, and Stop once it is stopped.
 

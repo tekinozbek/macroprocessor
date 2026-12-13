@@ -396,6 +396,12 @@ local function compile_ast(ast, resolve_signal)
         if #args > 0 or #kwargs > 0 then err_at(n, "halt() takes no arguments") end
         emit("HALT")
         return
+      elseif name == "breakpoint" then
+        if #args > 0 or #kwargs > 0 then err_at(n, "breakpoint() takes no arguments") end
+        cur_line = n.line
+        emit("BREAK")
+        emit("PUSH_NONE")
+        return
       elseif name == "help" then
         if #args > 1 or #kwargs > 0 then err_at(n, "help() takes at most 1 argument") end
         local topic

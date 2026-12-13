@@ -5,10 +5,12 @@
 local vm_mod = require("script.vm")
 local signals = require("script.signals")
 local library = require("script.library")
+local V = require("script.values")
 local M = {}
 
 local FRAME = "macroprocessor_editor"
-local GUTTER_WIDTH, GUTTER_TOP = 44, 4
+local GUTTER_WIDTH, GUTTER_TOP = 52, 4
+local DEBUG_WIDTH = 200 -- as wide as the Library sidebar (SIDEBAR_WIDTH)
 local LINE_HEIGHT, CHAR_WIDTH -- set below
 local icon_button, el_ -- defined below
 
@@ -85,7 +87,7 @@ function M.open(player, unit, proc)
   local code = erow.add({ type = "text-box", name = "mp_code", text = proc.draft or proc.source or "",
     style = "macroprocessor_code_textbox" })
   code.word_wrap = false
-  M.fit_code(code, gutter)
+  M.fit_code(code, gutter, proc)
 
   local row = inner.add({ type = "flow", direction = "horizontal" })
   row.style.vertical_align = "center"
@@ -93,7 +95,8 @@ function M.open(player, unit, proc)
   row.style.horizontal_spacing = 4
   -- media-player controls: Run (or carry on), Pause, Stop, Reset (stop, then run),
   -- drawn with the control signals' glyphs
-  for _, b in ipairs({ { "run", "tool_button_green" }, { "pause" }, { "stop", "tool_button_red" }, { "reset" } }) do
+  for _, b in ipairs({ { "run", "tool_button_green" }, { "pause" }, { "step" }, { "stop", "tool_button_red" },
+      { "reset" } }) do
     local btn = row.add({ type = "sprite-button", name = "mp_" .. b[1], sprite = "macroprocessor-media-" .. b[1],
       style = b[2] or "tool_button", tags = { mp_action = b[1] },
       tooltip = { "", "[font=default-bold]", { "macroprocessor." .. b[1] }, "[/font]\n",
@@ -131,6 +134,18 @@ function M.open(player, unit, proc)
     btn.style.padding = 2
   end
 
+  -- Debug pane on the right: signals and (while paused) variables
+  local dside = body.add({ type = "frame", name = "mp_debug_side", style = "inside_shallow_frame_with_padding",
+    direction = "vertical" })
+  dside.style.width = DEBUG_WIDTH
+  dside.style.vertically_stretchable = true
+  dside.add({ type = "label", caption = { "macroprocessor.debug" }, style = "caption_label",
+    tooltip = { "macroprocessor.debug-tooltip" } }).style.bottom_margin = 4
+  local dbox = dside.add({ type = "scroll-pane", name = "mp_debug", style = "macroprocessor_debug_pane",
+    horizontal_scroll_policy = "auto", vertical_scroll_policy = "auto" })
+  dbox.style.horizontally_stretchable = true
+  dbox.style.vertically_stretchable = true
+
   frame.force_auto_center()
   player.opened = frame
   storage.open_guis[player.index] = unit
@@ -166,51 +181,93 @@ local function count_lines(text)
   return n, longest
 end
 
-local function line_caption(i, mark)
-  return (mark and "\226\150\182 " or "") .. tostring(i)
+-- The processor this player's editor is open on.
+local function open_proc(player)
+  local unit = storage.open_guis[player.index]
+  return unit and storage.processors[unit]
+end
+
+-- Gutter label i: a breakpoint dot, the current-line mark (paused / error) and the number.
+local MARK_COLOR = { paused = "#ffdc5a", error = "#ff5a50" }
+local function set_gutter_label(label, i, kind, bp)
+  local caption = tostring(i)
+  if kind then caption = "[color=" .. MARK_COLOR[kind] .. "]\226\150\182" .. caption .. "[/color]" end
+  if bp then caption = "[color=#e03c3c]\226\151\143[/color]" .. caption end
+  label.caption = caption
+  label.tags = { mp_action = "breakpoint", line = i }
+  label.tooltip = kind and { "", { "macroprocessor.marked-line-tooltip" }, "\n", { "macroprocessor.breakpoint-tooltip" } }
+    or { "macroprocessor.breakpoint-tooltip" }
 end
 
 -- Size the text box to its text and give the gutter one number per line.
-function M.fit_code(code, gutter)
+function M.fit_code(code, gutter, proc)
   local n, longest = count_lines(code.text)
   local h = math.max(VIEW_H - SCROLLBAR, n * LINE_HEIGHT + PAD_V)
   local w = math.max(VIEW_W - GUTTER_WIDTH - SCROLLBAR, longest * CHAR_WIDTH + PAD_H)
   code.style.height = h
   code.style.width = w
   local labels = gutter.children
+  local bps = proc and proc.breakpoints or {}
   for i = #labels + 1, n do
-    local l = gutter.add({ type = "label", caption = line_caption(i), style = "macroprocessor_gutter_label" })
+    local l = gutter.add({ type = "label", style = "macroprocessor_gutter_label" })
     l.style.width = GUTTER_WIDTH - 6
     l.style.height = LINE_HEIGHT
+    set_gutter_label(l, i, nil, bps[i])
   end
   for i = #labels, n + 1, -1 do labels[i].destroy() end
   local t = gutter.tags
   if t.mark and t.mark > n then gutter.tags = {} end
 end
 
+-- Redraw every number (after breakpoints moved).
+function M.redraw_gutter(player)
+  local gutter, proc = el_(player, "mp_gutter"), open_proc(player)
+  if not (gutter and proc) then return end
+  local t, bps = gutter.tags, proc.breakpoints or {}
+  for i, l in ipairs(gutter.children) do set_gutter_label(l, i, t.mark == i and t.kind or nil, bps[i]) end
+end
+
+-- Toggle the breakpoint on a line (a click on its number).
+function M.toggle_breakpoint(player, line)
+  local proc = open_proc(player)
+  if not proc then return end
+  proc.breakpoints = proc.breakpoints or {}
+  proc.breakpoints[line] = not proc.breakpoints[line] or nil
+  M.redraw_gutter(player)
+end
+
+-- Keep breakpoints on their lines through an edit that replaced `removed` with
+-- `inserted` after byte `pre` of `old`: lines below move, deleted lines lose theirs.
+function M.shift_breakpoints(proc, old, pre, removed, inserted)
+  local bps = proc.breakpoints
+  if not (bps and next(bps)) then return false end
+  local r = select(2, removed:gsub("\n", ""))
+  local a = select(2, inserted:gsub("\n", ""))
+  if r == 0 and a == 0 then return false end
+  local start = select(2, old:sub(1, pre):gsub("\n", "")) + 1
+  -- whole lines added or removed at the start of a line move that line too
+  local at_start = pre == 0 or old:byte(pre) == 10
+  local function whole(x) return x == "" or x:sub(-1) == "\n" end
+  local first = (at_start and whole(removed) and whole(inserted)) and start or start + 1
+  local moved = {}
+  for l in pairs(bps) do
+    if l < first then moved[l] = true
+    elseif l >= first + r then moved[l + a - r] = true end
+  end
+  proc.breakpoints = moved
+  return true
+end
+
 -- Mark line `line` (or none) in the gutter: "paused" or "error".
-local MARK_COLOR = { paused = { 255, 220, 90 }, error = { 255, 90, 80 } }
-local function mark_line(gutter, line, kind)
+local function mark_line(gutter, line, kind, proc)
   local t = gutter.tags
   if t.mark == line and t.kind == kind then return false end
   local labels = gutter.children
+  local bps = proc and proc.breakpoints or {}
   local old = t.mark and labels[t.mark]
-  if old then
-    old.caption = line_caption(t.mark)
-    old.style = "macroprocessor_gutter_label"
-    old.style.width = GUTTER_WIDTH - 6
-    old.style.height = LINE_HEIGHT
-    old.tooltip = ""
-    old.tags = {}
-  end
+  if old then set_gutter_label(old, t.mark, nil, bps[t.mark]) end
   local new = line and labels[line]
-  if new then
-    new.caption = line_caption(line, true)
-    new.style.font_color = MARK_COLOR[kind]
-    -- clicking the marked number selects the line again (a click in the code replaces the selection)
-    new.tooltip = { "macroprocessor.marked-line-tooltip" }
-    new.tags = { mp_action = "select_line" }
-  end
+  if new then set_gutter_label(new, line, kind, bps[line]) end
   gutter.tags = new and { mark = line, kind = kind } or {}
   return new ~= nil
 end
@@ -231,12 +288,12 @@ function M.current_line(proc, text)
 end
 
 -- Show the current line: mark its number in the gutter and scroll to it, once
--- each time it changes (or again when the marked number is clicked).
-function M.show_current_line(player, proc, again)
+-- each time it changes.
+function M.show_current_line(player, proc)
   local gutter, code = el_(player, "mp_gutter"), el_(player, "mp_code")
   if not (gutter and code) then return end
   local line, kind = M.current_line(proc, code.text)
-  if mark_line(gutter, line, kind) or (again and line) then
+  if mark_line(gutter, line, kind, proc) then
     M.scroll_editor_to(player, line)
   end
 end
@@ -249,6 +306,7 @@ end
 
 -- Grey out what does nothing right now: Run while the editor's program is
 -- already running, Pause unless it is running, Stop once it is stopped.
+-- (Step always does something: pauses, steps, or starts paused.)
 function M.refresh_buttons(player, proc)
   local text = M.source_text(player)
   local vm = proc.vm
@@ -257,6 +315,7 @@ function M.refresh_buttons(player, proc)
   local enabled = {
     run = not (same and running),
     pause = running,
+    step = true,
     stop = vm ~= nil and not vm.stopped,
     reset = true,
   }
@@ -277,9 +336,14 @@ function M.status_text(proc)
   if vm.paused then
     text = "[color=yellow]Paused[/color]"
     if vm.wait then text = text .. " (waiting for " .. vm_mod.describe_wait(vm.wait, signals.name_of) .. ")" end
-    return text .. ". Run carries on."
+    return text
   end
-  if s == "running" then
+  if vm.step_line and (s == "running" or s == "waiting") then
+    text = "[color=yellow]Stepping[/color]"
+    if vm.wait then text = text .. " (waiting for " .. vm_mod.describe_wait(vm.wait, signals.name_of) .. ")"
+    elseif vm.wake_tick then text = text .. " (waiting until tick " .. tostring(vm.wake_tick) .. ")" end
+    return text .. ". It pauses at the next line."
+  elseif s == "running" then
     text = "[color=green]Running[/color]"
   elseif s == "waiting" then
     if vm.wait then
@@ -313,11 +377,161 @@ function M.refresh(player, proc)
   M.show_current_line(player, proc)
   local log = find(frame, "mp_log")
   if log then M.render_console(player, log, M.console_lines(proc)) end
+  M.render_debug(player, find(frame, "mp_debug"), proc)
   local btn = find(frame, "mp_scroll_end")
   if btn then btn.toggled = M.following(player) end
   -- while following, keep pinning the view to the bottom; a single scroll can
   -- land short if the pane hadn't finished laying out new rows
   if M.following(player) then M.request_scroll(player) end
+end
+
+---------------------------------------------------------------------------
+-- Debug pane: the live input and output signals, and the program's variables
+-- while it is paused (or stopped on an error). Read-only. Redrawn only when
+-- what it shows changes; the variables only when the program has moved.
+---------------------------------------------------------------------------
+
+local MAX_VALUE = 160 -- characters of a variable's value shown
+
+local function sorted_signals(list)
+  table.sort(list, function(a, b) return a[1] < b[1] end)
+  return list
+end
+
+local function input_list(entity, connector)
+  local r = {}
+  for _, s in ipairs(entity.get_signals(connector) or {}) do
+    r[#r + 1] = { vm_mod.signal_key(s.signal), s.signal, s.count }
+  end
+  return sorted_signals(r)
+end
+
+local function output_list(vm, wire)
+  local r = {}
+  for key, value in pairs(vm.outputs[wire] or {}) do
+    local sig = vm.out_signals[key]
+    if sig then r[#r + 1] = { key, sig, value } end
+  end
+  return sorted_signals(r)
+end
+
+local function value_text(v)
+  local ok, text = pcall(V.repr, v)
+  V.ops = 0
+  text = ok and text or "?"
+  text = text:gsub("\n", " ")
+  if #text > MAX_VALUE then text = text:sub(1, MAX_VALUE) .. "..." end
+  return text
+end
+
+-- name = value lines for the globals and each open function call (innermost first).
+local function variable_lines(vm)
+  local out = {}
+  local function add(prefix, names, values)
+    local rows = {}
+    for slot, name in pairs(names) do
+      local v = values[slot]
+      if v ~= nil and not (type(v) == "table" and v.t == "func") then
+        rows[#rows + 1] = { name, v }
+      end
+    end
+    table.sort(rows, function(a, b) return a[1] < b[1] end)
+    for _, r in ipairs(rows) do out[#out + 1] = prefix .. r[1] .. " = " .. value_text(r[2]) end
+    return #rows
+  end
+  for i = #vm.frames, 1, -1 do
+    local f = vm.frames[i]
+    local fn = vm.functions[f.fi]
+    if fn then
+      out[#out + 1] = "in " .. tostring(fn.name) .. "():"
+      if add("  ", fn.local_names or {}, f.locals or {}) == 0 then out[#out + 1] = "  (none yet)" end
+    end
+  end
+  if #vm.frames > 0 then out[#out + 1] = "globals:" end
+  if add("  ", vm.var_names or {}, vm.vars or {}) == 0 then out[#out + 1] = "  (none yet)" end
+  return out
+end
+
+-- A wire's signals as slot tiles, like the game's circuit network windows:
+-- the wire's colour, the signal's icon, the value in the corner, the name as tooltip.
+local SLOT_STYLE = { red = "red_circuit_network_content_slot", green = "green_circuit_network_content_slot" }
+local SPRITE_TYPE = { virtual = "virtual-signal" }
+
+local function tile_specs(wire, list)
+  local r = {}
+  for _, s in ipairs(list) do
+    local key, sig, value = s[1], s[2], s[3]
+    local path = (SPRITE_TYPE[sig.type] or sig.type or "item") .. "/" .. sig.name
+    if not helpers.is_valid_sprite_path(path) then path = "utility/questionmark" end
+    r[#r + 1] = { wire = wire, sprite = path, number = value,
+      tip = signals.name_of(key, sig) .. " = " .. string.format("%d", value) }
+  end
+  return r
+end
+
+function M.render_debug(player, pane, proc)
+  if not pane then return end
+  local vm, entity = proc.vm, proc.entity
+  -- what to show: { "h", heading } | { "tiles", specs } | { "line", text }
+  local out = {}
+  local function tiles(heading, red, green)
+    out[#out + 1] = { "h", heading }
+    -- one block of tiles per wire, red above green
+    if #red > 0 then out[#out + 1] = { "tiles", tile_specs("red", red) } end
+    if #green > 0 then out[#out + 1] = { "tiles", tile_specs("green", green) } end
+    if #red + #green == 0 then out[#out + 1] = { "line", "(nothing)" } end
+  end
+  if entity and entity.valid then
+    tiles("Inputs", input_list(entity, defines.wire_connector_id.combinator_input_red),
+      input_list(entity, defines.wire_connector_id.combinator_input_green))
+  end
+  tiles("Outputs", vm and output_list(vm, "red") or {}, vm and output_list(vm, "green") or {})
+  local t = pane.tags or {}
+  if vm and (vm.paused or vm.status == "error") then
+    -- the variables only change while the program runs: work them out once per stop
+    local vkey = tostring(vm.paused_at) .. ":" .. tostring(vm.cur) .. ":" .. vm.status .. ":" .. tostring(vm.pc)
+    if t.vkey ~= vkey or not t.vlines then
+      t.vkey, t.vlines = vkey, variable_lines(vm)
+    end
+    out[#out + 1] = { "h", "Variables" }
+    for _, l in ipairs(t.vlines) do out[#out + 1] = { "line", l } end
+  else
+    t.vkey, t.vlines = nil, nil
+  end
+  -- redraw only when something changed
+  local parts = {}
+  for _, e in ipairs(out) do
+    if e[1] == "tiles" then
+      for _, s in ipairs(e[2]) do parts[#parts + 1] = s.wire .. s.sprite .. s.number end
+    else
+      parts[#parts + 1] = e[1] .. e[2]
+    end
+  end
+  local key = table.concat(parts, "\n")
+  if t.key == key then pane.tags = t return end
+  t.key = key
+  pane.clear()
+  local first = true
+  for _, e in ipairs(out) do
+    if e[1] == "h" then
+      local h = pane.add({ type = "label", caption = e[2], style = "macroprocessor_log_heading" })
+      if not first then h.style.top_margin = 12 end -- space between sections
+      h.style.bottom_margin = 2
+      first = false
+    elseif e[1] == "line" then
+      pane.add({ type = "label", caption = e[2], style = "macroprocessor_debug_line" })
+    else
+      local grid = pane.add({ type = "table", column_count = 4 })
+      grid.style.horizontal_spacing = 0
+      grid.style.vertical_spacing = 0
+      grid.style.bottom_margin = 6 -- space between the red and the green wire's tiles
+      for _, s in ipairs(e[2]) do
+        grid.add({ type = "sprite-button", style = SLOT_STYLE[s.wire], sprite = s.sprite, number = s.number,
+          tooltip = s.tip })
+      end
+    end
+  end
+  pane.tags = t
 end
 
 -- Appends new lines as labels; rebuilds only after cls() or a different log.
@@ -480,18 +694,21 @@ function M.on_text_changed(player, element)
   local old = storage.editor_prev[player.index] or ""
   local new = element.text
   local text, caret = M.edit_assist(old, new)
+  local pre = common_prefix(old, new)
+  local suf = common_suffix(old, new, math.min(#old, #new) - pre)
   if text then
     element.text = text
     element.select(caret + 1, caret)
   else
-    -- the caret is after what was typed
-    local pre = common_prefix(old, new)
-    caret = #new - common_suffix(old, new, math.min(#old, #new) - pre)
+    caret = #new - suf -- the caret is after what was typed
   end
   storage.editor_prev[player.index] = element.text
+  local proc = open_proc(player)
+  local moved = proc and M.shift_breakpoints(proc, old, pre, old:sub(pre + 1, #old - suf), new:sub(pre + 1, #new - suf))
   local gutter = el_(player, "mp_gutter")
   if gutter then
-    M.fit_code(element, gutter)
+    M.fit_code(element, gutter, proc)
+    if moved then M.redraw_gutter(player) end
     M.scroll_editor_to(player, select(2, element.text:sub(1, caret):gsub("\n", "")) + 1)
   end
   M.refresh_title(player)
@@ -738,11 +955,16 @@ end
 function M.set_source_text(player, text)
   local code = el(player, "mp_code")
   if not code then return end
+  local proc = open_proc(player)
+  if proc and code.text ~= text then proc.breakpoints = nil end -- another program: its lines differ
   code.text = text
   storage.editor_prev = storage.editor_prev or {}
   storage.editor_prev[player.index] = text
   local gutter = el(player, "mp_gutter")
-  if gutter then M.fit_code(code, gutter) end
+  if gutter then
+    M.fit_code(code, gutter, proc)
+    M.redraw_gutter(player)
+  end
   M.refresh_title(player)
 end
 

@@ -17,8 +17,9 @@ Date: 2026-12-13
       Macroprocessor run, pause, stop and reset signals on the input. Pause freezes the program, its
       outputs and its timers, and Run carries on.
     - Editor with line numbers, the paused or failed line marked, auto-indent, a console for print()
-      output (with follow and clear buttons), and a command line that runs one line
-      against the live inputs. help() and help(name) explain every builtin.
+      output (with follow and clear buttons), a Step button, breakpoints (click a line number, or
+      breakpoint()), a Debug pane with the inputs, the outputs and (while paused) the variables, and
+      a command line that runs one line against the live inputs. help() and help(name) explain every builtin.
     - Library sidebar: save programs by name and load them into any processor. Shared by the force and
       saved with the map. A processor remembers which library program it was loaded from.
     - Programs are kept in blueprints, copy/paste, clones, undo and death ghosts, together with whether

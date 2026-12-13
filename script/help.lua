@@ -26,7 +26,7 @@ help(list), help(f), help(for) ...
 ## Builtins
   print len range abs min max sum sorted reversed enumerate zip any all
   list tuple dict set str int float bool round divmod pow type repr
-  format tick halt clear cls help
+  format tick halt breakpoint clear cls help
 
 ## Waiting
   wait(n)                            see help(wait)
@@ -188,11 +188,21 @@ The editor's buttons and the Macroprocessor signals of the same names
   stop     end it, clear its outputs; Run starts again from the top
   reset    stop, then run: from the top with variables and outputs cleared
 
+The editor also has Step (button only): run a paused program up to its
+next line and pause again. Click a line number to set a breakpoint there:
+the program pauses just before it runs that line (or call breakpoint()).
+The Debug pane on the right shows the inputs, the outputs, and the
+variables while the program is paused.
+
 A signal acts on the tick it turns non-zero; holding it does nothing more.
 If several turn on in the same tick, only the strongest acts: reset, then
 stop, then pause, then run. Whole-wire reads (input, for x in input) leave
 these signals out.]],
   halt = "halt(): end the program. Outputs keep their values. Press Run to start it again.",
+  breakpoint = [[
+breakpoint(): pause the program here, like a click on the line's number
+in the editor. The Debug pane then shows its variables; Step and Run carry
+on. Does nothing in the console.]],
   print = [[
 ## print(x, ..., sep=" ", end="\n")
 Write to the console, prefixed with the game tick. With end="", the next

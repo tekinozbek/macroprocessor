@@ -553,10 +553,29 @@ local function step(proc, unit, entity, now, budget)
     return
   end
   local host = get_host(unit, entity)
+  vm.breakpoints = proc.breakpoints
   vm_mod.wake(vm, now, host, budget)
   if vm.status == "running" then vm_mod.run(vm, host, budget) end
   -- ran off the end or called halt() (an error logs its own line)
   if vm.status == "halted" then vm_mod.log(vm, vm_mod.stamp(now) .. " finished") end
+  if vm.stepped then -- a Step reached the next line, or a breakpoint was hit
+    local hit = vm.hit_break
+    vm.hit_break = nil
+    vm_mod.pause(vm, now)
+    if hit then vm_mod.log(vm, vm_mod.stamp(now) .. " paused at the breakpoint on line " .. hit) end
+  end
+end
+
+-- step() for one processor, turning a Lua error into a program error.
+local function step_safely(proc, unit, entity, now, budget)
+  local ok, e = pcall(step, proc, unit, entity, now, budget)
+  local vm = proc.vm
+  if not ok and vm then
+    vm.status = "error"
+    vm.error = "internal: " .. tostring(e)
+    vm_mod.log(vm, vm_mod.stamp(now) .. " error: " .. vm.error)
+  end
+  if vm then flush(proc) end
 end
 
 local function on_tick(event)
@@ -566,14 +585,7 @@ local function on_tick(event)
     local entity = proc.entity
     if entity.valid then
       circuit_control(proc, entity)
-      local ok, e = pcall(step, proc, unit, entity, now, budget)
-      local vm = proc.vm
-      if not ok and vm then
-        vm.status = "error"
-        vm.error = "internal: " .. tostring(e)
-        vm_mod.log(vm, vm_mod.stamp(now) .. " error: " .. vm.error)
-      end
-      if vm then flush(proc) end
+      step_safely(proc, unit, entity, now, budget)
     end
   end
 
@@ -637,6 +649,7 @@ local function run_console(proc, line)
     return
   end
   local scratch = vm_mod.new(prog)
+  scratch.no_break = true -- breakpoint() does nothing in the console
   scratch.log = gui.console_lines(proc) -- prints and cls() act on the real console
   vm_mod.run(scratch, get_host(proc.entity.unit_number, proc.entity), CONSOLE_BUDGET)
   if scratch.status == "running" then
@@ -853,7 +866,7 @@ local function on_gui_click(event)
     return
   end
   if not proc then return end
-  if action == "select_line" then return gui.show_current_line(player, proc, true) end
+  if action == "breakpoint" then return gui.toggle_breakpoint(player, el.tags.line) end
   if action == "clear_console" then
     vm_mod.clear_log(gui.console_lines(proc))
     return gui.refresh(player, proc)
@@ -877,6 +890,20 @@ local function on_gui_click(event)
   elseif action == "pause" then
     save_draft(player)
     pause_program(proc)
+  elseif action == "step" then
+    -- paused: run to the next line and pause again; running: pause; otherwise
+    -- (stopped, finished, failed, or the code was edited) start paused at the top
+    local same = text == proc.source and not proc.compile_error
+    if same and is_paused(proc) then
+      proc.draft = nil
+      vm_mod.step(proc.vm, game.tick)
+      step_safely(proc, unit, proc.entity, game.tick, settings.global["macroprocessor-instructions-per-tick"].value)
+    elseif same and is_running(proc) then
+      pause_program(proc)
+    else
+      start_program(proc, text)
+      if proc.vm then pause_program(proc) end
+    end
   elseif action == "stop" then
     save_draft(player)
     stop_program(proc)

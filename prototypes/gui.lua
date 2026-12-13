@@ -12,7 +12,7 @@ for _, kind in ipairs({ "add", "rename", "delete", "follow", "clear" }) do
     size = 32, flags = { "gui-icon" },
   } })
 end
-for _, kind in ipairs({ "run", "pause", "stop", "reset" }) do
+for _, kind in ipairs({ "run", "pause", "step", "stop", "reset" }) do
   data:extend({ {
     type = "sprite", name = "macroprocessor-media-" .. kind,
     filename = "__macroprocessor__/graphics/icons/media-" .. kind .. ".png",
@@ -53,7 +53,7 @@ styles.macroprocessor_gutter_label = {
   parent = "label",
   font = "macroprocessor-mono",
   font_color = { 140, 140, 140 },
-  rich_text_setting = "disabled",
+  rich_text_setting = "enabled", -- the breakpoint dot and the paused / error mark are coloured
   horizontal_align = "right",
   single_line = true,
   padding = 0,
@@ -83,6 +83,23 @@ styles.macroprocessor_log_heading = {
   type = "label_style",
   parent = "macroprocessor_log_line",
   font_color = { 255, 230, 192 },
+}
+
+-- Debug pane (right of the editor)
+styles.macroprocessor_debug_pane = {
+  type = "scroll_pane_style",
+  parent = "deep_scroll_pane",
+  padding = 4,
+  vertical_flow_style = { type = "vertical_flow_style", vertical_spacing = 0 },
+}
+
+-- Debug pane lines: like console lines, with signal icons
+styles.macroprocessor_debug_line = {
+  type = "label_style",
+  parent = "label",
+  rich_text_setting = "enabled",
+  single_line = false,
+  width = 200 - 16 - 8 - 12, -- the Debug pane's width, less its padding and scroll bar
 }
 
 styles.macroprocessor_console_textfield = {

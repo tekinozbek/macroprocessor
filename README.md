@@ -33,7 +33,8 @@ while True:
   Macroprocessor signals of the same names on the input. Pause freezes the program, its outputs and
   its timers; Run carries on.
 - The editor has line numbers, marks the line a paused or failed program is on, and has
-  auto-indent and a console. The console shows `print()` output and has a command
+  auto-indent, a console, a Step button, breakpoints and a Debug pane with the signals and variables.
+  The console shows `print()` output and has a command
   line that runs one line against the live inputs. `help()` and `help(name)` explain every builtin.
 - Each processor runs a fixed number of steps per tick (a map setting), so one processor can't
   stall the game. All state lives in the save, and a running program carries on after loading.

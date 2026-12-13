@@ -461,6 +461,15 @@ run_inner = function(vm, host, budget)
   local locals = frame and frame.locals
   local ctx = make_ctx(vm, host)
   local executed = 0
+  -- Step and breakpoints: stop when the source line changes to a different line
+  -- than vm.step_line (see M.step), or to a line in vm.breakpoints (a set of
+  -- line numbers), before running it. vm.stepped is then set (vm.hit_break = the
+  -- breakpoint's line) and the VM is still "running" for the host to pause.
+  local step_line, lines = vm.step_line, vm.lines
+  local bp = vm.breakpoints
+  if bp and next(bp) == nil then bp = nil end
+  local watch = step_line or bp
+  local last = watch and lines[vm.cur or 0]
 
   local function err_out(msg)
     vm.sp = sp
@@ -476,6 +485,21 @@ run_inner = function(vm, host, budget)
     if w > 0 then
       executed = executed + floor(w / 4)
       V.ops = 0
+    end
+    if watch then
+      local ln = lines[pc]
+      if ln and ln ~= last then
+        if bp and bp[ln] then
+          vm.step_line, vm.stepped, vm.hit_break = nil, true, ln
+          vm.cur = pc
+          break
+        elseif step_line and ln ~= step_line then
+          vm.step_line, vm.stepped = nil, true
+          vm.cur = pc
+          break
+        end
+        last = ln
+      end
     end
     vm.cur = pc
     local ins = code[pc]
@@ -1207,6 +1231,13 @@ run_inner = function(vm, host, budget)
         vm.wake_tick = nil
         break
       end
+    elseif op == "BREAK" then -- breakpoint(): stop here for the host to pause
+      pc = pc + 1
+      if not vm.no_break then
+        vm.stepped, vm.hit_break = true, lines[pc - 1] or 0
+        vm.cur = pc
+        break
+      end
     elseif op == "HALT" then
       vm.status = "halted"
       pc = pc + 1
@@ -1395,6 +1426,17 @@ function M.pause(vm, now)
   if vm.paused or (vm.status ~= "running" and vm.status ~= "waiting") then return false end
   vm.paused = true
   vm.paused_at = now
+  vm.step_line, vm.stepped = nil, nil
+  return true
+end
+
+-- Step: resume a paused VM until it reaches another source line. run() stops
+-- there with vm.stepped set; the host then pauses it again (M.pause). The
+-- step can span ticks when the line waits.
+function M.step(vm, now)
+  if not vm.paused then return false end
+  M.resume(vm, now)
+  vm.step_line = vm.lines[vm.pc] or 0
   return true
 end
 
@@ -1402,6 +1444,7 @@ function M.resume(vm, now)
   if not vm.paused then return false end
   local d = now - (vm.paused_at or now)
   vm.paused, vm.paused_at = nil, nil
+  vm.step_line, vm.stepped = nil, nil
   if d > 0 then
     if vm.wake_tick then vm.wake_tick = vm.wake_tick + d end
     if vm.wait and vm.wait.deadline then vm.wait.deadline = vm.wait.deadline + d end

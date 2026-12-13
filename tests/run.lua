@@ -1417,5 +1417,100 @@ test("pause and resume", function()
   eq(vm_mod.resume(done, 5), false)
 end)
 
+test("step", function()
+  local src = "x = 1\ny = 2\ndef f(a):\n    b = a * 2\n    return b\nz = f(y)\nwait(5)\nprint(z)"
+  local prog = assert(compiler.compile(src, resolve))
+  local v = vm_mod.new(prog)
+  local h = make_host()
+  h.now = 0
+  assert(vm_mod.pause(v, 0))
+  -- like the host: step, run, pause again when the step reached the next line
+  local function step(t)
+    h.now = t
+    if v.paused then assert(vm_mod.step(v, t)) end
+    vm_mod.wake(v, t, h)
+    if v.status == "running" then vm_mod.run(v, h, 1000) end
+    if v.stepped then vm_mod.pause(v, t) end
+    return v.lines[v.cur or v.pc]
+  end
+  eq(v.lines[v.pc], 1)
+  eq(step(0), 2); eq(v.vars[1], 1); eq(v.vars[2], nil); eq(v.paused, true)
+  eq(step(0), 6)
+  eq(step(0), 4) -- into f()
+  eq(#v.frames, 1)
+  eq(step(0), 5)
+  eq(step(0), 6) -- back to store z
+  eq(step(0), 7)
+  -- a step over wait(5) takes the 5 ticks
+  eq(step(1), 7); eq(v.paused, nil); eq(v.status, "waiting")
+  for t = 2, 5 do step(t) end
+  eq(v.paused, nil)
+  eq(step(6), 8); eq(v.paused, true)
+  step(6) -- the last line: runs off the end
+  eq(v.status, "halted")
+  eq(v.log[#v.log], "[6] 4")
+  -- Run after a step carries on freely
+  local v2 = vm_mod.new(prog)
+  assert(vm_mod.pause(v2, 0))
+  assert(vm_mod.step(v2, 0))
+  vm_mod.pause(v2, 0)
+  assert(vm_mod.resume(v2, 0))
+  eq(v2.step_line, nil)
+end)
+
+test("breakpoints", function()
+  local src = "x = 0\nwhile x < 3:\n    x += 1\n    y = x\nbreakpoint()\nprint(x)"
+  local prog = assert(compiler.compile(src, resolve))
+  local v = vm_mod.new(prog)
+  local h = make_host()
+  v.breakpoints = { [4] = true }
+  -- like the host: run, and pause when stopped at a breakpoint
+  local function go()
+    if v.paused then assert(vm_mod.resume(v, 0)) end
+    vm_mod.run(v, h, 1000)
+    local hit = v.hit_break
+    if v.stepped then v.hit_break = nil; vm_mod.pause(v, 0) end
+    return hit
+  end
+  -- pauses before line 4 runs, each time round the loop
+  for i = 1, 3 do
+    eq(go(), 4); eq(v.paused, true); eq(v.vars[1], i); eq(v.vars[2], i > 1 and i - 1 or nil)
+  end
+  -- breakpoint() pauses after it, on its own line
+  eq(go(), 5); eq(v.paused, true)
+  go()
+  eq(v.status, "halted")
+  eq(v.log[#v.log], "[0] 3")
+  -- breakpoint() takes no arguments, and does nothing where no_break is set (the console)
+  compile_err("breakpoint(1)", "takes no arguments")
+  local c = vm_mod.new(assert(compiler.compile("breakpoint()\nprint(1)", resolve)))
+  c.no_break = true
+  vm_mod.run(c, h, 1000)
+  eq(c.status, "halted")
+end)
+
+test("breakpoints follow edits", function()
+  local gui = require("script.gui")
+  local function shift(bps, old, new)
+    local pre = 0
+    while pre < math.min(#old, #new) and old:byte(pre + 1) == new:byte(pre + 1) do pre = pre + 1 end
+    local suf = 0
+    while suf < math.min(#old, #new) - pre and old:byte(#old - suf) == new:byte(#new - suf) do suf = suf + 1 end
+    local proc = { breakpoints = bps }
+    gui.shift_breakpoints(proc, old, pre, old:sub(pre + 1, #old - suf), new:sub(pre + 1, #new - suf))
+    local r = {}
+    for l in pairs(proc.breakpoints) do r[#r + 1] = l end
+    table.sort(r)
+    return table.concat(r, ",")
+  end
+  local t = "a\nb\nc\nd\n"
+  eq(shift({ [2] = true, [4] = true }, t, "a\nX\nb\nc\nd\n"), "3,5")     -- a line added above
+  eq(shift({ [2] = true, [4] = true }, t, "a\nc\nd\n"), "3")             -- line 2 deleted
+  eq(shift({ [2] = true, [4] = true }, t, "a\nbc\nd\n"), "2,3")          -- lines 2 and 3 joined
+  eq(shift({ [2] = true }, t, "a\nb\nc\nd\ne\n"), "2")                 -- added below
+  eq(shift({ [2] = true }, t, "a\nbb\nc\nd\n"), "2")                    -- edited in place
+  eq(shift({ [1] = true, [3] = true }, t, "a\nb\nc\n\nd\n"), "1,3")     -- Enter at the end of line 3
+end)
+
 print(string.format("%d passed, %d failed", passed, failed))
 if failed > 0 then os.exit(1) end
