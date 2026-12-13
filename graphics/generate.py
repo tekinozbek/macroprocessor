@@ -7,6 +7,9 @@ instead (blender/compose.py --install, see blender/README.md).
 Outputs:
   icons/signal-{run,stop,pause,reset}.png  control signal icons (120x64 with mipmaps)
   icons/tool-{add,rename,delete}.png 32x32 light glyphs for the editor's Programs sidebar buttons
+  icons/tool-{follow,clear}.png      32x32 light glyphs for the console's buttons
+  icons/media-{run,pause,stop,reset}.png  32x32 light glyphs for the Run / Pause / Stop / Reset
+                                     buttons: the control signals' glyphs without the tile
   ../thumbnail.png                   288x288 mod portal thumbnail, scaled from ../thumbnail.webp
                                      (or SOURCE); skipped if the source is missing
 """
@@ -105,6 +108,30 @@ def tool_icon(kind):
         d.polygon([(9 * S, 11 * S), (23 * S, 11 * S), (21 * S, 28 * S), (11 * S, 28 * S)], fill=ink)
         for x in (13, 16, 19):                                              # slots
             d.rectangle([x * S - S // 2, 14 * S, x * S + S // 2, 25 * S], fill=(0, 0, 0, 0))
+    elif kind == "follow":
+        # arrow down onto a bar: the console follows the newest line
+        d.rectangle([14 * S, 4 * S, 18 * S - 1, 17 * S], fill=ink)                     # shaft
+        d.polygon([(7 * S, 15 * S), (25 * S, 15 * S), (16 * S, 24 * S)], fill=ink)    # head
+        d.rectangle([6 * S, 25 * S, 26 * S - 1, 28 * S - 1], fill=ink)                 # bar
+    elif kind == "clear":
+        # lines of text, struck out by a cross
+        for y in (7, 13, 19, 25):
+            d.rectangle([4 * S, y * S, (17 if y > 16 else 28) * S - 1, (y + 2) * S], fill=ink)
+        w = 3 * S
+        d.line([(20 * S, 17 * S), (28 * S, 27 * S)], fill=ink, width=w)
+        d.line([(28 * S, 17 * S), (20 * S, 27 * S)], fill=ink, width=w)
+    return img.resize((32, 32), Image.LANCZOS)
+
+
+def media_icon(kind):
+    """32x32 light glyph for the editor's Run / Pause / Stop / Reset buttons: the same glyph as the
+    matching control signal (_signal_glyph), without its green tile, so the buttons and the
+    circuit signals match. Tool buttons invert it when they are disabled."""
+    S = 4
+    mask = _signal_glyph(kind, S)  # 64*S, the glyph about 24..30 units across
+    mask = mask.crop((10 * S, 10 * S, 54 * S, 54 * S))  # 44 units around the centre
+    img = Image.new("RGBA", mask.size, (240, 240, 240, 255))
+    img.putalpha(mask)
     return img.resize((32, 32), Image.LANCZOS)
 
 
@@ -141,7 +168,9 @@ def main():
     os.makedirs(os.path.join(HERE, "icons"), exist_ok=True)
     for kind in ("run", "stop", "pause", "reset"):
         signal_icon(kind).save(os.path.join(HERE, "icons", "signal-" + kind + ".png"), optimize=True)
-    for kind in ("add", "rename", "delete"):
+    for kind in ("run", "pause", "stop", "reset"):
+        media_icon(kind).save(os.path.join(HERE, "icons", "media-" + kind + ".png"), optimize=True)
+    for kind in ("add", "rename", "delete", "follow", "clear"):
         tool_icon(kind).save(os.path.join(HERE, "icons", "tool-" + kind + ".png"), optimize=True)
     save_thumbnail()
 

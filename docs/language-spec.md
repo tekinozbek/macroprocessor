@@ -10,12 +10,13 @@ leading spaces removes one level, and tab characters (from pasted text, say) bec
 
 The console under the editor runs one line at a time against the live inputs, for example `help()`,
 `input.red.A * 2` or `sorted(input)`. A bare expression shows its `repr`, like the Python REPL. The
-console keeps its last 200 lines across Run, Stop and compile errors, and only `cls()` empties it.
-Lines are prefixed with the game tick. Help text is wrapped to 80 columns. The console is as tall as
+console keeps its last 200 lines across Run, Stop and compile errors, and only `cls()` or the
+Clear button empties it. Lines are prefixed with the game tick. The program's own lines say when it
+started, paused, resumed, stopped, finished (ran off the end or called `halt()`) or failed. Help text is wrapped to 80 columns. The console is as tall as
 the program editor.
 
-The console follows new lines while the Scroll to end button shows pressed, which it does when the
-editor opens. Click it to stop following so you can scroll back, and click it again to follow.
+The console follows new lines while the follow button (the arrow above the console) shows pressed,
+which it does when the editor opens. Click it to stop following so you can scroll back, and click it again to follow.
 Factorio doesn't report the scroll position or scroll events, so following can't turn itself off
 when you scroll.
 
@@ -288,9 +289,17 @@ else:
     print(f"{sig} reached {v}")
 ```
 
+The editor numbers its lines. When the program is paused, or has stopped on an error or a compile
+error, its line number is marked with a ▶ (yellow for paused, red for an error), as long as the editor still shows the code that ran. Click the marked number to scroll back
+to it. The code box grows with the text and the editor scrolls
+around it, so the numbers and the code always scroll together. After an edit it scrolls to the
+edited line. Factorio doesn't tell mods where the caret is, so moving the caret with the arrow keys
+past the edge doesn't scroll; use the mouse wheel or the scroll bar.
+
 ### 6.2 Circuit control
 
-The editor has Run, Pause, Stop and Reset buttons, and the mod adds four signals of the same names
+The editor has Run, Pause, Stop and Reset buttons (with the same ▶ ❚❚ ■ ↻ symbols as the signals),
+and the mod adds four signals of the same names
 (Macroprocessor run, pause, stop and reset, in the Signals tab). They work like a media player. On
 the input wires, each signal acts on the tick it turns non-zero. Holding it does nothing more, so
 the editor's buttons still work while one is held. A signal that is
@@ -309,6 +318,9 @@ undo doesn't count. It has to turn off and on again.
 - reset: stop, then run. The program restarts from the top with variables and outputs cleared, even
   if it is running or paused.
 
+The buttons grey out when they would do nothing: Run while the editor's code is already running,
+Pause unless the program is running, and Stop once it is stopped.
+
 If several turn on in the same tick, only the strongest acts: reset, then stop, then pause, then
 run. They are handled before the program runs that tick. The signals act on the last program that
 was run (text still being edited is kept as a draft), while the buttons use the editor's text. Whole-wire reads (`input`,
@@ -321,7 +333,9 @@ save. The programs are shared by every player on the same force: teammates see e
 programs, other forces don't.
 
 Click a name to load that program into the editor. It stays highlighted, and its name shows in the
-"Program: name" line above the code. The running program doesn't change until you press Run.
+"Program: name" line above the code, with a dot after the name while the editor text differs from
+the saved copy. The running program doesn't change until you press Run. Short notes (saved,
+loaded, deleted, ...) show to the left of Save and fade after a few seconds.
 
 - Save (to the right of that line) writes the editor text back to the loaded program, or asks for a
   name if none is loaded.
@@ -330,7 +344,7 @@ Click a name to load that program into the editor. It stays highlighted, and its
 
 Some actions ask you to repeat them. Loading over editor text that was neither run nor saved needs
 a second click on the name. Saving a new program over a different one with the same name needs a
-second Enter. Delete needs a second click.
+second Enter. Delete turns into a red "Delete?" button, and clicking that deletes the program.
 
 Names can be up to 40 characters, and a force can keep 500 programs. When forces merge, their
 libraries merge too. If a name clashes and the text differs, the incoming program is kept as

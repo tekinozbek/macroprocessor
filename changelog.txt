@@ -16,7 +16,8 @@ Date: 2026-12-13
     - Run, Pause, Stop and Reset like a media player, from the editor's buttons or from the
       Macroprocessor run, pause, stop and reset signals on the input. Pause freezes the program, its
       outputs and its timers, and Run carries on.
-    - Editor with auto-indent, a console for print() output, and a command line that runs one line
+    - Editor with line numbers, the paused or failed line marked, auto-indent, a console for print()
+      output (with follow and clear buttons), and a command line that runs one line
       against the live inputs. help() and help(name) explain every builtin.
     - Library sidebar: save programs by name and load them into any processor. Shared by the force and
       saved with the map. A processor remembers which library program it was loaded from.
@@ -27,4 +28,5 @@ Date: 2026-12-13
       loading, and they run the same on every multiplayer client.
   Graphics:
     - A 3D model of the Macroprocessor (a terminal with a screen, keyboard and nixie tubes) and its
-      icon, icons for the run, pause, stop and reset signals, and the Library buttons.
+      icon, icons for the run, pause, stop and reset signals and the matching editor buttons, and the Library
+      and console buttons.

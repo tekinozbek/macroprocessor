@@ -1,4 +1,5 @@
--- Minimal code editor: source text box, Run / Stop, status line and log.
+-- Code editor: Library sidebar, source text box with line numbers,
+-- Run / Pause / Stop / Reset, status line and console.
 -- Open editors: storage.open_guis[player_index] = unit_number
 
 local vm_mod = require("script.vm")
@@ -7,6 +8,9 @@ local library = require("script.library")
 local M = {}
 
 local FRAME = "macroprocessor_editor"
+local GUTTER_WIDTH, GUTTER_TOP = 44, 4
+local LINE_HEIGHT, CHAR_WIDTH -- set below
+local icon_button, el_ -- defined below
 
 local function find(frame, name)
   local function walk(el)
@@ -30,6 +34,7 @@ function M.close(player)
   storage.open_guis[player.index] = nil
   if storage.editor_prev then storage.editor_prev[player.index] = nil end
   if storage.console_follow then storage.console_follow[player.index] = nil end
+  if storage.pending_editor_scroll then storage.pending_editor_scroll[player.index] = nil end
 end
 
 function M.open(player, unit, proc)
@@ -60,32 +65,46 @@ function M.open(player, unit, proc)
     style = "caption_label" })
   local pgap = phead.add({ type = "empty-widget" })
   pgap.style.horizontally_stretchable = true
+  -- short notes from the Library (saved, loaded, ...) that fade after a few seconds
+  local note = phead.add({ type = "label", name = "mp_note", caption = "" })
+  note.style.maximal_width = 440
+  note.style.right_margin = 8
   local save = phead.add({ type = "button", name = "mp_lib_save", caption = { "macroprocessor.lib-save" },
     tags = { mp_action = "lib_save" }, tooltip = { "macroprocessor.lib-save-tooltip" } })
   save.style.minimal_width = 0
   save.style.height = 28
-  local code = inner.add({ type = "text-box", name = "mp_code", text = proc.draft or proc.source or "", style = "macroprocessor_code_textbox" })
+  -- line numbers and code side by side in one scroll pane, so they scroll together
+  local pane = inner.add({ type = "scroll-pane", name = "mp_editor", style = "macroprocessor_editor_pane",
+    horizontal_scroll_policy = "auto", vertical_scroll_policy = "auto-and-reserve-space" })
+  local erow = pane.add({ type = "flow", direction = "horizontal" })
+  erow.style.horizontal_spacing = 0
+  local gutter = erow.add({ type = "flow", name = "mp_gutter", direction = "vertical",
+    style = "macroprocessor_gutter" })
+  gutter.style.top_padding = GUTTER_TOP
+  gutter.style.width = GUTTER_WIDTH
+  local code = erow.add({ type = "text-box", name = "mp_code", text = proc.draft or proc.source or "",
+    style = "macroprocessor_code_textbox" })
   code.word_wrap = false
+  M.fit_code(code, gutter)
 
   local row = inner.add({ type = "flow", direction = "horizontal" })
   row.style.vertical_align = "center"
   row.style.top_margin = 8
   row.style.horizontal_spacing = 4
-  -- media-player controls: Run (or carry on), Pause, Stop, Reset (stop, then run)
-  for _, b in ipairs({ { "run", "green_button" }, { "pause" }, { "stop", "red_button" }, { "reset" } }) do
-    local btn = row.add({ type = "button", caption = { "macroprocessor." .. b[1] }, style = b[2] or "button",
-      tags = { mp_action = b[1] }, tooltip = { "macroprocessor." .. b[1] .. "-tooltip" } })
-    btn.style.minimal_width = 72
+  -- media-player controls: Run (or carry on), Pause, Stop, Reset (stop, then run),
+  -- drawn with the control signals' glyphs
+  for _, b in ipairs({ { "run", "tool_button_green" }, { "pause" }, { "stop", "tool_button_red" }, { "reset" } }) do
+    local btn = row.add({ type = "sprite-button", name = "mp_" .. b[1], sprite = "macroprocessor-media-" .. b[1],
+      style = b[2] or "tool_button", tags = { mp_action = b[1] },
+      tooltip = { "", "[font=default-bold]", { "macroprocessor." .. b[1] }, "[/font]\n",
+        { "macroprocessor." .. b[1] .. "-tooltip" } } })
+    btn.style.size = 32
+    btn.style.padding = 3
   end
   local status = row.add({ type = "label", name = "mp_status" })
   status.style.left_margin = 8
   status.style.single_line = false
-  status.style.maximal_width = 250
-  local gap = row.add({ type = "empty-widget" })
-  gap.style.horizontally_stretchable = true
-  row.add({ type = "button", name = "mp_scroll_end", caption = { "macroprocessor.scroll-to-end" },
-    tags = { mp_action = "scroll_end" },
-    tooltip = { "macroprocessor.scroll-to-end-tooltip" } })
+  status.style.maximal_width = 540
 
   local head = inner.add({ type = "flow", direction = "horizontal" })
   head.style.vertical_align = "center"
@@ -96,9 +115,21 @@ function M.open(player, unit, proc)
     horizontal_scroll_policy = "auto", vertical_scroll_policy = "auto-and-reserve-space" })
   storage.console_follow = storage.console_follow or {}
   storage.console_follow[player.index] = true
-  local cmd = inner.add({ type = "textfield", name = "mp_console_input", style = "macroprocessor_console_textfield",
+  -- prompt line, with the follow and clear buttons at its right end
+  local prompt = inner.add({ type = "flow", direction = "horizontal" })
+  prompt.style.top_margin = 4
+  prompt.style.horizontal_spacing = 4
+  prompt.style.vertical_align = "center"
+  local cmd = prompt.add({ type = "textfield", name = "mp_console_input", style = "macroprocessor_console_textfield",
     tooltip = { "macroprocessor.console-tooltip" } })
-  cmd.style.top_margin = 4
+  cmd.style.width = 720 - 2 * (28 + 4)
+  for _, b in ipairs({ { "mp_scroll_end", "follow", "scroll_end", "scroll-to-end-tooltip" },
+      { "mp_clear_console", "clear", "clear_console", "clear-console-tooltip" } }) do
+    local btn = prompt.add({ type = "sprite-button", name = b[1], sprite = "macroprocessor-tool-" .. b[2],
+      style = "tool_button", tags = { mp_action = b[3] }, tooltip = { "macroprocessor." .. b[4] } })
+    btn.style.size = 28
+    btn.style.padding = 2
+  end
 
   frame.force_auto_center()
   player.opened = frame
@@ -109,6 +140,130 @@ function M.open(player, unit, proc)
   M.refresh(player, proc)
   M.request_scroll(player)
   code.focus()
+end
+
+---------------------------------------------------------------------------
+-- Line numbers. The text box is sized to fit its text, so it never scrolls by
+-- itself: the scroll pane around it and the gutter does. Factorio has no
+-- caret or scroll API for text boxes, so after an edit the pane is scrolled to
+-- the edited line's number (see on_text_changed).
+---------------------------------------------------------------------------
+
+-- Measured in-game for the macroprocessor-mono font (size 14) at UI scale 1.
+LINE_HEIGHT = 20
+CHAR_WIDTH = 9
+local VIEW_W, VIEW_H = 720, 360 -- macroprocessor_editor_pane
+local SCROLLBAR = 12
+local PAD_H, PAD_V = 24, 8 -- the text box's padding plus room for the caret
+
+local function count_lines(text)
+  local n, longest = 0, 0
+  for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+    n = n + 1
+    local len = #line:gsub("[\128-\191]", "") -- characters, not UTF-8 bytes
+    if len > longest then longest = len end
+  end
+  return n, longest
+end
+
+local function line_caption(i, mark)
+  return (mark and "\226\150\182 " or "") .. tostring(i)
+end
+
+-- Size the text box to its text and give the gutter one number per line.
+function M.fit_code(code, gutter)
+  local n, longest = count_lines(code.text)
+  local h = math.max(VIEW_H - SCROLLBAR, n * LINE_HEIGHT + PAD_V)
+  local w = math.max(VIEW_W - GUTTER_WIDTH - SCROLLBAR, longest * CHAR_WIDTH + PAD_H)
+  code.style.height = h
+  code.style.width = w
+  local labels = gutter.children
+  for i = #labels + 1, n do
+    local l = gutter.add({ type = "label", caption = line_caption(i), style = "macroprocessor_gutter_label" })
+    l.style.width = GUTTER_WIDTH - 6
+    l.style.height = LINE_HEIGHT
+  end
+  for i = #labels, n + 1, -1 do labels[i].destroy() end
+  local t = gutter.tags
+  if t.mark and t.mark > n then gutter.tags = {} end
+end
+
+-- Mark line `line` (or none) in the gutter: "paused" or "error".
+local MARK_COLOR = { paused = { 255, 220, 90 }, error = { 255, 90, 80 } }
+local function mark_line(gutter, line, kind)
+  local t = gutter.tags
+  if t.mark == line and t.kind == kind then return false end
+  local labels = gutter.children
+  local old = t.mark and labels[t.mark]
+  if old then
+    old.caption = line_caption(t.mark)
+    old.style = "macroprocessor_gutter_label"
+    old.style.width = GUTTER_WIDTH - 6
+    old.style.height = LINE_HEIGHT
+    old.tooltip = ""
+    old.tags = {}
+  end
+  local new = line and labels[line]
+  if new then
+    new.caption = line_caption(line, true)
+    new.style.font_color = MARK_COLOR[kind]
+    -- clicking the marked number selects the line again (a click in the code replaces the selection)
+    new.tooltip = { "macroprocessor.marked-line-tooltip" }
+    new.tags = { mp_action = "select_line" }
+  end
+  gutter.tags = new and { mark = line, kind = kind } or {}
+  return new ~= nil
+end
+
+-- The source line a paused program, or one that stopped on an error, is at.
+-- nil when the editor text isn't the program that ran (the numbers would be off).
+function M.current_line(proc, text)
+  if text ~= proc.source then return nil end
+  if proc.compile_error then
+    local line = tonumber(proc.compile_error:match("^(%d+):"))
+    if line then return line, "error" end
+    return nil
+  end
+  local vm = proc.vm
+  if not vm then return nil end
+  if vm.status == "error" then return vm.lines[vm.pc], "error" end
+  if vm.paused then return vm.lines[vm.cur or vm.pc], "paused" end
+end
+
+-- Show the current line: mark its number in the gutter and scroll to it, once
+-- each time it changes (or again when the marked number is clicked).
+function M.show_current_line(player, proc, again)
+  local gutter, code = el_(player, "mp_gutter"), el_(player, "mp_code")
+  if not (gutter and code) then return end
+  local line, kind = M.current_line(proc, code.text)
+  if mark_line(gutter, line, kind) or (again and line) then
+    M.scroll_editor_to(player, line)
+  end
+end
+
+-- Bring a line into view on the next tick, after the layout has caught up.
+function M.scroll_editor_to(player, line)
+  storage.pending_editor_scroll = storage.pending_editor_scroll or {}
+  storage.pending_editor_scroll[player.index] = { at = game.tick + 1, line = line }
+end
+
+-- Grey out what does nothing right now: Run while the editor's program is
+-- already running, Pause unless it is running, Stop once it is stopped.
+function M.refresh_buttons(player, proc)
+  local text = M.source_text(player)
+  local vm = proc.vm
+  local same = text == proc.source and not proc.compile_error
+  local running = vm ~= nil and not vm.paused and (vm.status == "running" or vm.status == "waiting")
+  local enabled = {
+    run = not (same and running),
+    pause = running,
+    stop = vm ~= nil and not vm.stopped,
+    reset = true,
+  }
+  for k, on in pairs(enabled) do
+    local b = el_(player, "mp_" .. k)
+    if b and b.enabled ~= on then b.enabled = on end
+  end
 end
 
 function M.status_text(proc)
@@ -135,7 +290,7 @@ function M.status_text(proc)
       text = "[color=green]Running[/color] (waiting until tick " .. tostring(vm.wake_tick) .. ")"
     end
   elseif s == "halted" then
-    text = vm.stopped and "Stopped" or "Finished"
+    text = vm.stopped and "Stopped" or "[color=green]Finished[/color]"
   elseif s == "error" then
     text = "[color=red]Error: " .. tostring(vm.error) .. "[/color]"
   else
@@ -152,6 +307,10 @@ function M.refresh(player, proc)
   if not frame then return end
   local status = find(frame, "mp_status")
   if status then status.caption = M.status_text(proc) end
+  M.refresh_buttons(player, proc)
+  M.refresh_title(player)
+  M.fade_note(player)
+  M.show_current_line(player, proc)
   local log = find(frame, "mp_log")
   if log then M.render_console(player, log, M.console_lines(proc)) end
   local btn = find(frame, "mp_scroll_end")
@@ -214,6 +373,19 @@ function M.request_scroll(player)
 end
 
 function M.run_pending_scrolls(tick)
+  local ed = storage.pending_editor_scroll
+  if ed and next(ed) then
+    for index, p in pairs(ed) do
+      if tick >= p.at then
+        ed[index] = nil
+        local player = game.get_player(index)
+        local gutter = player and el_(player, "mp_gutter")
+        local label = gutter and gutter.children[p.line]
+        local pane = label and el_(player, "mp_editor")
+        if pane then pane.scroll_to_element(label, "in-view") end
+      end
+    end
+  end
   local pending = storage.pending_scroll
   if not (pending and next(pending)) then return end
   for index, at in pairs(pending) do
@@ -306,12 +478,23 @@ end
 function M.on_text_changed(player, element)
   storage.editor_prev = storage.editor_prev or {}
   local old = storage.editor_prev[player.index] or ""
-  local text, caret = M.edit_assist(old, element.text)
+  local new = element.text
+  local text, caret = M.edit_assist(old, new)
   if text then
     element.text = text
     element.select(caret + 1, caret)
+  else
+    -- the caret is after what was typed
+    local pre = common_prefix(old, new)
+    caret = #new - common_suffix(old, new, math.min(#old, #new) - pre)
   end
   storage.editor_prev[player.index] = element.text
+  local gutter = el_(player, "mp_gutter")
+  if gutter then
+    M.fit_code(element, gutter)
+    M.scroll_editor_to(player, select(2, element.text:sub(1, caret):gsub("\n", "")) + 1)
+  end
+  M.refresh_title(player)
 end
 
 ---------------------------------------------------------------------------
@@ -334,8 +517,8 @@ local SIDEBAR_WIDTH = 200
 -- Small icon button in the style of the window's close button. If the sprite
 -- can't be used for any reason, falls back to a short text button instead of
 -- breaking the editor.
-local FALLBACK = { add = "+", rename = "Ren", delete = "Del" }
-local function icon_button(parent, name, kind, action, tooltip)
+local FALLBACK = { add = "+", rename = "Ren", delete = "Del", follow = "End", clear = "Clr" }
+function icon_button(parent, name, kind, action, tooltip)
   -- (LuaGuiElement methods are bound: parent.add takes only the spec, so wrap it in a closure)
   local ok, b = pcall(function()
     return parent.add({ type = "sprite-button", name = name, sprite = "macroprocessor-tool-" .. kind,
@@ -365,6 +548,14 @@ function M.build_sidebar(body, player)
   icon_button(head, "mp_lib_new", "add", "lib_new", { "macroprocessor.lib-new-tooltip" })
   icon_button(head, "mp_lib_rename", "rename", "lib_rename", { "macroprocessor.lib-rename-tooltip" })
   icon_button(head, "mp_lib_delete", "delete", "lib_delete", { "macroprocessor.lib-delete-tooltip" })
+  -- second click: the delete icon turns into a red "Delete?" button
+  local sure = head.add({ type = "button", name = "mp_lib_delete_sure", style = "red_button",
+    caption = { "macroprocessor.lib-delete-confirm" }, tags = { mp_action = "lib_delete" },
+    tooltip = { "macroprocessor.lib-delete-confirm-tooltip" } })
+  sure.style.minimal_width = 0
+  sure.style.height = 24
+  sure.style.padding = { 0, 6 }
+  sure.visible = false
 
   local name = side.add({ type = "textfield", name = "mp_lib_name", lose_focus_on_confirm = true,
     tooltip = { "macroprocessor.lib-name-tooltip" } })
@@ -378,17 +569,13 @@ function M.build_sidebar(body, player)
   list.style.horizontally_stretchable = true
   list.style.vertically_stretchable = true
   list.style.minimal_height = 300
-
-  local msg = side.add({ type = "label", name = "mp_lib_msg", caption = "" })
-  msg.style.single_line = false
-  msg.style.maximal_width = SIDEBAR_WIDTH - 24
-  msg.visible = false
 end
 
 local function el(player, name)
   local frame = M.get_frame(player)
   return frame and find(frame, name)
 end
+el_ = el
 
 local function set_tag(e, key, value)
   local t = e.tags
@@ -400,15 +587,45 @@ end
 function M.disarm_library(player)
   local list, del, name = el(player, "mp_lib_list"), el(player, "mp_lib_delete"), el(player, "mp_lib_name")
   if list then set_tag(list, "armed", nil) end
-  if del then set_tag(del, "armed", nil); del.toggled = false end
+  if del then set_tag(del, "armed", nil); del.visible = true end
+  local sure = el(player, "mp_lib_delete_sure")
+  if sure then sure.visible = false end
   if name then set_tag(name, "armed", nil) end
+  M.clear_note(player, true)
 end
 
-function M.library_message(player, text)
-  local msg = el(player, "mp_lib_msg")
-  if not msg then return end
-  msg.caption = text or ""
-  msg.visible = text ~= nil and text ~= ""
+-- Notes in the Program header. A plain note fades out after NOTE_TICKS; a
+-- sticky one (a prompt, or a question waiting for a second click) stays until
+-- the next library action.
+local NOTE_TICKS, NOTE_FADE = 300, 60
+local NOTE_COLOR = { 255, 230, 192 }
+
+function M.library_message(player, text, sticky)
+  local note = el(player, "mp_note")
+  if not note then return end
+  note.caption = text or ""
+  note.style.font_color = NOTE_COLOR
+  note.tags = { ends = not sticky and game.tick + NOTE_TICKS or nil, sticky = sticky or nil }
+end
+
+-- Clear the note (only a sticky one if sticky_only).
+function M.clear_note(player, sticky_only)
+  local note = el(player, "mp_note")
+  if not note or (sticky_only and not note.tags.sticky) then return end
+  note.caption = ""
+  note.tags = {}
+end
+
+function M.fade_note(player)
+  local note = el(player, "mp_note")
+  local ends = note and note.tags.ends
+  if not ends then return end
+  local left = ends - game.tick
+  if left <= 0 then return M.clear_note(player) end
+  if left < NOTE_FADE then
+    local a = left / NOTE_FADE
+    note.style.font_color = { NOTE_COLOR[1] / 255 * a, NOTE_COLOR[2] / 255 * a, NOTE_COLOR[3] / 255 * a, a }
+  end
 end
 
 -- The program this editor has loaded / saved last (highlighted in the list).
@@ -418,10 +635,6 @@ function M.library_current(player)
 end
 
 function M.set_library_current(player, name)
-  local title = el(player, "mp_prog_title")
-  if title then
-    title.caption = name and { "macroprocessor.program-named", name } or { "macroprocessor.program-untitled" }
-  end
   local list = el(player, "mp_lib_list")
   if not list then return end
   set_tag(list, "current", name)
@@ -430,6 +643,28 @@ function M.set_library_current(player, name)
     for i, n in ipairs(library.names(player.force.index)) do
       if n == name then list.selected_index = i end
     end
+  end
+  M.refresh_title(player)
+end
+
+-- "Program: name", with a dot when the editor text differs from the saved copy.
+function M.refresh_title(player)
+  local title, list = el(player, "mp_prog_title"), el(player, "mp_lib_list")
+  if not (title and list) then return end
+  local name = list.tags.current
+  local caption = { "macroprocessor.program-untitled" }
+  if name then
+    local entry = library.get(player.force.index, name)
+    local unsaved = entry and entry.source ~= M.source_text(player)
+    caption = { unsaved and "macroprocessor.program-named-unsaved" or "macroprocessor.program-named", name }
+    title.tooltip = unsaved and { "macroprocessor.program-unsaved-tooltip" } or ""
+  else
+    title.tooltip = ""
+  end
+  local key = caption[1] .. "\0" .. (name or "")
+  if title.tags.key ~= key then
+    title.caption = caption
+    title.tags = { key = key }
   end
 end
 
@@ -470,7 +705,9 @@ end
 function M.arm_library_delete(player, name)
   M.disarm_library(player)
   local b = el(player, "mp_lib_delete")
-  if b then set_tag(b, "armed", name); b.toggled = true end
+  if b then set_tag(b, "armed", name); b.visible = false end
+  local sure = el(player, "mp_lib_delete_sure")
+  if sure then sure.visible = true end
 end
 
 -- Name field for New / Rename: mode, text; nil mode hides it.
@@ -480,6 +717,7 @@ function M.show_library_name(player, mode, text)
   f.visible = mode ~= nil
   f.tags = { mode = mode }
   f.text = text or ""
+  if not mode then M.clear_note(player, true) end
   if mode then
     f.focus()
     f.select_all()
@@ -503,6 +741,9 @@ function M.set_source_text(player, text)
   code.text = text
   storage.editor_prev = storage.editor_prev or {}
   storage.editor_prev[player.index] = text
+  local gutter = el(player, "mp_gutter")
+  if gutter then M.fit_code(code, gutter) end
+  M.refresh_title(player)
 end
 
 M.FRAME = FRAME

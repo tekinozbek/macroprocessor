@@ -92,7 +92,7 @@ change them.
   clear(x)            empty a list, dict or set (same as x.clear())
 
 To clear the console, use cls().]],
-  cls = "cls(): clear the console. Otherwise the console is kept across Run and Stop.",
+  cls = "cls(): clear the console (like its Clear button). Otherwise the console is kept across Run and Stop.",
   wait = [[
 ## wait(n=1)
 Pause this program for n game ticks (n >= 1), then continue.

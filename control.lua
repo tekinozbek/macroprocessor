@@ -555,6 +555,8 @@ local function step(proc, unit, entity, now, budget)
   local host = get_host(unit, entity)
   vm_mod.wake(vm, now, host, budget)
   if vm.status == "running" then vm_mod.run(vm, host, budget) end
+  -- ran off the end or called halt() (an error logs its own line)
+  if vm.status == "halted" then vm_mod.log(vm, vm_mod.stamp(now) .. " finished") end
 end
 
 local function on_tick(event)
@@ -728,7 +730,7 @@ local function lib_load(player, proc)
   if unsaved and gui.library_load_armed(player) ~= name then
     gui.arm_library_load(player, name)
     gui.set_library_current(player, current) -- keep the loaded one highlighted
-    return gui.library_message(player, { "macroprocessor.lib-load-unsaved", name })
+    return gui.library_message(player, { "macroprocessor.lib-load-unsaved", name }, true)
   end
   gui.disarm_library(player)
   gui.show_library_name(player, nil)
@@ -755,7 +757,7 @@ local function lib_save_button(player)
   local current = gui.library_current(player)
   if current and library.get(player.force.index, current) then return save_as(player, current) end
   gui.show_library_name(player, "new", "")
-  gui.library_message(player, { "macroprocessor.lib-name-prompt" })
+  gui.library_message(player, { "macroprocessor.lib-name-prompt" }, true)
 end
 
 -- Enter in the name field: finish New (save as) or Rename.
@@ -778,7 +780,7 @@ lib_save = function(player)
   local existing = library.get(force, name)
   if existing and existing.source ~= (gui.source_text(player) or "") and armed ~= name then
     gui.arm_library_name(player, name)
-    return gui.library_message(player, { "macroprocessor.lib-exists", name, existing.by or "?" })
+    return gui.library_message(player, { "macroprocessor.lib-exists", name, existing.by or "?" }, true)
   end
   save_as(player, name)
 end
@@ -789,8 +791,7 @@ local function lib_delete(player)
     return gui.library_message(player, { "macroprocessor.lib-pick" })
   end
   if gui.library_delete_armed(player) ~= name then
-    gui.arm_library_delete(player, name)
-    return gui.library_message(player, { "macroprocessor.lib-delete-sure", name })
+    return gui.arm_library_delete(player, name) -- the button turns into "Delete?"
   end
   library.delete(player.force.index, name)
   relink(player.force.index, name, nil)
@@ -806,13 +807,13 @@ local function lib_rename(player)
     return gui.library_message(player, { "macroprocessor.lib-pick" })
   end
   gui.show_library_name(player, "rename", name)
-  gui.library_message(player, { "macroprocessor.lib-rename-prompt", name })
+  gui.library_message(player, { "macroprocessor.lib-rename-prompt", name }, true)
 end
 
 local function lib_new(player)
   gui.disarm_library(player)
   gui.show_library_name(player, "new", "")
-  gui.library_message(player, { "macroprocessor.lib-name-prompt" })
+  gui.library_message(player, { "macroprocessor.lib-name-prompt" }, true)
 end
 
 local function on_gui_selection_state_changed(event)
@@ -852,6 +853,11 @@ local function on_gui_click(event)
     return
   end
   if not proc then return end
+  if action == "select_line" then return gui.show_current_line(player, proc, true) end
+  if action == "clear_console" then
+    vm_mod.clear_log(gui.console_lines(proc))
+    return gui.refresh(player, proc)
+  end
   if action == "lib_save" then return lib_save_button(player) end
   if action == "lib_delete" then return lib_delete(player) end
   if action == "lib_rename" then return lib_rename(player) end
@@ -937,6 +943,10 @@ remote.add_interface("macroprocessor", {
     local proc = storage.processors[unit]
     if not proc then return "no macroprocessor " .. tostring(unit) end
     start_program(proc, source)
+    for player_index, u in pairs(storage.open_guis) do -- open editors show the new text
+      local player = u == unit and game.get_player(player_index)
+      if player then gui.set_source_text(player, source) end
+    end
     return proc.compile_error
   end,
   get_state = function(unit)

@@ -3,24 +3,60 @@ data:extend({
   { type = "font", name = "macroprocessor-mono", from = "default-mono", size = 14 },
 })
 
--- Icons for the Programs sidebar buttons (graphics/generate.py)
-for _, kind in ipairs({ "add", "rename", "delete" }) do
+-- Icons for the Library and console buttons, and for Run / Pause / Stop / Reset
+-- (graphics/generate.py)
+for _, kind in ipairs({ "add", "rename", "delete", "follow", "clear" }) do
   data:extend({ {
     type = "sprite", name = "macroprocessor-tool-" .. kind,
     filename = "__macroprocessor__/graphics/icons/tool-" .. kind .. ".png",
     size = 32, flags = { "gui-icon" },
   } })
 end
+for _, kind in ipairs({ "run", "pause", "stop", "reset" }) do
+  data:extend({ {
+    type = "sprite", name = "macroprocessor-media-" .. kind,
+    filename = "__macroprocessor__/graphics/icons/media-" .. kind .. ".png",
+    size = 32, flags = { "gui-icon" },
+  } })
+end
 
 local styles = data.raw["gui-style"].default
+
+-- Editor: a scroll pane holding the line-number gutter and the code text box
+-- side by side. The text box is sized to its text (script/gui.lua fit_code),
+-- so it never scrolls by itself and the pane scrolls both together.
+styles.macroprocessor_editor_pane = {
+  type = "scroll_pane_style",
+  parent = "deep_scroll_pane",
+  width = 720,
+  height = 360,
+  padding = 0,
+  extra_padding_when_activated = 0,
+  horizontal_flow_style = { type = "horizontal_flow_style", horizontal_spacing = 0 },
+}
 
 styles.macroprocessor_code_textbox = {
   type = "textbox_style",
   parent = "textbox",
   font = "macroprocessor-mono",
   rich_text_setting = "disabled",
-  width = 720,
-  height = 360,
+  minimal_height = 0,
+}
+
+styles.macroprocessor_gutter = {
+  type = "vertical_flow_style",
+  vertical_spacing = 0,
+}
+
+styles.macroprocessor_gutter_label = {
+  type = "label_style",
+  parent = "label",
+  font = "macroprocessor-mono",
+  font_color = { 140, 140, 140 },
+  rich_text_setting = "disabled",
+  horizontal_align = "right",
+  single_line = true,
+  padding = 0,
 }
 
 -- Console: a scroll pane of one label per line, so new lines are appended

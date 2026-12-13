@@ -17,7 +17,10 @@ points that `../prototypes/graphics.lua` reads:
 - `icons/signal-{run,stop,pause,reset}.png`: the control signal icons (64px plus mipmaps). They
   show a white ▶ ■ ❚❚ ↻ on a PCB-green tile shaped like the vanilla letter and symbol signals.
 - `icons/tool-{add,rename,delete}.png`: 32x32 light glyphs (+, pencil, trash can) for the small
-  buttons in the editor's Library sidebar.
+  buttons in the editor's Library sidebar, and `icons/tool-{follow,clear}.png` (arrow to a bar, struck-out
+  lines) for the console's follow and clear buttons.
+- `icons/media-{run,pause,stop,reset}.png`: 32x32 light glyphs for the editor's Run, Pause, Stop and
+  Reset buttons: the same glyphs as the control signals, without the tile.
 - `../thumbnail.png`: the 288x288 mod portal thumbnail, scaled down (Lanczos) from `thumbnail.webp`
   in the mod root. A non-square source is centred on a transparent square. To change it, replace the
   webp and run `python graphics/generate.py thumbnail`, or pass another image:
