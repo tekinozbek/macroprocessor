@@ -6,6 +6,7 @@ local vm_mod = require("script.vm")
 local signals = require("script.signals")
 local library = require("script.library")
 local V = require("script.values")
+local cost = require("script.cost")
 local M = {}
 
 local FRAME = "macroprocessor_editor"
@@ -498,6 +499,16 @@ function M.render_debug(player, pane, proc)
   else
     t.vkey, t.vlines = nil, nil
   end
+  -- what this processor costs, averaged over the last second (measured while the editor is open)
+  out[#out + 1] = { "h", "Cost" }
+  local steps, time = cost.readout(entity and entity.valid and entity.unit_number or 0)
+  if steps then
+    local budget = settings.global["macroprocessor-instructions-per-tick"].value
+    out[#out + 1] = { "line", string.format("%.1f of %d steps per tick", steps, budget) }
+    out[#out + 1] = { "time", "" }
+  else
+    out[#out + 1] = { "line", "measuring..." }
+  end
   -- redraw only when something changed
   local parts = {}
   for _, e in ipairs(out) do
@@ -508,7 +519,15 @@ function M.render_debug(player, pane, proc)
     end
   end
   local key = table.concat(parts, "\n")
-  if t.key == key then pane.tags = t return end
+  -- the time changes every second and Lua can't read it: just swap the caption
+  local function set_time(label)
+    if label then label.caption = { "", "script time per tick:\n", time } end
+  end
+  if t.key == key then
+    if time then set_time(pane.mp_cost_time) end
+    pane.tags = t
+    return
+  end
   t.key = key
   pane.clear()
   local first = true
@@ -520,6 +539,10 @@ function M.render_debug(player, pane, proc)
       first = false
     elseif e[1] == "line" then
       pane.add({ type = "label", caption = e[2], style = "macroprocessor_debug_line" })
+    elseif e[1] == "time" then
+      set_time(pane.add({ type = "label", name = "mp_cost_time", style = "macroprocessor_debug_line",
+        tooltip = "Measured on this computer, so it differs between players. "
+          .. "F4 > show-time-usage shows the whole mod's time." }))
     else
       local grid = pane.add({ type = "table", column_count = 4 })
       grid.style.horizontal_spacing = 0

@@ -57,6 +57,12 @@ The full language reference is in [`docs/language-spec.md`](docs/language-spec.m
 The Instructions per tick map setting (default 32) sets how much each processor can do per tick.
 Higher values make long computations finish sooner, but cost more UPS when many processors are busy.
 
+To see what processors cost, look at the Cost section of the editor's Debug pane: the program
+steps per tick and the script time per tick, averaged over the last second. Or type
+`/macroprocessor-stats` in the chat: it times every processor for 5 seconds (or the number of
+ticks you give it) and lists the busiest, with map links. Measuring only happens while an editor
+is open or the command runs, and the times are from your own computer.
+
 ## Development
 
 ```

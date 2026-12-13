@@ -332,7 +332,14 @@ onto its line, so a loop that stays on one line (`while x < 10: x += 1`) stops t
 
 The Debug pane on the right of the editor shows the live input and output signals as tiles in
 their wire's colour, with the value in the corner and the name as the tooltip. While the program is paused or stopped on an error it also shows its variables
-(globals, plus the locals of each function call in progress), read-only.
+(globals, plus the locals of each function call in progress), read-only. Its Cost section shows the
+program steps the processor runs per tick (out of the Instructions per tick setting) and the script
+time it takes per tick, averaged over the last second while the editor is open.
+
+The `/macroprocessor-stats [ticks]` chat command times every processor for 300 ticks (or the given
+number, up to 18000) and lists the ten that run the most steps, with their time per tick and a map
+link. The times are measured on your computer and differ between players, so the list is ranked by
+steps.
 
 The buttons grey out when they would do nothing: Run while the editor's code is already running,
 Pause unless the program is running, and Stop once it is stopped.

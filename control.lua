@@ -17,6 +17,7 @@ local signals = require("script.signals")
 local gui = require("script.gui")
 local int32 = require("script.int32")
 local library = require("script.library")
+local cost = require("script.cost")
 
 local MAIN = "macroprocessor"
 local OUTPUT = "macroprocessor-output"
@@ -36,6 +37,7 @@ local function init_storage()
   storage.by_registration = storage.by_registration or {}
   storage.open_guis = storage.open_guis or {}
   library.init()
+  cost.init()
 end
 
 ---------------------------------------------------------------------------
@@ -333,6 +335,7 @@ local function on_destroyed(event)
   local proc = storage.processors[unit]
   storage.processors[unit] = nil
   hosts[unit] = nil
+  cost.forget(unit)
   if proc then
     for _, field in ipairs({ "output", "out_red", "out_green" }) do
       local e = proc[field]
@@ -542,20 +545,22 @@ local function circuit_control(proc, entity)
   end
 end
 
+-- Returns the number of program steps run.
 local function step(proc, unit, entity, now, budget)
   local vm = proc.vm
-  if not vm or vm.paused or (vm.status ~= "running" and vm.status ~= "waiting") then return end
+  if not vm or vm.paused or (vm.status ~= "running" and vm.status ~= "waiting") then return 0 end
   proc.no_power = entity.status == defines.entity_status.no_power
-  if proc.no_power then return end
+  if proc.no_power then return 0 end
   -- asleep in wait(n) with no wait_until timeout to watch: nothing to do until wake_tick
   if vm.status == "waiting" and not vm.wait and vm.wake_tick and now < vm.wake_tick
       and not (vm.untils and vm.untils[1]) then
-    return
+    return 0
   end
   local host = get_host(unit, entity)
   vm.breakpoints = proc.breakpoints
   vm_mod.wake(vm, now, host, budget)
-  if vm.status == "running" then vm_mod.run(vm, host, budget) end
+  local steps = 0
+  if vm.status == "running" then steps = vm_mod.run(vm, host, budget) end
   -- ran off the end or called halt() (an error logs its own line)
   if vm.status == "halted" then vm_mod.log(vm, vm_mod.stamp(now) .. " finished") end
   if vm.stepped then -- a Step reached the next line, or a breakpoint was hit
@@ -564,11 +569,13 @@ local function step(proc, unit, entity, now, budget)
     vm_mod.pause(vm, now)
     if hit then vm_mod.log(vm, vm_mod.stamp(now) .. " paused at the breakpoint on line " .. hit) end
   end
+  return steps
 end
 
 -- step() for one processor, turning a Lua error into a program error.
 local function step_safely(proc, unit, entity, now, budget)
   local ok, e = pcall(step, proc, unit, entity, now, budget)
+  local steps = ok and e or 0
   local vm = proc.vm
   if not ok and vm then
     vm.status = "error"
@@ -576,17 +583,42 @@ local function step_safely(proc, unit, entity, now, budget)
     vm_mod.log(vm, vm_mod.stamp(now) .. " error: " .. vm.error)
   end
   if vm then flush(proc) end
+  return steps
+end
+
+-- How /macroprocessor-stats names a processor: a map link, and its program.
+local function describe(unit, proc)
+  local e = proc.entity
+  local name = proc.lib_name
+  if not name then
+    local first = (proc.source or ""):match("^%s*([^\n]*)") or ""
+    name = #first > 30 and first:sub(1, 30) .. "..." or first
+    name = name ~= "" and ('"' .. name .. '"') or "(empty)"
+  end
+  return string.format("[gps=%s,%s,%s] #%d %s", e.position.x, e.position.y, e.surface.name, unit, name)
 end
 
 local function on_tick(event)
   local budget = settings.global["macroprocessor-instructions-per-tick"].value
   local now = event.tick
+  local watched, sampling = cost.watched(now)
   for unit, proc in pairs(storage.processors) do
     local entity = proc.entity
     if entity.valid then
-      circuit_control(proc, entity)
-      step_safely(proc, unit, entity, now, budget)
+      if watched and (sampling or watched[unit]) then
+        cost.start()
+        circuit_control(proc, entity)
+        local steps = step_safely(proc, unit, entity, now, budget)
+        cost.stop(unit, steps, watched[unit], sampling)
+      else
+        circuit_control(proc, entity)
+        step_safely(proc, unit, entity, now, budget)
+      end
     end
+  end
+  if watched then
+    if now % cost.WINDOW == 0 then cost.end_window(watched, now) end
+    if sampling then cost.tick_stats(now, storage.processors, describe) end
   end
 
   gui.run_pending_scrolls(now)
@@ -961,6 +993,27 @@ script.on_event(defines.events.on_forces_merging, function(event)
     relink(event.source.index, old, new)
   end
 end)
+
+local function stats_command(cmd)
+  local player = cmd.player_index and game.get_player(cmd.player_index)
+  if not player then return end
+  local ticks = cost.STATS_TICKS
+  if cmd.parameter and cmd.parameter ~= "" then
+    ticks = math.floor(tonumber(cmd.parameter) or 0)
+    if ticks < 1 or ticks > cost.STATS_MAX then
+      player.print("Usage: /macroprocessor-stats [ticks], with ticks from 1 to " .. cost.STATS_MAX .. ".")
+      return
+    end
+  end
+  if not cost.start_stats(player, ticks, game.tick) then
+    player.print("Macroprocessor stats are already being measured. Try again in a few seconds.")
+    return
+  end
+  player.print(string.format("Timing every Macroprocessor for %d ticks (%.1f seconds)...", ticks, ticks / 60))
+end
+commands.add_command("macroprocessor-stats",
+  "[ticks] - Times every Macroprocessor for a while (default 300 ticks, 5 seconds) and lists the busiest.",
+  stats_command)
 
 -- Remote interface (scripting / automated tests).
 remote.add_interface("macroprocessor", {
