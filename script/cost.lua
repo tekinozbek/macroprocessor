@@ -28,6 +28,8 @@ local function profiler()
   return helpers.create_profiler(true)
 end
 
+local data
+
 local function get(t, unit)
   local p = t[unit]
   if not p then p = profiler(); t[unit] = p end
@@ -41,11 +43,18 @@ function M.init()
   storage.cost = storage.cost or {}
   local c = storage.cost
   c.steps, c.per_tick, c.ready, c.begun = c.steps or {}, c.per_tick or {}, c.ready or {}, c.begun or {}
+  return c
+end
+
+-- storage.cost, set up on first use: a save from before this file, loaded by
+-- the same mod version, gets no on_configuration_changed to set it up.
+data = function()
+  return storage.cost or M.init()
 end
 
 -- The processors to time this tick: a set of unit numbers, or nil for none.
 function M.watched(now)
-  local c = storage.cost
+  local c = data()
   local open = next(storage.open_guis) ~= nil
   if not open and next(c.ready) then -- editors closed: drop their old readouts
     for unit in pairs(c.ready) do M.forget(unit) end
@@ -65,14 +74,14 @@ end
 function M.stop(unit, steps, pane, stats)
   timer.stop()
   if pane then
-    local c = storage.cost
+    local c = data()
     get(acc, unit).add(timer)
     c.steps[unit] = (c.steps[unit] or 0) + steps
     if not c.begun[unit] then c.begun[unit] = game.tick end
   end
   if stats then
     get(sample, unit).add(timer)
-    local s = storage.cost.stats.steps
+    local s = data().stats.steps
     s[unit] = (s[unit] or 0) + steps
   end
 end
@@ -80,7 +89,7 @@ end
 -- Every WINDOW ticks: turn the watched processors' totals into averages.
 -- A window that began part way (the editor was just opened) is thrown away.
 function M.end_window(watched, now)
-  local c = storage.cost
+  local c = data()
   for unit in pairs(watched) do
     local begun = c.begun[unit]
     if begun and now - begun >= M.WINDOW - 1 then
@@ -101,7 +110,7 @@ end
 
 -- Forget a processor (removed, or its editor closed).
 function M.forget(unit)
-  local c = storage.cost
+  local c = data()
   c.steps[unit], c.per_tick[unit], c.ready[unit], c.begun[unit] = nil, nil, nil, nil
   acc[unit], last[unit] = nil, nil
 end
@@ -109,7 +118,7 @@ end
 -- The Debug pane's readout: nil while the first window is still being measured,
 -- else steps per tick and a localised string with the time per tick.
 function M.readout(unit)
-  local c = storage.cost
+  local c = data()
   if not c.ready[unit] then return nil end
   return c.per_tick[unit] or 0, { "", get(last, unit) }
 end
@@ -119,7 +128,7 @@ end
 ---------------------------------------------------------------------------
 
 function M.start_stats(player, ticks, now)
-  local c = storage.cost
+  local c = data()
   if c.stats then return false end
   c.stats = { player = player.index, ticks = ticks, start = now, steps = {} }
   sample = {}
@@ -128,7 +137,7 @@ end
 
 -- Called each tick while sampling; prints the ranking when the sample is done.
 function M.tick_stats(now, processors, describe)
-  local c = storage.cost
+  local c = data()
   local st = c.stats
   if not st or now - st.start < st.ticks then return end
   c.stats = nil
