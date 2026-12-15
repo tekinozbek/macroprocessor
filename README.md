@@ -29,6 +29,7 @@ while True:
   the signal and value that fired.
 - Event handlers such as `on_lt("iron-plate", 100, refill)` and `on_change(input.red, print)` call
   a function when something happens on the input, while the program goes on with its own work.
+  `unhook(h)` removes one, and `output.set("E", 1)` writes an output from inside a lambda.
 - A Library sidebar in the editor works like a file list: save programs by name and click one to
   load it into any processor. The library is shared by your force and saved with the map.
 - Run, Pause, Stop and Reset work like a media player, from the editor's buttons or from the

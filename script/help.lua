@@ -68,6 +68,7 @@ Signals arriving on the processor's input side (read-only).
   input["iron-plate"]     red + green, what a vanilla combinator sees
   input.red.A             only the red wire (input.green for green)
   input.A                 shorthand for signal-A (also input.0, input.red.dot)
+  input["A"]              the same: a letter or digit name is that signal
   input[name]             name can be any string expression
   input["fluid:water"]    type prefix; input["iron-plate@rare"] for quality
   input, input.red        the whole signal set: output = input * 2 is one step
@@ -205,9 +206,12 @@ your program goes on with its own work:
   on_nonempty(f)           a signal arrives        f([(sig, v), ...])
   unhook(h)                remove one handler (unhook() removes all)
 
-A handler without parameters is called with none. One extra parameter
-gets the handler's handle: on_gt("A", 5, lambda s, v, h: unhook(h)). sig arrives as the
-long name ("signal-A"); "A" and "signal-A" both work as names anywhere.
+A handler without parameters is called with none. One parameter more
+gets its own handle last, for a one-shot:
+  on_gt("A", 25, lambda sig, v, h: unhook(h))
+sig arrives as the long name ("signal-A"), but "A" and "signal-A" both
+work wherever a signal name is taken. A lambda can't assign, so write
+outputs with output.set("E", 1) (see help(output)).
 
 ## How they run
 - They fire once when the condition becomes true (at once if it holds
@@ -215,6 +219,7 @@ long name ("signal-A"); "A" and "signal-A" both work as names anywhere.
 - The engine checks them at the start of each tick. Their calls run in
   order, only while the main program waits (wait, wait_*, wait_until) or
   has reached its end, so they never interrupt a statement.
+- A handler isn't checked again until its call has finished.
 - Handlers can't wait. An error in one stops the program.
 - A program that reaches its end keeps running while handlers are
   installed. halt() ends it and its handlers.
