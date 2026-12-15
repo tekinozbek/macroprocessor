@@ -205,7 +205,8 @@ your program goes on with its own work:
   on_nonempty(f)           a signal arrives        f([(sig, v), ...])
   unhook(h)                remove one handler (unhook() removes all)
 
-A handler without parameters is called with none. sig arrives as the
+A handler without parameters is called with none. One extra parameter
+gets the handler's handle: on_gt("A", 5, lambda s, v, h: unhook(h)). sig arrives as the
 long name ("signal-A"); "A" and "signal-A" both work as names anywhere.
 
 ## How they run

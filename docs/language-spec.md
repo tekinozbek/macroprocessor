@@ -330,7 +330,10 @@ on_change(input.red, print)         # log every change on the red wire
 - **The handler** is a `def`, a `lambda` or a builtin (`on_change(print)`). A handler that takes no
   parameters is called with none, so `on_gt("A", 25, lambda: print("A is high"))` works, and so
   do the builtins that take none (`tick`, `cls`). Otherwise the arguments must fit, or the program
-  stops with an error when the handler is first called.
+  stops with an error when the handler is first called. A handler with one parameter more than its
+  event passes gets its own handle last, for `unhook`: `def once(sig, v, h): ...; unhook(h)`, or
+  `f(signals, h)` for `on_change`, `on_nonempty` and `EVERY_SIGNAL`, and `f(h)` for `on_power` and
+  `on_empty`.
 - **`sig`** is the name `print(input)` shows, so a letter signal arrives as `"signal-A"`. Wherever
   a signal name is taken (`output.set`, `input[...]`, the waits and handlers), `"A"` and
   `"signal-A"` both work, but to compare `sig` with a name, use the long one: `sig == "signal-A"`.
@@ -343,7 +346,7 @@ on_change(input.red, print)         # log every change on the red wire
   `f(signals)` with the whole wire, like `wait_gt(EVERY_SIGNAL, 0)` returns it.
 - **The handle.** `on_*()` returns a handle (an int). `unhook(h)` removes that handler and returns
   `True`, or `False` if it was already removed. `unhook()` removes every handler. A handler can
-  remove itself, which makes a one-shot: `h = on_gt("A", 25, once)` with `unhook(h)` inside `once`.
+  remove itself, which makes a one-shot: `on_gt("A", 25, lambda sig, v, h: unhook(h))`.
 - **Edge-triggered.** A condition handler (`on_lt`/`gt`/`eq`/`neq`, `on_any`, `on_power`,
   `on_empty`, `on_nonempty`) fires when its condition becomes true, once, and not again until the
   condition has been false at a check. If the condition already holds when the handler is installed,

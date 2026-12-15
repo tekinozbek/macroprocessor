@@ -570,6 +570,10 @@ local function enter_handlers(vm, ctx)
         local fd = vm.functions[fv.fi]
         local np = fd.nparams
         if np == 0 then argc = 0 end -- a handler without parameters gets no arguments
+        if np == argc + 1 then -- one parameter more than the event's: it gets the handle (for unhook)
+          argc = argc + 1
+          args[argc] = h.id
+        end
         if argc > np then
           return nil, h.pc, what .. " " .. fd.name .. "() takes " .. np .. " argument(s), but on_" .. h.kind
             .. "() passes " .. argc
@@ -579,7 +583,8 @@ local function enter_handlers(vm, ctx)
           for i = argc + 1, np do
             if not (fd.defaults and fd.defaults[i]) then
               return nil, h.pc, what .. " " .. fd.name .. "() needs argument '" .. fd.local_names[i]
-                .. "', but on_" .. h.kind .. "() passes " .. argc .. " argument(s)"
+                .. "', but on_" .. h.kind .. "() passes " .. argc .. " argument(s) (" .. (argc + 1)
+                .. " with the handle)"
             end
           end
           entry = fd.entry_v

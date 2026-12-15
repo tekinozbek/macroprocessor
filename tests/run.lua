@@ -1797,5 +1797,20 @@ test("event handlers: review fixes", function()
   eq(plain(vm), "1 2 7 7 ('signal-A', 7) ('signal-A', 7)")
 end)
 
+test("event handlers: an extra parameter gets the handle", function()
+  local vm = run("def once(sig, v, h):\n    print('once', v, h)\n    unhook(h)\n"
+    .. "on_signal('signal-A', once)\non_change(lambda c, h: print('change', len(c), h))\n"
+    .. "on_power(lambda h: print('power', h))\nwait(10)\nhalt()",
+    { on_tick = function(t, hh) hh.red["virtual:signal-A"] = t end })
+  eq(vm.status, "halted", vm.error)
+  local l = {}
+  for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^%[%d+%] ", "")) end
+  eq(l[1], "once 1 1"); eq(l[2], "change 1 2"); eq(l[3], "power 3"); eq(l[4], "change 1 2")
+  for i = 5, #l do assert(not l[i]:find("once"), l[i]) end
+  -- one parameter too many is still an error
+  vm = run("on_gt('signal-A', 0, lambda a, b, c, d: 1)\nwait(5)", { on_tick = function(t, hh) hh.red["virtual:signal-A"] = 1 end })
+  assert(vm.status == "error" and vm.error:find("passes 2 argument%(s%) %(3 with the handle%)"), vm.error)
+end)
+
 print(string.format("%d passed, %d failed", passed, failed))
 if failed > 0 then os.exit(1) end
