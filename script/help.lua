@@ -200,12 +200,13 @@ your program goes on with its own work:
   on_lt(sig, x, f)         value becomes < x       f(sig, v)
   on_gt / on_eq / on_neq   likewise                f(sig, v)
   on_any(sig, ..., f)      one becomes non-zero    f(sig, v)
-  on_power(f)              full power returns      f()
+  on_power(f)              full power returns      f()  (after any outage)
   on_empty(f)              the wire empties        f()
   on_nonempty(f)           a signal arrives        f([(sig, v), ...])
   off(h)                   remove one handler (off() removes them all)
 
-A handler without parameters is called with none.
+A handler without parameters is called with none. sig arrives as the
+long name ("signal-A"); "A" and "signal-A" both work as names anywhere.
 
 ## How they run
 - They fire once when the condition becomes true (at once if it holds

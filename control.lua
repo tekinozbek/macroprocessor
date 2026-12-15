@@ -550,7 +550,10 @@ local function step(proc, unit, entity, now, budget)
   local vm = proc.vm
   if not vm or vm.paused or (vm.status ~= "running" and vm.status ~= "waiting") then return 0 end
   proc.no_power = entity.status == defines.entity_status.no_power
-  if proc.no_power then return 0 end
+  if proc.no_power then
+    vm_mod.unpowered(vm)
+    return 0
+  end
   -- asleep in wait(n) with no wait_until timeout to watch: nothing to do until wake_tick
   if vm.status == "waiting" and not vm.wait and vm.wake_tick and now < vm.wake_tick
       and not (vm.untils and vm.untils[1]) and not (vm.handlers and vm.handlers[1]) then
@@ -683,6 +686,7 @@ local function run_console(proc, line)
   local scratch = vm_mod.new(prog)
   scratch.no_break = true -- breakpoint() does nothing in the console
   scratch.no_handlers = true -- on_*() is an error in the console
+  scratch.program_vm = proc.vm -- off() acts on the running program's handlers
   scratch.log = gui.console_lines(proc) -- prints and cls() act on the real console
   vm_mod.run(scratch, get_host(proc.entity.unit_number, proc.entity), CONSOLE_BUDGET)
   if scratch.status == "running" then

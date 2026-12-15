@@ -1608,7 +1608,6 @@ test("event handlers: end of program, off(), halt() and errors", function()
   assert(compile_err("on_gt('A', print)"):find("a signal name and a value"))
   assert(compile_err("on_gt('A', 5, print, timeout=3)"):find("unexpected keyword argument 'timeout'"))
   assert(compile_err("on_change(input.red)"):find("handler function"))
-  assert(compile_err("off = 3"):find("built%-in"))
   assert(compile_err("on_gt(output.A, 1, print)"):find("watches input signals"))
   -- the console can't install handlers
   local c = vm_mod.new(assert(compiler.compile("on_change(print)", resolve)))
@@ -1740,6 +1739,61 @@ test("bare letters and digits name virtual signals", function()
     seen[#seen + 1] = vm.outputs.red["virtual:signal-E@normal"] or 0
   end
   eq(table.concat(seen, ""), "011100011") -- on below 25 (t1, t7), off above 50 (t4)
+end)
+
+test("event handlers: review fixes", function()
+  local function plain(vm)
+    local l = {}
+    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^%[%d+%] ", "")) end
+    return table.concat(l, "|")
+  end
+  -- 1.1.0 programs that use off / on_* as their own names still compile and run
+  eq(plain(run("off = 0\nprint(off)")), "0")
+  eq(plain(run("def on_change(x):\n    return x * 2\nprint(on_change(2))")), "4")
+  eq(plain(run("def f(off, on_gt):\n    return off + on_gt\nprint(f(1, 2), (lambda off: off)(3))")), "3 3")
+  eq(plain(run("def g():\n    off = 5\n    return off\nprint(g())")), "5")
+  -- debt is paid once per tick while handlers are installed and the main program runs
+  local vm = vm_mod.new(assert(compiler.compile("on_gt('signal-A', 0, print)\nx = 0\nwhile True:\n    x += 1", resolve)))
+  local h = make_host()
+  vm_mod.run(vm, h, 20)
+  eq(vm.status, "running")
+  vm.debt = 100
+  vm_mod.wake(vm, 1, h, 30)
+  vm_mod.run(vm, h, 30)
+  eq(vm.debt, 70)
+  -- on_power fires again after a full blackout (no_power: the processor doesn't run)
+  vm = vm_mod.new(assert(compiler.compile("on_power(lambda: print('power', tick()))\nwait(100)", resolve)))
+  h = make_host()
+  for t = 0, 10 do
+    h.now = t
+    if t >= 3 and t <= 5 then
+      vm_mod.unpowered(vm)
+    else
+      vm_mod.wake(vm, t, h, 32)
+      if vm.status == "running" then vm_mod.run(vm, h, 32) end
+    end
+  end
+  eq(plain(vm), "power 1|power 6")
+  -- builtins without parameters work as handlers
+  vm = run("print('x')\non_gt('signal-A', 0, cls)\non_gt('signal-A', 0, tick)\nwait(5)\nhalt()",
+    { on_tick = function(t, hh) if t == 2 then hh.red["virtual:signal-A"] = 1 end end })
+  eq(vm.status, "halted", vm.error)
+  eq(#vm.log, 0)
+  -- off() in the console acts on the running program; a program at its end then finishes
+  vm = vm_mod.new(assert(compiler.compile("h = on_change(print)", resolve)))
+  h = make_host()
+  vm_mod.run(vm, h, 100)
+  eq(vm.status, "waiting")
+  local c = vm_mod.new(assert(compiler.compile("print(off(1), off(1))", resolve)))
+  c.no_handlers, c.program_vm = true, vm
+  vm_mod.run(c, h, 100)
+  eq(c.log[1], "[0] True False")
+  vm_mod.wake(vm, 1, h, 32)
+  eq(vm.status, "halted")
+  -- "A" and "signal-A" name the same signal for set, reads and waits
+  vm = run("output.set('A', 1)\noutput.red.set('signal-B', 2)\nprint(output['signal-A'], output['B'], input['A'], "
+    .. "input.red['signal-A'], wait_gt('A', 0), wait_gt('signal-A', 0))", { inputs = { red = { ["virtual:signal-A"] = 7 } } })
+  eq(plain(vm), "1 2 7 7 ('signal-A', 7) ('signal-A', 7)")
 end)
 
 print(string.format("%d passed, %d failed", passed, failed))

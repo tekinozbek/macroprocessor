@@ -323,13 +323,17 @@ on_change(input.red, print)         # log every change on the red wire
 | `on_signal(sig, f)` | that signal's value changes | `f(sig, v)` |
 | `on_lt(sig, x, f)` / `on_gt` / `on_eq` / `on_neq` | the value becomes `<` / `>` / `==` / `!=` x | `f(sig, v)` |
 | `on_any(sig, ..., f)` | one of them becomes non-zero (none was) | `f(sig, v)` of the first non-zero one |
-| `on_power(f)` | full power returns (a brownout ends) | `f()` |
+| `on_power(f)` | full power returns (after a brownout or a blackout) | `f()` |
 | `on_empty(f)` | the wire becomes empty | `f()` |
 | `on_nonempty(f)` | the wire gets its first signal | `f(signals)`, a sorted list of `(sig, v)` |
 
 - **The handler** is a `def`, a `lambda` or a builtin (`on_change(print)`). A handler that takes no
-  parameters is called with none, so `on_gt("A", 25, lambda: print("A is high"))` works. Otherwise
-  the arguments must fit, or the program stops with an error when the handler is first called.
+  parameters is called with none, so `on_gt("A", 25, lambda: print("A is high"))` works, and so
+  do the builtins that take none (`tick`, `cls`). Otherwise the arguments must fit, or the program
+  stops with an error when the handler is first called.
+- **`sig`** is the name `print(input)` shows, so a letter signal arrives as `"signal-A"`. Wherever
+  a signal name is taken (`output.set`, `input[...]`, the waits and handlers), `"A"` and
+  `"signal-A"` both work, but to compare `sig` with a name, use the long one: `sig == "signal-A"`.
   A lambda holds an expression, not an assignment, so to write an output from one use
   `output.set(sig, v)` (or `output.red.set` / `output.green.set`, see 5.1):
   `on_lt("A", 25, lambda: output.set("E", 1))`.
@@ -388,10 +392,11 @@ on_change(input.red, print)         # log every change on the red wire
 - **Debugging.** Step and breakpoints work inside handlers, and the Debug pane shows a handler call
   like any other function call.
 - **The console** can't install handlers (`on_*()` there is an error), since the console's line ends
-  right away.
-
-The `on_*` functions and `off` are built-in names, so a program can't use them as
-variable names.
+  right away. `off(h)` and `off()` typed in the console remove the running program's handlers. If
+  the program had reached its end, it then finishes.
+- **Names.** A program can still use `off` and the `on_*` names for its own variables, functions
+  and parameters (programs written before handlers existed keep working). Its own name then hides
+  the builtin.
 
 ### 6.3 Circuit control
 

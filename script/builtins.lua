@@ -95,6 +95,8 @@ end
 
 local FUNCS = {}
 M.FUNCS = FUNCS
+-- Builtins that take no arguments: as event handlers they are called with none (vm.lua).
+M.NO_ARGS = { tick = true, cls = true, ["random.random"] = true }
 
 FUNCS.print = function(ctx, args, nargs, kw)
   local e = kw_only("print", kw, { sep = true, ["end"] = true })
@@ -117,7 +119,7 @@ end
 FUNCS.off = function(ctx, args, nargs, kw)
   local e = argn("off", nargs, 0, 1) or no_kw("off", kw)
   if e then return nil, e end
-  local vm = ctx.vm
+  local vm = ctx.vm.program_vm or ctx.vm -- in the console: the running program
   if nargs == 0 then
     vm.handlers, vm.hq = nil, nil
     return V.none()

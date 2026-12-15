@@ -36,10 +36,15 @@ for name, kind in pairs(WAIT_EVENTS) do
   ON_EVENTS[on] = kind
   SPECIAL[on] = true
 end
+-- Names added after 1.1.0: a program may still use them for its own variables, functions and
+-- parameters, which then hide the builtin (so older programs keep compiling).
+local SOFT = { off = true }
+for name in pairs(ON_EVENTS) do SOFT[name] = true end
 
 local RESERVED = { input = true, output = true, math = true }
 
 local function is_builtin(name)
+  if SOFT[name] then return false end
   return SPECIAL[name] or builtins.FUNCS[name] ~= nil
 end
 

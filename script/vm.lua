@@ -562,6 +562,7 @@ local function enter_handlers(vm, ctx)
       local fv = h.f
       local what = "on_" .. h.kind .. "()'s handler"
       if fv.builtin then
+        if builtins.NO_ARGS[fv.builtin] then argc = 0 end -- cls, tick: called with no arguments
         local r, e = builtins.FUNCS[fv.builtin](ctx, args, argc, nil)
         h.pending = nil
         if r == nil then return nil, h.pc, what .. ": " .. (e or (fv.builtin .. "() failed")) end
@@ -1669,6 +1670,15 @@ expire_untils = function(vm, now)
   end
 end
 
+-- The processor has no power this tick, so it doesn't run or check its handlers.
+-- on_power fires again when full power comes back (spec 6.2).
+function M.unpowered(vm)
+  local hs = vm.handlers
+  for i = 1, hs and #hs or 0 do
+    if hs[i].kind == "power" then hs[i].prev = false end
+  end
+end
+
 -- Pause / resume. A paused VM keeps its place, variables and outputs; the
 -- host just doesn't step it (see M.wake / M.run). Every tick deadline it
 -- holds (wait(n), timeout= of the event waits and of wait_until) is moved
@@ -1764,11 +1774,18 @@ function M.wake(vm, now, host, budget)
   local has_handlers = hs ~= nil and hs[1] ~= nil
   local paying = false
   if budget and (vm.debt or 0) >= budget and (has_handlers or (vm.wait and not vm.hmain)) then
-    paying = true
-    vm.debt = vm.debt - budget -- still paying for earlier checks: skip them this tick
+    paying = true -- still paying for earlier checks: skip them this tick
+    -- a VM that runs this tick pays in run() (run_inner takes the debt off its budget)
+    if vm.status ~= "running" then vm.debt = vm.debt - budget end
   end
   local checked = false
   if not vm.hmain then expire_untils(vm, now) end
+  if vm.idle and not vm.hmain and not has_handlers then
+    -- reached its end, and its last handler was removed (off() in the console)
+    vm.idle = nil
+    vm.status = "halted"
+    return
+  end
   if host and has_handlers and not paying then
     V.ops = 0
     caching = true
@@ -1784,7 +1801,7 @@ function M.wake(vm, now, host, budget)
     if budget then vm.debt = (vm.debt or 0) + cost end
     checked = true
   end
-  if host and not vm.hmain and vm.status == "waiting" and vm.hq and vm.hq[1] then
+  if host and not paying and not vm.hmain and vm.status == "waiting" and vm.hq and vm.hq[1] then
     -- the main program is parked in a wait: run the queued handler calls first
     suspend_main(vm)
     local ctx = make_ctx(vm, host)
