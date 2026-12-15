@@ -1,4 +1,14 @@
 ---------------------------------------------------------------------------------------------------
+Version: 1.1.0
+Date: 2026-12-14
+  Features:
+    - The Debug pane has a Cost section: the program's steps per tick (out of the Instructions per tick
+      map setting) and its script time per tick, averaged over the last second.
+    - New /macroprocessor-stats [ticks] command. It times every processor for 300 ticks (or the given
+      number) and lists the ten that run the most steps, with their time per tick and a map link.
+  Balancing:
+    - The Macroprocessor recipe takes 5 electronic circuits instead of 5 advanced circuits.
+---------------------------------------------------------------------------------------------------
 Version: 1.0.0
 Date: 2026-12-13
   Major Features:
