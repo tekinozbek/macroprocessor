@@ -1,4 +1,6 @@
 ---------------------------------------------------------------------------------------------------
+Version: 1.2.0
+Date: 2026-12-15
   Features:
     - Event handlers: on_change, on_signal, on_lt, on_gt, on_eq, on_neq, on_any, on_power, on_empty and
       on_nonempty take the arguments of the matching wait plus a function, and call it when the event
