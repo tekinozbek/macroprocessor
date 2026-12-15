@@ -193,6 +193,7 @@ local function recompile_after_update(proc)
   if not proc.vm and not proc.compile_error then return end
   local prog, err = compile(proc.source)
   if not prog then
+    proc.console = gui.console_lines(proc) -- keep the console
     proc.vm = nil
     proc.compile_error = err
     clear_outputs(proc)
@@ -1036,6 +1037,13 @@ commands.add_command("macroprocessor-stats",
   "[ticks] - Times every Macroprocessor for a while (default 300 ticks, 5 seconds) and lists the busiest.",
   stats_command)
 
+-- Console lines for the remote interface: stamps as plain "[tick]" text.
+local function remote_log(lines)
+  local out = {}
+  for i, line in ipairs(lines) do out[i] = vm_mod.show_line(line, "ticks") end
+  return out
+end
+
 -- Remote interface (scripting / automated tests).
 remote.add_interface("macroprocessor", {
   -- Compile and start a program on the processor with this unit number.
@@ -1061,7 +1069,7 @@ remote.add_interface("macroprocessor", {
       paused = vm and vm.paused or false,
       error = vm and vm.error,
       outputs = vm and vm.outputs,
-      log = gui.console_lines(proc),
+      log = remote_log(gui.console_lines(proc)),
     }
   end,
   stop = function(unit)

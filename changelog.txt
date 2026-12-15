@@ -1,4 +1,17 @@
 ---------------------------------------------------------------------------------------------------
+Version: 1.2.1
+Date: 2026-12-15
+  Features:
+    - New per-player setting "Console time stamps": console lines show the elapsed game time as
+      [HH:MM:SS] (the default) or the game tick as [1234].
+    - Example programs in the repository's examples folder: a backup power switchover and a
+      logistics train loader.
+  Changes:
+    - The editor and console are a little wider, so 80 columns of code fit even with the scroll bar.
+    - Every help() page fits in 80 columns.
+  Bugfixes:
+    - A program that no longer compiles after a mod update keeps its console history.
+---------------------------------------------------------------------------------------------------
 Version: 1.2.0
 Date: 2026-12-15
   Features:

@@ -1962,11 +1962,13 @@ test("example: train loader", function()
   local loaded = 0
   for t = 0, 120 do
     h.now = t
-    -- a train arrives at 2 and 60 with the same requests, and leaves at 40 and 100
-    if t == 2 or t == 60 then h.green["item:iron-plate"] = -200; h.green["item:coal"] = -50 end
+    -- a train arrives at 2 and 60 with the same requests (coal a tick late), and leaves at 40 and 100
+    if t == 2 or t == 60 then h.green["item:iron-plate"] = -200 end
+    if t == 3 or t == 61 then h.green["item:coal"] = -50 end
     if t == 40 or t == 100 then h.green = {} end
-    -- the requester chest fills while R=1 (inserters overshoot to 210), the loader empties it while L=1
-    if (outs.green["virtual:signal-R@normal"] or 0) == 1 then
+    -- the requester chest fills while it has requests (robots overshoot to 210), the loader
+    -- empties it while L=1
+    if (outs.green["item:iron-plate@normal"] or 0) > 0 then
       h.red["item:iron-plate"] = math.min(210, chest("iron-plate") + 30)
       h.red["item:coal"] = math.min(50, chest("coal") + 25)
     elseif (outs.red["virtual:signal-L@normal"] or 0) == 1 then

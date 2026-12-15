@@ -179,14 +179,16 @@ end
 -- the edited line's number (see on_text_changed).
 ---------------------------------------------------------------------------
 
--- Measured in-game for the macroprocessor-mono font (size 14) at UI scale 1
--- (a 79-character line spans 653 px at scale 2, so about 8.27 px each).
+-- Measured in-game for the macroprocessor-mono font (size 14), in UI-scale-1
+-- pixels: at scale 2 a 79-character line spans 1307 screen px, so a
+-- character is 1307 / 79 / 2 = 8.27 px. The old 720 px editor fit 79 of them.
 LINE_HEIGHT = 20
 CHAR_WIDTH = 8.4
 local SCROLLBAR = 12
 local PAD_H, PAD_V = 16, 8 -- the text box's padding plus room for the caret
 -- The editor shows COLUMNS characters even with its vertical scroll bar.
 -- 752 = 52 + 12 + ceil(80 * 8.4) + 16; prototypes/gui.lua uses the same width.
+-- That leaves 752 - 52 - 12 - 7 (left padding) = 681 px, about 82 characters.
 M.COLUMNS = 80
 M.VIEW_W = GUTTER_WIDTH + SCROLLBAR + math.ceil(M.COLUMNS * CHAR_WIDTH) + PAD_H
 local VIEW_W, VIEW_H = M.VIEW_W, 360 -- macroprocessor_editor_pane
