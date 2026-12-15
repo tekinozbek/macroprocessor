@@ -142,6 +142,7 @@ use `random` as its own variable name, but that hides the module.
 | `input["iron-plate"]` | red + green (what a vanilla combinator sees) |
 | `output["iron-plate"] = 5` | set an output signal on both output wires (`= 0` removes it) |
 | `output.red.A = 5`, `output.green.A = 5` | set it on one output wire only |
+| `output.set("E", 1)`, `output.red.set(name, v)` | the same write as an expression that returns `None`, for use in a lambda: `on_lt("A", 25, lambda: output.set("E", 1))` |
 | `output["iron-plate"]` | read back the current output value (`output.X` reads the red side) |
 | `input.A`, `output.red.X`, `input.0` ... | shorthand for virtual `signal-A`, `signal-X`, `signal-0`, etc. |
 | `input[name]`, `output[name] = v` | `name` can be any string expression (checked at runtime) |
@@ -328,6 +329,9 @@ on_change(input.red, print)         # log every change on the red wire
 - **The handler** is a `def`, a `lambda` or a builtin (`on_change(print)`). A handler that takes no
   parameters is called with none, so `on_gt("A", 25, lambda: print("A is high"))` works. Otherwise
   the arguments must fit, or the program stops with an error when the handler is first called.
+  A lambda holds an expression, not an assignment, so to write an output from one use
+  `output.set(sig, v)` (or `output.red.set` / `output.green.set`, see 5.1):
+  `on_lt("A", 25, lambda: output.set("E", 1))`.
 - **The wire** is picked as in the waits: `wire=`, a signal reference such as `input.red.A`, or
   `input`, `input.red` or `input.green` just before the handler (`on_change(input.red, f)`).
   `ANY_SIGNAL` and `EVERY_SIGNAL` work as in the waits. `on_gt(EVERY_SIGNAL, 0, f)` calls

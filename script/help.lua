@@ -88,7 +88,10 @@ change them.
   output.A += 1               reading output.X gives the red-wire value
   output = input * 2          set every signal at once (one step)
   output.red = {"iron-plate": 10, "signal-A": 1}
-  clear(output)               also clear(output.red), clear(output.green)]],
+  clear(output)               also clear(output.red), clear(output.green)
+  output.set("E", 1)          output.E = 1 as an expression, for lambdas:
+                              on_lt("A", 25, lambda: output.set("E", 1))
+  output.red.set(name, v)     one wire (or output.green.set)]],
   clear = [[
 ## clear
   clear(output)       remove every output signal

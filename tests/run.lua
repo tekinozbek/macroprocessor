@@ -1685,5 +1685,25 @@ test("event handlers: whole-wire checks pay from the budget", function()
   assert(reads < 41, "reads " .. reads)
 end)
 
+test("output.set writes outputs as an expression", function()
+  local vm = run("f = lambda v: output.set('signal-E', v)\nprint(f(3))\noutput.red.set('signal-R', 4)\n"
+    .. "output.green.set('iron-plate', 5)\nn = 'signal-D'\nx = [output.set(n, 6)]\noutput.set('signal-E', 0)")
+  eq(vm.status, "halted", vm.error)
+  eq(vm.log[1], "[0] None")
+  local red, green = vm.outputs.red, vm.outputs.green
+  eq(red["virtual:signal-E@normal"], nil)
+  eq(red["virtual:signal-R@normal"], 4); eq(green["virtual:signal-R@normal"], nil)
+  eq(green["item:iron-plate@normal"], 5); eq(red["item:iron-plate@normal"], nil)
+  eq(red["virtual:signal-D@normal"], 6); eq(green["virtual:signal-D@normal"], 6)
+  -- from an event handler
+  vm = run("on_lt('signal-A', 25, lambda: output.set('signal-E', 1))\nwait(5)\nhalt()", { on_tick = function(t, h)
+    h.red["virtual:signal-A"] = t < 2 and 30 or 10 end })
+  eq(vm.outputs.red["virtual:signal-E@normal"], 1)
+  assert(compile_err("input.set('signal-A', 1)"):find("can't be written"))
+  assert(compile_err("output.set('signal-A')"):find("takes a signal name and a value"))
+  assert(compile_err("output.set('bogus', 1)"):find("bogus"))
+  eq(run("output.set(5, 1)").status, "error")
+end)
+
 print(string.format("%d passed, %d failed", passed, failed))
 if failed > 0 then os.exit(1) end

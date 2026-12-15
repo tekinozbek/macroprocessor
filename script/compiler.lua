@@ -489,6 +489,26 @@ local function compile_ast(ast, resolve_signal)
         emit("CALL", fname, #args)
         return
       end
+      if f.obj.k == "port" and f.name == "set" then
+        -- output.set(sig, v): output[sig] = v as an expression (for lambdas), returns None
+        local label = f.obj.label
+        if f.obj.side ~= "output" then err_at(f, label .. " can't be written; use output.set(sig, v)") end
+        if #args ~= 2 or #kwargs > 0 then
+          err_at(n, label .. ".set() takes a signal name and a value, e.g. " .. label .. ".set(\"E\", 1)")
+        end
+        local sig = args[1]
+        expr(args[2])
+        if sig.k == "str" then
+          cur_line = n.line
+          emit("WRITE", const_of(sig.value, sig), f.obj.chan)
+        else
+          expr(sig)
+          cur_line = n.line
+          emit("WRITE_DYN", f.obj.chan)
+        end
+        emit("PUSH_NONE")
+        return
+      end
       expr(f.obj)
       for _, a in ipairs(args) do expr(a) end
       for _, kw in ipairs(kwargs) do expr(kw.value) end
