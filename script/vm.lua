@@ -557,7 +557,7 @@ local function enter_handlers(vm, ctx)
   while q and q[1] do
     local item = table.remove(q, 1)
     local h = find_handler(vm, item.id)
-    if h then -- else removed by off() while queued
+    if h then -- else removed by unhook() while queued
       local args, argc = handler_args(h, item.r)
       local fv = h.f
       local what = "on_" .. h.kind .. "()'s handler"
@@ -1452,7 +1452,7 @@ run_inner = function(vm, host, budget)
       end
       local hs = vm.handlers or {}
       if #hs >= M.MAX_HANDLERS then
-        err_out("too many event handlers (" .. M.MAX_HANDLERS .. "), remove some with off(h)")
+        err_out("too many event handlers (" .. M.MAX_HANDLERS .. "), remove some with unhook(h)")
         return executed
       end
       local w, first = read_event(ctx, stack, sp - 1, kind, chan, count, "on_")
@@ -1781,7 +1781,7 @@ function M.wake(vm, now, host, budget)
   local checked = false
   if not vm.hmain then expire_untils(vm, now) end
   if vm.idle and not vm.hmain and not has_handlers then
-    -- reached its end, and its last handler was removed (off() in the console)
+    -- reached its end, and its last handler was removed (unhook() in the console)
     vm.idle = nil
     vm.status = "halted"
     return

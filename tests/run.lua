@@ -1571,14 +1571,14 @@ test("event handlers: order, queueing and the main program", function()
   assert(l[6] == "start 4 40", l[6])
 end)
 
-test("event handlers: end of program, off(), halt() and errors", function()
+test("event handlers: end of program, unhook(), halt() and errors", function()
   -- reaching the end keeps the program alive; removing the last handler finishes it
-  local vm = run("n = 0\ndef f(sig, v):\n    global n\n    n += 1\n    print('got', v)\n    if n == 2:\n        off(h)\n"
+  local vm = run("n = 0\ndef f(sig, v):\n    global n\n    n += 1\n    print('got', v)\n    if n == 2:\n        unhook(h)\n"
     .. "h = on_signal('signal-A', f)\nprint('installed')", { on_tick = setter({ [3] = 1, [5] = 2, [7] = 3 }) })
   eq(vm.status, "halted", vm.error)
   eq(hlines(vm), "[0] installed\n[0] end of program, waiting for events\n[3] got 1\n[5] got 2")
-  -- off() returns whether it removed something; off() removes all; halt() ends the handlers too
-  vm = run("h = on_change(print)\nprint(off(h), off(h), off(99))\non_change(print)\noff()\nprint('x')")
+  -- unhook() returns whether it removed something; unhook() removes all; halt() ends the handlers too
+  vm = run("h = on_change(print)\nprint(unhook(h), unhook(h), unhook(99))\non_change(print)\nunhook()\nprint('x')")
   eq(vm.status, "halted", vm.error)
   eq(hlines(vm), "[0] True False False\n[0] x")
   vm = run("on_change(print)\nhalt()", { on_tick = setter({ [2] = 1 }) })
@@ -1747,11 +1747,12 @@ test("event handlers: review fixes", function()
     for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^%[%d+%] ", "")) end
     return table.concat(l, "|")
   end
-  -- 1.1.0 programs that use off / on_* as their own names still compile and run
-  eq(plain(run("off = 0\nprint(off)")), "0")
+  -- 1.1.0 programs that use off, unhook / on_* as their own names still compile and run
+  eq(plain(run("unhook = 0\nprint(unhook)")), "0")
+  eq(plain(run("off = 1\nprint(off)")), "1") -- off is an ordinary name again
   eq(plain(run("def on_change(x):\n    return x * 2\nprint(on_change(2))")), "4")
-  eq(plain(run("def f(off, on_gt):\n    return off + on_gt\nprint(f(1, 2), (lambda off: off)(3))")), "3 3")
-  eq(plain(run("def g():\n    off = 5\n    return off\nprint(g())")), "5")
+  eq(plain(run("def f(unhook, on_gt):\n    return unhook + on_gt\nprint(f(1, 2), (lambda unhook: unhook)(3))")), "3 3")
+  eq(plain(run("def g():\n    unhook = 5\n    return unhook\nprint(g())")), "5")
   -- debt is paid once per tick while handlers are installed and the main program runs
   local vm = vm_mod.new(assert(compiler.compile("on_gt('signal-A', 0, print)\nx = 0\nwhile True:\n    x += 1", resolve)))
   local h = make_host()
@@ -1779,12 +1780,12 @@ test("event handlers: review fixes", function()
     { on_tick = function(t, hh) if t == 2 then hh.red["virtual:signal-A"] = 1 end end })
   eq(vm.status, "halted", vm.error)
   eq(#vm.log, 0)
-  -- off() in the console acts on the running program; a program at its end then finishes
+  -- unhook() in the console acts on the running program; a program at its end then finishes
   vm = vm_mod.new(assert(compiler.compile("h = on_change(print)", resolve)))
   h = make_host()
   vm_mod.run(vm, h, 100)
   eq(vm.status, "waiting")
-  local c = vm_mod.new(assert(compiler.compile("print(off(1), off(1))", resolve)))
+  local c = vm_mod.new(assert(compiler.compile("print(unhook(1), unhook(1))", resolve)))
   c.no_handlers, c.program_vm = true, vm
   vm_mod.run(c, h, 100)
   eq(c.log[1], "[0] True False")

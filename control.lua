@@ -686,7 +686,7 @@ local function run_console(proc, line)
   local scratch = vm_mod.new(prog)
   scratch.no_break = true -- breakpoint() does nothing in the console
   scratch.no_handlers = true -- on_*() is an error in the console
-  scratch.program_vm = proc.vm -- off() acts on the running program's handlers
+  scratch.program_vm = proc.vm -- unhook() acts on the running program's handlers
   scratch.log = gui.console_lines(proc) -- prints and cls() act on the real console
   vm_mod.run(scratch, get_host(proc.entity.unit_number, proc.entity), CONSOLE_BUDGET)
   if scratch.status == "running" then

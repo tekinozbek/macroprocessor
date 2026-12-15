@@ -101,7 +101,7 @@ These work as in Python:
 `dict` (also `dict(a=1)`, `dict(pairs)`, `dict(input.red)`), `set`, `str`, `repr`, `int`, `float`,
 `bool`, `round(x[, n])` (half to even), `divmod`, `pow`, `type` (returns the name as a string),
 `format(x, spec="")`, `tick()`, `wait(n=1)`, the `random` module (`random.randint` and friends,
-see below), the event waits in 6.1, the event handlers in 6.2 (`on_gt(...)`, `off(h)` and friends), `halt()`, `clear(x)`, `cls()` (clears the console) and `help([name])`.
+see below), the event waits in 6.1, the event handlers in 6.2 (`on_gt(...)`, `unhook(h)` and friends), `halt()`, `clear(x)`, `cls()` (clears the console) and `help([name])`.
 
 Format specs (f-strings, `format`, `str.format`) follow Python's mini-language:
 `[[fill]align][sign][#][0][width][,|_][.precision][type]`, align `< > ^ =`, sign `+ - space`,
@@ -341,9 +341,9 @@ on_change(input.red, print)         # log every change on the red wire
   `input`, `input.red` or `input.green` just before the handler (`on_change(input.red, f)`).
   `ANY_SIGNAL` and `EVERY_SIGNAL` work as in the waits. `on_gt(EVERY_SIGNAL, 0, f)` calls
   `f(signals)` with the whole wire, like `wait_gt(EVERY_SIGNAL, 0)` returns it.
-- **The handle.** `on_*()` returns a handle (an int). `off(h)` removes that handler and returns
-  `True`, or `False` if it was already removed. `off()` removes every handler. A handler can remove
-  itself, which makes a one-shot: `h = on_gt("A", 25, once)` with `off(h)` inside `once`.
+- **The handle.** `on_*()` returns a handle (an int). `unhook(h)` removes that handler and returns
+  `True`, or `False` if it was already removed. `unhook()` removes every handler. A handler can
+  remove itself, which makes a one-shot: `h = on_gt("A", 25, once)` with `unhook(h)` inside `once`.
 - **Edge-triggered.** A condition handler (`on_lt`/`gt`/`eq`/`neq`, `on_any`, `on_power`,
   `on_empty`, `on_nonempty`) fires when its condition becomes true, once, and not again until the
   condition has been false at a check. If the condition already holds when the handler is installed,
@@ -392,9 +392,9 @@ on_change(input.red, print)         # log every change on the red wire
 - **Debugging.** Step and breakpoints work inside handlers, and the Debug pane shows a handler call
   like any other function call.
 - **The console** can't install handlers (`on_*()` there is an error), since the console's line ends
-  right away. `off(h)` and `off()` typed in the console remove the running program's handlers. If
-  the program had reached its end, it then finishes.
-- **Names.** A program can still use `off` and the `on_*` names for its own variables, functions
+  right away. `unhook(h)` and `unhook()` typed in the console remove the running program's
+  handlers. If the program had reached its end, it then finishes.
+- **Names.** A program can still use `unhook` and the `on_*` names for its own variables, functions
   and parameters (programs written before handlers existed keep working). Its own name then hides
   the builtin.
 

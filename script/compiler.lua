@@ -38,7 +38,7 @@ for name, kind in pairs(WAIT_EVENTS) do
 end
 -- Names added after 1.1.0: a program may still use them for its own variables, functions and
 -- parameters, which then hide the builtin (so older programs keep compiling).
-local SOFT = { off = true }
+local SOFT = { unhook = true }
 for name in pairs(ON_EVENTS) do SOFT[name] = true end
 
 local RESERVED = { input = true, output = true, math = true }

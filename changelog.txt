@@ -2,8 +2,8 @@
   Features:
     - Event handlers: on_change, on_signal, on_lt, on_gt, on_eq, on_neq, on_any, on_power, on_empty and
       on_nonempty take the arguments of the matching wait plus a function, and call it when the event
-      happens while the program goes on with its own work. off(h) removes one handler, off() all of
-      them. A program with handlers keeps running after its end. See help(handlers).
+      happens while the program goes on with its own work. unhook(h) removes one handler, unhook()
+      all of them. A program with handlers keeps running after its end. See help(handlers).
     - output.set(sig, v), output.red.set and output.green.set write an output from an expression, for
       example in a lambda: on_lt("A", 25, lambda: output.set("E", 1)).
   Bugfixes:

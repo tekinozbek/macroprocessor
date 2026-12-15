@@ -38,7 +38,7 @@ help(list), help(f), help(for) ...
 
 ## Event handlers
   on_change  on_signal  on_lt  on_gt  on_eq  on_neq  on_any
-  on_power  on_empty  on_nonempty  off  see help(handlers)
+  on_power  on_empty  on_nonempty  unhook  see help(handlers)
 
 ## Strings
   f"x = {x}  {y:.2f}"   "{} {}".format(a, b)   see help(f), help(str)
@@ -203,7 +203,7 @@ your program goes on with its own work:
   on_power(f)              full power returns      f()  (after any outage)
   on_empty(f)              the wire empties        f()
   on_nonempty(f)           a signal arrives        f([(sig, v), ...])
-  off(h)                   remove one handler (off() removes them all)
+  unhook(h)                remove one handler (unhook() removes all)
 
 A handler without parameters is called with none. sig arrives as the
 long name ("signal-A"); "A" and "signal-A" both work as names anywhere.
@@ -475,7 +475,7 @@ local function lookup(topic)
   local base = topic:match("^([%a_]+)") or topic
   if TOPICS[base] then return TOPICS[base] end
   if base:match("^wait_") then return TOPICS.events end
-  if base:match("^on_") or base == "off" then return TOPICS.handlers end
+  if base:match("^on_") or base == "unhook" then return TOPICS.handlers end
   if LATER[topic] then return topic .. " is not supported. See help() for what is." end
   return "No help for '" .. topic .. "'. Try help()."
 end
