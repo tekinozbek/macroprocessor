@@ -1,0 +1,35 @@
+# Macroprocessor
+
+A Factorio 2.1 mod: a combinator that runs a small Python-like language.
+
+## Rules
+
+1. **`experimental` is always ahead of or equal to `main`, never behind.** Work happens on
+   `experimental`. To release, fast-forward `main` to it. If `main` ever gets a commit that
+   `experimental` lacks, fast-forward `experimental` to `main` right away.
+2. **Only two remote branches: `experimental` and `main`.** Don't push any other branch to origin.
+   Delete any other remote branch that turns up, such as a `claude/...` branch.
+3. **Only change the version for a release.** Leave the version in `info.json` and in the changelog
+   headers alone until a release, and ask Tekin before changing it.
+4. **`changelog.txt` follows [Factorio's changelog format](https://lua-api.factorio.com/latest/auxiliary/changelog-format.html).**
+   A line of 99 dashes, then `Version: X.Y.Z` and `Date: YYYY-MM-DD`. Category lines are indented
+   2 spaces and end with `:` (e.g. `Features:`, `Changes:`, `Bugfixes:`, `Balancing:`,
+   `Graphics:`). Entries are indented 4 spaces and start with `- `, and continuation lines are
+   indented 6 spaces. Use spaces only, with no trailing whitespace and the newest version on top.
+5. **List Claude as a co-author on every commit it writes.** End the message with a
+   `Co-Authored-By: Claude ... <noreply@anthropic.com>` trailer.
+
+## Testing
+
+Run `lua tests/run.lua` from the repo root (Lua 5.4, with the tests shimming `bit32`). Mod code
+must stay Lua 5.2-compatible.
+
+## Releasing
+
+1. Fast-forward `main` to `experimental`.
+2. Set the version in `info.json` and add the changelog entry.
+3. Commit, then tag `vX.Y.Z`.
+4. Build the zip with `git archive --prefix=macroprocessor/ -o macroprocessor_X.Y.Z.zip HEAD`.
+   `.gitattributes` keeps dev-only files out of it.
+5. Push `main` and the tag, and fast-forward and push `experimental`.
+6. Run `gh release create vX.Y.Z` with the changelog entry as notes and the zip attached.
