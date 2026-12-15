@@ -100,7 +100,8 @@ change them.
   clear(x)            empty a list, dict or set (same as x.clear())
 
 To clear the console, use cls().]],
-  cls = "cls(): clear the console (like its Clear button). Otherwise the console is kept across Run and Stop.",
+  cls = "cls(): clear the console (like its Clear button).\n"
+    .. "Otherwise the console is kept across Run and Stop.",
   wait = [[
 ## wait(n=1)
 Pause this program for n game ticks (n >= 1), then continue.
@@ -254,11 +255,12 @@ in the editor. The Debug pane then shows its variables; Step and Run carry
 on. Does nothing in the console.]],
   print = [[
 ## print(x, ..., sep=" ", end="\n")
-Write to the console, prefixed with the game tick. With end="", the next
-print continues the same line.
+Write to the console, prefixed with the game time (or the game tick, per
+the Console time stamps setting). With end="", the next print continues
+the same line.
 
-  print("plates", input["iron-plate"])    [1234] plates 50
-  print(input.red)                        [1234] {'iron-plate': 50}
+  print("plates", input["iron-plate"])    [00:01:02] plates 50
+  print(input.red)                        [00:01:02] {'iron-plate': 50}
   print(f"{input['iron-plate']:>6}")      formatting: see help(f)
 
 The console keeps the last 200 lines; cls() clears it.]],
@@ -318,7 +320,7 @@ See help(events).]],
   enumerate = "enumerate(iterable, start=0): a list of (index, item) pairs.\n"
     .. "  for i, x in enumerate(items): ...",
   zip = "zip(a, b, ...): a list of tuples that pair up the items.\n  for x, y in zip(xs, ys): ...",
-  any = "any(iterable): True if any item is true.  all(iterable): True if every item is true.",
+  any = "any(iterable): True if any item is true.\nall(iterable): True if every item is true.",
   int = "int(x): convert to a 32-bit int (floats truncate toward zero,\n"
     .. "strings are parsed).",
   float = "float(x): convert to float. float('inf') and float('nan') work too.",
@@ -488,6 +490,15 @@ end
 
 -- Console lines starting with HEADING are drawn as headings (script/gui.lua).
 M.HEADING = "\1"
+
+-- The help text before wrapping, and every topic name (tests check both).
+M.raw = lookup
+function M.topics()
+  local names = {}
+  for k in pairs(TOPICS) do names[#names + 1] = k end
+  table.sort(names)
+  return names
+end
 
 function M.get(topic)
   local text = wrap(lookup(topic))

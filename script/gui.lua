@@ -140,7 +140,7 @@ function M.open(player, unit, proc)
   prompt.style.vertical_align = "center"
   local cmd = prompt.add({ type = "textfield", name = "mp_console_input", style = "macroprocessor_console_textfield",
     tooltip = { "macroprocessor.console-tooltip" } })
-  cmd.style.width = 720 - 2 * (28 + 4)
+  cmd.style.width = M.VIEW_W - 2 * (28 + 4)
   for _, b in ipairs({ { "mp_scroll_end", "follow", "scroll_end", "scroll-to-end-tooltip" },
       { "mp_clear_console", "clear", "clear_console", "clear-console-tooltip" } }) do
     local btn = prompt.add({ type = "sprite-button", name = b[1], sprite = "macroprocessor-tool-" .. b[2],
@@ -179,12 +179,17 @@ end
 -- the edited line's number (see on_text_changed).
 ---------------------------------------------------------------------------
 
--- Measured in-game for the macroprocessor-mono font (size 14) at UI scale 1.
+-- Measured in-game for the macroprocessor-mono font (size 14) at UI scale 1
+-- (a 79-character line spans 653 px at scale 2, so about 8.27 px each).
 LINE_HEIGHT = 20
-CHAR_WIDTH = 9
-local VIEW_W, VIEW_H = 720, 360 -- macroprocessor_editor_pane
+CHAR_WIDTH = 8.4
 local SCROLLBAR = 12
-local PAD_H, PAD_V = 24, 8 -- the text box's padding plus room for the caret
+local PAD_H, PAD_V = 16, 8 -- the text box's padding plus room for the caret
+-- The editor shows COLUMNS characters even with its vertical scroll bar.
+-- 752 = 52 + 12 + ceil(80 * 8.4) + 16; prototypes/gui.lua uses the same width.
+M.COLUMNS = 80
+M.VIEW_W = GUTTER_WIDTH + SCROLLBAR + math.ceil(M.COLUMNS * CHAR_WIDTH) + PAD_H
+local VIEW_W, VIEW_H = M.VIEW_W, 360 -- macroprocessor_editor_pane
 
 local function count_lines(text)
   local n, longest = 0, 0
@@ -218,7 +223,7 @@ end
 function M.fit_code(code, gutter, proc)
   local n, longest = count_lines(code.text)
   local h = math.max(VIEW_H - SCROLLBAR, n * LINE_HEIGHT + PAD_V)
-  local w = math.max(VIEW_W - GUTTER_WIDTH - SCROLLBAR, longest * CHAR_WIDTH + PAD_H)
+  local w = math.max(VIEW_W - GUTTER_WIDTH - SCROLLBAR, math.ceil(longest * CHAR_WIDTH) + PAD_H)
   code.style.height = h
   code.style.width = w
   local labels = gutter.children
@@ -578,17 +583,20 @@ end
 function M.render_console(player, pane, lines)
   local seq, clears, edits = lines.seq or 0, lines.clears or 0, lines.edits or 0
   local t = pane.tags or {}
-  if t.seq == seq and t.clears == clears and t.n == #lines and (t.edits or 0) == edits then return end
+  local mode = M.time_mode(player)
+  if t.seq == seq and t.clears == clears and t.n == #lines and (t.edits or 0) == edits
+    and t.time == mode then return end
   local children = {}
   for i, c in ipairs(pane.children) do children[i] = c end
   local fresh = t.clears ~= clears or t.seq == nil or seq < t.seq or (t.edits or 0) ~= edits
+    or t.time ~= mode
   local added = fresh and #lines or math.min(seq - t.seq, #lines)
   if fresh then
     pane.clear()
     children = {}
   end
   for i = #lines - added + 1, #lines do
-    local text = lines[i]
+    local text = vm_mod.show_line(lines[i], mode)
     local style = "macroprocessor_log_line"
     if text:sub(1, 1) == "\1" then -- help() heading
       text, style = text:sub(2), "macroprocessor_log_heading"
@@ -599,8 +607,14 @@ function M.render_console(player, pane, lines)
   -- drop lines trimmed off the front of the log
   local extra = #children + added - #lines
   for i = 1, extra do children[i].destroy() end
-  pane.tags = { seq = seq, clears = clears, n = #lines, edits = edits }
+  pane.tags = { seq = seq, clears = clears, n = #lines, edits = edits, time = mode }
   if added > 0 and M.following(player) then M.request_scroll(player) end
+end
+
+-- How this player's console shows time stamps (the console-time setting).
+function M.time_mode(player)
+  local s = player.mod_settings and player.mod_settings["macroprocessor-console-time"]
+  return s and s.value or "game-time"
 end
 
 -- Following = keep jumping to the newest line. On when the editor opens; the

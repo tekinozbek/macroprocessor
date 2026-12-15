@@ -74,9 +74,34 @@ function M.log(vm, line)
   M.append(vm.log, line)
 end
 
--- Console line prefix: the game tick.
+-- Console line prefix: STAMP and the game tick, as "\2[1234]". The console
+-- shows it per player as game time or ticks (show_line), so the marker tells
+-- a stamp from printed text that happens to start with "[123]".
+M.STAMP = "\2"
 function M.stamp(tick)
-  return "[" .. tick .. "]"
+  return M.STAMP .. "[" .. tick .. "]"
+end
+
+-- Elapsed game time at 60 ticks per second: "[HH:MM:SS]", hours unbounded.
+function M.game_time(tick)
+  local s = math.floor(tick / 60)
+  return string.format("[%02d:%02d:%02d]", math.floor(s / 3600), math.floor(s / 60) % 60, s % 60)
+end
+
+-- Consoles saved by older versions have "[1234] ..." lines without the marker.
+function M.mark_old_stamps(log)
+  for i = 1, #log do
+    if log[i]:match("^%[%d+%] ") then log[i] = M.STAMP .. log[i] end
+  end
+end
+
+-- A console line as shown: the stamp as game time ("game-time") or ticks.
+function M.show_line(line, mode)
+  if line:sub(1, 1) ~= M.STAMP then return line end
+  if mode == "ticks" then return line:sub(2) end
+  local tick, rest = line:match("^\2%[(%d+)%](.*)$")
+  if not tick then return line:sub(2) end
+  return M.game_time(tonumber(tick)) .. rest
 end
 
 local function signal_key(sig)

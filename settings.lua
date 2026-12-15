@@ -17,4 +17,13 @@ data:extend({
     default_value = true,
     order = "b",
   },
+  {
+    -- console time stamps: elapsed game time [HH:MM:SS] or the raw game tick
+    type = "string-setting",
+    name = "macroprocessor-console-time",
+    setting_type = "runtime-per-user",
+    default_value = "game-time",
+    allowed_values = { "game-time", "ticks" },
+    order = "c",
+  },
 })

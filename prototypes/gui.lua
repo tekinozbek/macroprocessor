@@ -22,13 +22,16 @@ end
 
 local styles = data.raw["gui-style"].default
 
+-- Width of the editor, console and prompt: 80 columns of code (script/gui.lua VIEW_W)
+local VIEW_W = 752
+
 -- Editor: a scroll pane holding the line-number gutter and the code text box
 -- side by side. The text box is sized to its text (script/gui.lua fit_code),
 -- so it never scrolls by itself and the pane scrolls both together.
 styles.macroprocessor_editor_pane = {
   type = "scroll_pane_style",
   parent = "deep_scroll_pane",
-  width = 720,
+  width = VIEW_W,
   height = 360,
   padding = 0,
   extra_padding_when_activated = 0,
@@ -64,7 +67,7 @@ styles.macroprocessor_gutter_label = {
 styles.macroprocessor_log_pane = {
   type = "scroll_pane_style",
   parent = "deep_scroll_pane",
-  width = 720,
+  width = VIEW_W,
   height = 360,
   padding = 4,
   vertical_flow_style = { type = "vertical_flow_style", vertical_spacing = 0 },
@@ -107,5 +110,5 @@ styles.macroprocessor_console_textfield = {
   parent = "textbox",
   font = "macroprocessor-mono",
   rich_text_setting = "disabled",
-  width = 720,
+  width = VIEW_W,
 }

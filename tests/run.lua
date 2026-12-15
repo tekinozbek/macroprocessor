@@ -593,7 +593,7 @@ test("help", function()
     assert(vm.status == "halted", vm.error)
     for _, l in ipairs(vm.log) do
       assert(#l <= 80, "help line over 80 chars: " .. l)
-      assert(not l:find("^%[%d+%]"), "help has no tick prefix: " .. l)
+      assert(not l:find("^\2"), "help has no time stamp: " .. l)
     end
     return table.concat(vm.log, "\n")
   end
@@ -618,6 +618,21 @@ test("help", function()
       assert(#line <= 78, tostring(t) .. ": " .. line)
       assert(not line:find("^## "), "unconverted heading: " .. line)
     end
+  end
+  -- every topic's own text fits in 80 columns, without relying on the wrapper
+  local topics = help.topics()
+  assert(#topics > 50, "help.topics lists every topic")
+  table.insert(topics, 1, false)
+  for _, t in ipairs(topics) do
+    for _, text in ipairs({ help.raw(t or nil), help.get(t or nil) }) do
+      for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+        local n = #line:gsub("^\1", ""):gsub("[\128-\191]", "")
+        assert(n <= 80, tostring(t) .. ": " .. n .. " chars: " .. line)
+      end
+    end
+  end
+  for _, t in ipairs({ "class", "nosuchthing", "wait_foo", "on_foo" }) do
+    for line in (help.get(t) .. "\n"):gmatch("([^\n]*)\n") do assert(#line <= 80, line) end
   end
   -- headings are marked for the console, and the text is laid out in sections
   assert(help.get("events"):find("^\1Event waits\n"))
@@ -665,8 +680,62 @@ test("f-strings", function()
 end)
 
 test("console time stamps", function()
-  eq(vm_mod.stamp(0), "[0]")
-  eq(vm_mod.stamp(1234), "[1234]")
+  eq(vm_mod.stamp(0), "\2[0]")
+  eq(vm_mod.stamp(1234), "\2[1234]")
+  eq(vm_mod.game_time(0), "[00:00:00]")
+  eq(vm_mod.game_time(59), "[00:00:00]")
+  eq(vm_mod.game_time(60), "[00:00:01]")
+  eq(vm_mod.game_time(60 * 3723), "[01:02:03]")
+  eq(vm_mod.game_time(60 * (123 * 3600 + 4 * 60 + 5) + 30), "[123:04:05]")
+  eq(vm_mod.game_time(4294967295), "[19884:06:28]")
+  local line = vm_mod.stamp(60 * 3723) .. " hello"
+  eq(vm_mod.show_line(line, "game-time"), "[01:02:03] hello")
+  eq(vm_mod.show_line(line, "ticks"), "[223380] hello")
+  -- unstamped lines (help, echoed input, print(end=...) continuations) stay as they are
+  eq(vm_mod.show_line("[5] x", "game-time"), "[5] x")
+  eq(vm_mod.show_line(">>> 1", "ticks"), ">>> 1")
+  -- the console shows each player's choice, and redraws when it changes
+  local gui = require("script.gui")
+  _G.storage = { console_follow = {} }
+  _G.game = { tick = 0 }
+  local function pane()
+    local p = { children = {}, tags = {} }
+    function p.add(spec)
+      local el = { caption = spec.caption }
+      function el.destroy() for i, c in ipairs(p.children) do if c == el then table.remove(p.children, i) end end end
+      p.children[#p.children + 1] = el
+      return el
+    end
+    function p.clear() p.children = {} end
+    return p
+  end
+  local setting = { value = "game-time" }
+  local player = { index = 1, mod_settings = { ["macroprocessor-console-time"] = setting } }
+  local lines = { line, seq = 1 }
+  local p = pane()
+  gui.render_console(player, p, lines)
+  eq(p.children[1].caption, "[01:02:03] hello")
+  setting.value = "ticks"
+  gui.render_console(player, p, lines)
+  eq(#p.children, 1)
+  eq(p.children[1].caption, "[223380] hello")
+  -- consoles from older saves get the marker on their stamped lines only
+  local old = { "[12] a", ">>> 1", "\2[3] b", "[x] c" }
+  vm_mod.mark_old_stamps(old)
+  eq(table.concat(old, "|"), "\2[12] a|>>> 1|\2[3] b|[x] c")
+  -- no setting (tests, or before settings load): game time
+  eq(gui.time_mode({ index = 2 }), "game-time")
+end)
+
+test("editor fits 80 columns", function()
+  local gui = require("script.gui")
+  eq(gui.COLUMNS, 80)
+  local f = io.open("prototypes/gui.lua")
+  local src = f:read("*a")
+  f:close()
+  eq(tonumber(src:match("local VIEW_W = (%d+)")), gui.VIEW_W)
+  local _, n = src:gsub("width = VIEW_W,", "")
+  eq(n, 3) -- editor, console and prompt
 end)
 
 test("console pane appends only new lines", function()
@@ -717,8 +786,8 @@ test("review: hangs, recursion and size limits", function()
   -- self-referencing containers print and compare without crashing
   local vm = run("a = []\na.append(a)\nprint(a)\nb = a == a\nd = {}\nd['x'] = d\nprint(d)\n")
   eq(vm.status, "halted", vm.error)
-  eq(vm.log[1], "[0] [[...]]")
-  eq(vm.log[2], "[0] {'x': {...}}")
+  eq(vm.log[1], "\2[0] [[...]]")
+  eq(vm.log[2], "\2[0] {'x': {...}}")
   -- two different self-referencing lists: error, not a Lua stack overflow
   vm = run("a = []\na.append(a)\nb = []\nb.append(b)\nc = a == b\n")
   eq(vm.status, "error")
@@ -793,38 +862,38 @@ test("review: semantics", function()
   eq(show("{1, 2, 3} > {1}"), "True")
   -- print end= and sep=
   vm = run('print("a", end="")\nprint("b", "c", sep="-")\nprint("x", end="!\\n")\nprint("y")\n')
-  eq(vm.log[1], "[0] ab-c")
-  eq(vm.log[2], "[0] x!")
-  eq(vm.log[3], "[0] y")
+  eq(vm.log[1], "\2[0] ab-c")
+  eq(vm.log[2], "\2[0] x!")
+  eq(vm.log[3], "\2[0] y")
 end)
 
 test("printing wires", function()
   local vm = run("print(input.red)\nprint(input)\noutput.red.A = 3\noutput.green['iron-plate'] = 2\nprint(output.red, output.green)\ns = f'{input.red}'\n",
     { inputs = { red = { ["virtual:signal-B"] = 5, ["item:iron-plate"] = 7 } } })
   eq(vm.status, "halted", vm.error)
-  eq(vm.log[1], "[0] {'iron-plate': 7, 'signal-B': 5}")
-  eq(vm.log[3], "[0] {'signal-A': 3} {'iron-plate': 2}")
+  eq(vm.log[1], "\2[0] {'iron-plate': 7, 'signal-B': 5}")
+  eq(vm.log[3], "\2[0] {'signal-A': 3} {'iron-plate': 2}")
   eq(var(vm, "s"), "{'iron-plate': 7, 'signal-B': 5}")
 end)
 
 test("cls clears the console", function()
   local vm = run('print(1)\nprint(2)\ncls()\nprint(3)\n')
   eq(#vm.log, 1)
-  eq(vm.log[1], "[0] 3")
+  eq(vm.log[1], "\2[0] 3")
 end)
 
 test("print logs", function()
   local vm = run("print(1, -2, 3)\nprint()\n")
-  eq(vm.log[1], "[0] 1 -2 3")
-  eq(vm.log[2], "[0] ")
+  eq(vm.log[1], "\2[0] 1 -2 3")
+  eq(vm.log[2], "\2[0] ")
   vm = run("print('a', 1, \"b c\")\n")
-  eq(vm.log[1], "[0] a 1 b c")
+  eq(vm.log[1], "\2[0] a 1 b c")
 end)
 
 test("log keeps last 200 lines", function()
   local vm = run("i = 0\nwhile i < 260:\n    print(i)\n    i += 1\n")
   eq(#vm.log, 200)
-  eq(vm.log[200], "[0] 259")
+  eq(vm.log[200], "\2[0] 259")
 end)
 
 -- Save / load -------------------------------------------------------------------
@@ -888,7 +957,7 @@ end)
 test("event waits", function()
   local function logged(vm)
     local out = {}
-    for _, l in ipairs(vm.log) do out[#out + 1] = (l:gsub("^%[%d+%] ", "")) end
+    for _, l in ipairs(vm.log) do out[#out + 1] = (l:gsub("^\2%[%d+%] ", "")) end
     return out
   end
   -- threshold already true returns at once with (sig, v)
@@ -958,7 +1027,7 @@ test("lambdas and functions as values", function()
     local vm = run(src)
     assert(vm.status == "halted", tostring(vm.error))
     local l = {}
-    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^%[%d+%] ", "")) end
+    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^\2%[%d+%] ", "")) end
     return table.concat(l, "\n")
   end
   eq(out("sq = lambda x: x * x\nprint(sq(5), (lambda: 7)(), sq, len)"), "25 7 <function <lambda>> <built-in function len>")
@@ -976,8 +1045,8 @@ test("lambdas and functions as values", function()
   -- wait_until
   local vm = run("r = wait_until(lambda: input.red.A > 4)\nprint(r, tick())\nprint(wait_until(lambda: False, timeout=5), tick())",
     { on_tick = function(t, h) h.red["virtual:signal-A"] = t end })
-  eq(vm.log[1], "[5] True 5")
-  eq(vm.log[2], "[10] None 10")
+  eq(vm.log[1], "\2[5] True 5")
+  eq(vm.log[2], "\2[10] None 10")
   -- predicate value is returned; a wait_until survives save/load
   local prog = assert(compiler.compile("def f(lim):\n    return wait_until(lambda: input.red.A >= lim and input.red.A)\nprint(f(3))", resolve))
   vm = vm_mod.new(prog)
@@ -986,7 +1055,7 @@ test("lambdas and functions as values", function()
   assert(vm.status == "waiting" and vm.until_wait)
   local restored = load("return " .. serialize(vm))()
   h.now = 3; h.red["virtual:signal-A"] = 3; vm_mod.wake(restored, 3, h); vm_mod.run(restored, h, 1000)
-  eq(restored.log[1], "[3] 3")
+  eq(restored.log[1], "\2[3] 3")
   -- errors
   vm = run("wait_until(input.A > 1)")
   assert(vm.status == "error" and vm.error:find("needs a function"), vm.error)
@@ -1060,7 +1129,7 @@ while True:
   eq(vm.outputs.red["virtual:signal-R@normal"], 150)
   eq(vm.status, "waiting")
   vm = run(src, { ticks = 0, inputs = { red = { ["item:iron-plate"] = 500 } } })
-  eq(vm.log[1], "[0] overfull 500")
+  eq(vm.log[1], "\2[0] overfull 500")
 end)
 
 -- Editor helpers ------------------------------------------------------------------
@@ -1090,7 +1159,7 @@ end)
 test("1.2.1 review fixes", function()
   local function lines(vm)
     local l = {}
-    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^%[%d+%] ", "")) end
+    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^\2%[%d+%] ", "")) end
     return table.concat(l, "\n")
   end
   -- wait_until's timeout holds while f() is blocked in another wait or runs past the budget
@@ -1188,7 +1257,7 @@ end)
 test("ANY_SIGNAL in event waits", function()
   local function lines(vm)
     local l = {}
-    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^%[%d+%] ", "")) end
+    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^\2%[%d+%] ", "")) end
     return table.concat(l, "\n")
   end
   -- first signal on the wire, in iteration order (type, then name)
@@ -1295,7 +1364,7 @@ end)
 test("random", function()
   local function lines(vm)
     local l = {}
-    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^%[%d+%] ", "")) end
+    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^\2%[%d+%] ", "")) end
     return table.concat(l, "\n")
   end
   local src = "random.seed(42)\na = [random.randint(1, 6) for i in range(200)]\nrandom.seed(42)\n"
@@ -1358,7 +1427,7 @@ end)
 test("1.3.0 review fixes", function()
   local function lines(vm)
     local l = {}
-    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^%[%d+%] ", "")) end
+    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^\2%[%d+%] ", "")) end
     return table.concat(l, "\n")
   end
   -- wildcards can't be read or written, only waited on
@@ -1399,19 +1468,19 @@ test("pause and resume", function()
     return table.concat(l, "\n"), v
   end
   -- wait(10) from tick 0, paused over ticks 3..23: 20 ticks later, at 30
-  eq(drive("wait(10)\nprint(tick())", 3, 23, 100), "[30] 30")
+  eq(drive("wait(10)\nprint(tick())", 3, 23, 100), "\2[30] 30")
   -- nothing runs while paused, and the place is kept
   local out, v = drive("x = 0\nwhile True:\n    x += 1\n    wait()", 5, nil, 50)
   eq(v.paused, true)
   local x = v.vars[1]
   assert(x >= 4 and x <= 6, x)
   -- timeout= of an event wait is shifted too: timeout 10 from tick 0, paused 3..13 -> None at 20
-  eq(drive("print(wait_gt('A', 5, timeout=10), tick())", 3, 13, 100), "[20] None 20")
+  eq(drive("print(wait_gt('A', 5, timeout=10), tick())", 3, 13, 100), "\2[20] None 20")
   -- wait_until's timeout as well
-  eq(drive("print(wait_until(lambda: False, timeout=10), tick())", 2, 12, 100), "[20] None 20")
+  eq(drive("print(wait_until(lambda: False, timeout=10), tick())", 2, 12, 100), "\2[20] None 20")
   -- the event can still fire after resuming
   eq(drive("print(wait_gt('signal-A', 5, timeout=50), tick())", 3, 13, 100, { red = { ["virtual:signal-A"] = 9 } }),
-    "[0] ('signal-A', 9) 0")
+    "\2[0] ('signal-A', 9) 0")
   -- pause only applies to a running or waiting program; resume only to a paused one
   local _, done = drive("x = 1", nil, nil, 3)
   eq(vm_mod.pause(done, 5), false)
@@ -1449,7 +1518,7 @@ test("step", function()
   eq(step(6), 8); eq(v.paused, true)
   step(6) -- the last line: runs off the end
   eq(v.status, "halted")
-  eq(v.log[#v.log], "[6] 4")
+  eq(v.log[#v.log], "\2[6] 4")
   -- Run after a step carries on freely
   local v2 = vm_mod.new(prog)
   assert(vm_mod.pause(v2, 0))
@@ -1481,7 +1550,7 @@ test("breakpoints", function()
   eq(go(), 5); eq(v.paused, true)
   go()
   eq(v.status, "halted")
-  eq(v.log[#v.log], "[0] 3")
+  eq(v.log[#v.log], "\2[0] 3")
   -- breakpoint() takes no arguments, and does nothing where no_break is set (the console)
   compile_err("breakpoint(1)", "takes no arguments")
   local c = vm_mod.new(assert(compiler.compile("breakpoint()\nprint(1)", resolve)))
@@ -1526,34 +1595,34 @@ test("event handlers: edge-triggered, with (sig, v), at the start of the tick", 
   local vm = run("def f(sig, v):\n    print(sig, v, tick())\non_gt('signal-A', 5, f)\nwait(20)\nprint('done')\nhalt()",
     { on_tick = setter({ [3] = 9, [6] = 2, [9] = 7, [10] = 8 }) })
   eq(vm.status, "halted", vm.error)
-  eq(hlines(vm), "[3] signal-A 9 3\n[9] signal-A 7 9\n[20] done")
+  eq(hlines(vm), "\2[3] signal-A 9 3\n\2[9] signal-A 7 9\n\2[20] done")
   -- a condition that already holds fires at the first check; a handler without parameters gets none
   vm = run("on_gt('signal-A', 5, lambda: print('high', tick()))\nwait(5)\nhalt()", { inputs = { red = { ["virtual:signal-A"] = 9 } } })
-  eq(hlines(vm), "[1] high 1")
+  eq(hlines(vm), "\2[1] high 1")
   -- every kind calls with the matching wait's result
   vm = run("on_change(input.red, print)\non_signal(input.red.A, print)\non_nonempty(lambda s: print('ne', s))\n"
     .. "on_empty(lambda: print('empty'))\non_any('signal-B', 'signal-A', print)\non_neq(ANY_SIGNAL, 0, print)\n"
     .. "on_gt(EVERY_SIGNAL, 0, input.red, print)\non_power(lambda: print('power'))\nwait(10)\nhalt()",
     { on_tick = setter({ [3] = 4, [6] = 0 }) })
   eq(vm.status, "halted", vm.error)
-  eq(hlines(vm), table.concat({ "[1] empty", "[1] []", -- on_power waits for power to come back
-    "[3] [('signal-A', 4)]", "[3] signal-A 4", "[3] ne [('signal-A', 4)]", "[3] signal-A 4", "[3] signal-A 4",
-    "[6] [('signal-A', 0)]", "[6] signal-A 0", "[6] empty" }, "\n")) -- EVERY_SIGNAL > 0 held throughout
+  eq(hlines(vm), table.concat({ "\2[1] empty", "\2[1] []", -- on_power waits for power to come back
+    "\2[3] [('signal-A', 4)]", "\2[3] signal-A 4", "\2[3] ne [('signal-A', 4)]", "\2[3] signal-A 4", "\2[3] signal-A 4",
+    "\2[6] [('signal-A', 0)]", "\2[6] signal-A 0", "\2[6] empty" }, "\n")) -- EVERY_SIGNAL > 0 held throughout
 end)
 
 test("event handlers: order, queueing and the main program", function()
   -- handlers that fire in the same tick run in install order, then the main program resumes the same tick
   local vm = run("on_gt('signal-A', 0, lambda: print('one'))\non_gt('signal-A', 0, lambda: print('two'))\n"
     .. "print(wait_gt('signal-A', 0), tick())\nhalt()", { on_tick = setter({ [4] = 1 }) })
-  eq(hlines(vm), "[4] one\n[4] two\n[4] ('signal-A', 1) 4")
+  eq(hlines(vm), "\2[4] one\n\2[4] two\n\2[4] ('signal-A', 1) 4")
   -- a busy main program isn't interrupted: the handler waits for its next wait
   vm = run("on_gt('signal-A', 0, lambda: print('handler', tick()))\nx = 0\nwhile x < 300:\n    x += 1\n"
     .. "print('main', tick())\nwait(2)\nprint('end', tick())\nhalt()", { budget = 20, on_tick = setter({ [1] = 1 }) })
   eq(vm.status, "halted", vm.error)
   local main_t = tonumber(vm.log[1]:match("main (%d+)"))
   assert(main_t > 5, vm.log[1])
-  eq(vm.log[2], "[" .. (main_t + 1) .. "] handler " .. (main_t + 1))
-  eq(vm.log[3], "[" .. (main_t + 2) .. "] end " .. (main_t + 2))
+  eq(vm.log[2], "\2[" .. (main_t + 1) .. "] handler " .. (main_t + 1))
+  eq(vm.log[3], "\2[" .. (main_t + 2) .. "] end " .. (main_t + 2))
   -- a long handler spends the budget over several ticks, the main program waits for it,
   -- and the handler isn't checked again while its call runs (changes are coalesced)
   vm = run("def slow(sig, v):\n    print('start', v, tick())\n    s = 0\n    for i in range(60):\n        s += i\n"
@@ -1561,7 +1630,7 @@ test("event handlers: order, queueing and the main program", function()
     { budget = 30, on_tick = setter({ [1] = 1, [3] = 2, [4] = 3, [40] = 4 }) })
   eq(vm.status, "halted", vm.error)
   local l = {}
-  for _, line in ipairs(vm.log) do l[#l + 1] = line:gsub("^%[%d+%] ", "") end
+  for _, line in ipairs(vm.log) do l[#l + 1] = line:gsub("^\2%[%d+%] ", "") end
   eq(l[1], "start 1 1")
   assert(l[2]:match("^end 1 %d+$"), l[2])
   local t_end = tonumber(l[2]:match("(%d+)$"))
@@ -1576,11 +1645,11 @@ test("event handlers: end of program, unhook(), halt() and errors", function()
   local vm = run("n = 0\ndef f(sig, v):\n    global n\n    n += 1\n    print('got', v)\n    if n == 2:\n        unhook(h)\n"
     .. "h = on_signal('signal-A', f)\nprint('installed')", { on_tick = setter({ [3] = 1, [5] = 2, [7] = 3 }) })
   eq(vm.status, "halted", vm.error)
-  eq(hlines(vm), "[0] installed\n[0] end of program, waiting for events\n[3] got 1\n[5] got 2")
+  eq(hlines(vm), "\2[0] installed\n\2[0] end of program, waiting for events\n\2[3] got 1\n\2[5] got 2")
   -- unhook() returns whether it removed something; unhook() removes all; halt() ends the handlers too
   vm = run("h = on_change(print)\nprint(unhook(h), unhook(h), unhook(99))\non_change(print)\nunhook()\nprint('x')")
   eq(vm.status, "halted", vm.error)
-  eq(hlines(vm), "[0] True False False\n[0] x")
+  eq(hlines(vm), "\2[0] True False False\n\2[0] x")
   vm = run("on_change(print)\nhalt()", { on_tick = setter({ [2] = 1 }) })
   eq(vm.status, "halted")
   eq(hlines(vm), "")
@@ -1638,7 +1707,7 @@ test("event handlers: pause, save/load and wires", function()
   tick_to(restored, 5, 60)
   eq(restored.status, "halted", restored.error)
   local l = {}
-  for _, line in ipairs(restored.log) do l[#l + 1] = line:gsub("^%[%d+%] ", "") end
+  for _, line in ipairs(restored.log) do l[#l + 1] = line:gsub("^\2%[%d+%] ", "") end
   eq(table.concat(l, "|"), "slow 5 4950|second|('signal-B', 1)")
   -- pausing during a handler moves the main program's wait deadline too
   vm = vm_mod.new(assert(compiler.compile("def slow():\n    s = 0\n    for i in range(20):\n        s += i\n"
@@ -1653,13 +1722,13 @@ test("event handlers: pause, save/load and wires", function()
     if vm.status == "running" then vm_mod.run(vm, host, 20) end
   end
   eq(vm.status, "halted", vm.error)
-  eq(vm.log[1], "[30] None 30") -- timeout 10 from tick 0, plus 20 paused
+  eq(vm.log[1], "\2[30] None 30") -- timeout 10 from tick 0, plus 20 paused
   -- wires: a trailing input.green, and a signal reference
   vm = run("on_gt('signal-A', 0, input.green, lambda: print('green', tick()))\n"
     .. "on_gt(input.red.A, 0, lambda: print('red', tick()))\nwait(10)\nhalt()",
     { on_tick = function(t, h) if t == 2 then h.red["virtual:signal-A"] = 1 end
       if t == 4 then h.green["virtual:signal-A"] = 1 end end })
-  eq(hlines(vm), "[2] red 2\n[4] green 4")
+  eq(hlines(vm), "\2[2] red 2\n\2[4] green 4")
 end)
 
 test("event handlers: whole-wire checks pay from the budget", function()
@@ -1689,7 +1758,7 @@ test("output.set writes outputs as an expression", function()
   local vm = run("f = lambda v: output.set('signal-E', v)\nprint(f(3))\noutput.red.set('signal-R', 4)\n"
     .. "output.green.set('iron-plate', 5)\nn = 'signal-D'\nx = [output.set(n, 6)]\noutput.set('signal-E', 0)")
   eq(vm.status, "halted", vm.error)
-  eq(vm.log[1], "[0] None")
+  eq(vm.log[1], "\2[0] None")
   local red, green = vm.outputs.red, vm.outputs.green
   eq(red["virtual:signal-E@normal"], nil)
   eq(red["virtual:signal-R@normal"], 4); eq(green["virtual:signal-R@normal"], nil)
@@ -1744,7 +1813,7 @@ end)
 test("event handlers: review fixes", function()
   local function plain(vm)
     local l = {}
-    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^%[%d+%] ", "")) end
+    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^\2%[%d+%] ", "")) end
     return table.concat(l, "|")
   end
   -- 1.1.0 programs that use off, unhook / on_* as their own names still compile and run
@@ -1788,7 +1857,7 @@ test("event handlers: review fixes", function()
   local c = vm_mod.new(assert(compiler.compile("print(unhook(1), unhook(1))", resolve)))
   c.no_handlers, c.program_vm = true, vm
   vm_mod.run(c, h, 100)
-  eq(c.log[1], "[0] True False")
+  eq(c.log[1], "\2[0] True False")
   vm_mod.wake(vm, 1, h, 32)
   eq(vm.status, "halted")
   -- "A" and "signal-A" name the same signal for set, reads and waits
@@ -1804,10 +1873,10 @@ test("event handlers: an extra parameter gets the handle", function()
     { on_tick = function(t, hh) hh.red["virtual:signal-A"] = t end })
   eq(vm.status, "halted", vm.error)
   local l = {}
-  for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^%[%d+%] ", "")) end
+  for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^\2%[%d+%] ", "")) end
   eq(l[1], "once 1 1"); eq(l[2], "change 1 2"); eq(l[3], "change 1 2")
   vm = run("on_empty(lambda h: print('empty', h))\nwait(3)\nhalt()")
-  eq(vm.log[1], "[1] empty 1")
+  eq(vm.log[1], "\2[1] empty 1")
   for i = 2, #l do assert(not l[i]:find("once"), l[i]) end
   -- one parameter too many is still an error
   vm = run("on_gt('signal-A', 0, lambda a, b, c, d: 1)\nwait(5)", { on_tick = function(t, hh) hh.red["virtual:signal-A"] = 1 end })
@@ -1817,7 +1886,7 @@ end)
 test("1.2.0 review: limits, costs and nits", function()
   local function plain(vm)
     local l = {}
-    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^%[%d+%] ", "")) end
+    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^\2%[%d+%] ", "")) end
     return table.concat(l, "|")
   end
   -- str.format is capped like f-strings
@@ -1835,7 +1904,7 @@ test("1.2.0 review: limits, costs and nits", function()
   local ticks = 0
   local h = make_host()
   while vm.status == "running" and ticks < 1000 do vm_mod.run(vm, h, 100); ticks = ticks + 1 end
-  eq(vm.log[1], "[0] 20000")
+  eq(vm.log[1], "\2[0] 20000")
   assert(ticks > 50, "sum ran in " .. ticks .. " ticks")
   -- round with a huge ndigits, dict(**kw) order, no-argument methods
   eq(plain(run("print(round(1.5, 400), round(123, -400), round(2.5, 10**6), round(-1.5, -400))")), "1.5 0 2.5 -0.0")
@@ -1910,7 +1979,7 @@ test("example: train loader", function()
   end
   eq(vm.status, "waiting", vm.error)
   local l = {}
-  for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^%[%d+%] ", "")) end
+  for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^\2%[%d+%] ", "")) end
   eq(table.concat(l, "|"), "Requesting {'coal': 50, 'iron-plate': 200}|All requests fulfilled|"
     .. "Requesting {'coal': 50, 'iron-plate': 200}|All requests fulfilled")
   eq(loaded, 2 * 260) -- both trains got 210 plates and 50 coal

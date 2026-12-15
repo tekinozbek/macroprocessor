@@ -964,15 +964,21 @@ end
 -- Registration
 ---------------------------------------------------------------------------
 
-script.on_init(init_storage)
+script.on_init(function()
+  init_storage()
+  storage.stamps_marked = true -- a new map has no old-style console lines
+end)
 script.on_configuration_changed(function()
   init_storage()
   -- editors saved open were built by the old version: close them so they reopen with the new layout
   for _, player in pairs(game.players) do gui.close(player) end
   for _, proc in pairs(storage.processors) do
     ensure_outputs(proc)
+    local lines = not storage.stamps_marked and gui.console_lines(proc)
+    if lines then vm_mod.mark_old_stamps(lines) end
     recompile_after_update(proc)
   end
+  storage.stamps_marked = true -- once: later "[5] ..." lines are printed text
 end)
 
 local filter = { { filter = "name", name = MAIN } }
