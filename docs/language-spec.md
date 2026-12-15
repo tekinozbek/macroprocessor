@@ -1,4 +1,4 @@
-# Macroprocessor language spec (v1.0)
+# Macroprocessor language spec
 
 The Macroprocessor runs a subset of Python. Programs are compiled to a flat stack-machine bytecode
 and run a fixed number of steps per tick. That way the program state survives save/load, and one
@@ -6,7 +6,9 @@ processor can never stall the game. Type `help()` in the editor console for a su
 below.
 
 In the editor, Enter keeps the indentation (one level more after a line ending in `:`), Backspace in
-leading spaces removes one level, and tab characters (from pasted text, say) become 4 spaces.
+leading spaces removes one level, and tab characters (from pasted text, say) become 4 spaces. The
+editor does this by rewriting its text, so in multiplayer with lag, keys typed in the meantime can
+be lost. The Editor auto-indent per-player setting turns it off.
 
 The console under the editor runs one line at a time against the live inputs, for example `help()`,
 `input.red.A * 2` or `sorted(input)`. A bare expression shows its `repr`, like the Python REPL. The
@@ -62,8 +64,8 @@ Printing a wire (`print(input.red)`) shows it like a dict, sorted by type and th
 - f-strings `f"..."` / `F'...'`: `{expr}`, `{expr!r}` / `{expr!s}`, `{expr:spec}` (the spec may contain
   nested `{expr}`), `{expr=}` (shows `expr=` followed by the repr), and `{{` / `}}` for braces.
   No triple-quoted or raw strings.
-- Keywords: `if elif else while for in break continue pass def return global del and or not is
-  True False None`. These are reserved and give an error message if used: `class try except finally
+- Keywords: `if elif else while for in break continue pass def return global del lambda and or
+  not is True False None`. These are reserved and give an error message if used: `class try except finally
   import from with yield nonlocal raise assert as async await`.
 
 ## 3. Statements and expressions
@@ -293,8 +295,7 @@ else:
 ```
 
 The editor numbers its lines. When the program is paused, or has stopped on an error or a compile
-error, its line number is marked with a ▶ (yellow for paused, red for an error), as long as the editor still shows the code that ran. Click the marked number to scroll back
-to it. The code box grows with the text and the editor scrolls
+error, its line number is marked with a ▶ (yellow for paused, red for an error), as long as the editor still shows the code that ran. The code box grows with the text and the editor scrolls
 around it, so the numbers and the code always scroll together. After an edit it scrolls to the
 edited line. Factorio doesn't tell mods where the caret is, so moving the caret with the arrow keys
 past the edge doesn't scroll; use the mouse wheel or the scroll bar.
@@ -323,7 +324,7 @@ on_change(input.red, print)         # log every change on the red wire
 | `on_signal(sig, f)` | that signal's value changes | `f(sig, v)` |
 | `on_lt(sig, x, f)` / `on_gt` / `on_eq` / `on_neq` | the value becomes `<` / `>` / `==` / `!=` x | `f(sig, v)` |
 | `on_any(sig, ..., f)` | one of them becomes non-zero (none was) | `f(sig, v)` of the first non-zero one |
-| `on_power(f)` | full power returns (after a brownout or a blackout) | `f()` |
+| `on_power(f)` | full power returns after a brownout or a blackout (not at install) | `f()` |
 | `on_empty(f)` | the wire becomes empty | `f()` |
 | `on_nonempty(f)` | the wire gets its first signal | `f(signals)`, a sorted list of `(sig, v)` |
 
@@ -358,7 +359,7 @@ on_change(input.red, print)         # log every change on the red wire
 - **Edge-triggered.** A condition handler (`on_lt`/`gt`/`eq`/`neq`, `on_any`, `on_power`,
   `on_empty`, `on_nonempty`) fires when its condition becomes true, once, and not again until the
   condition has been false at a check. If the condition already holds when the handler is installed,
-  it fires at the first check. `on_change` and `on_signal` fire on every change, compared with the
+  it fires at the first check, except `on_power`, which only fires when power comes back. `on_change` and `on_signal` fire on every change, compared with the
   values when they last fired (or were installed).
 - **When handlers run.** The engine checks every handler once per tick, at the start of the
   processor's turn, before the main program. Handlers that fire in the same tick are queued in the
@@ -407,7 +408,9 @@ on_change(input.red, print)         # log every change on the red wire
   handlers. If the program had reached its end, it then finishes.
 - **Names.** A program can still use `unhook` and the `on_*` names for its own variables, functions
   and parameters (programs written before handlers existed keep working). Its own name then hides
-  the builtin.
+  the builtin: a `def`, a parameter or a local hides it everywhere it is visible. A global variable
+  called `unhook` hides it only once it has been assigned, but one called `on_gt` (say) hides
+  `on_gt()` in the whole program, since the `on_*` calls are compiled specially.
 
 ### 6.3 Circuit control
 
@@ -484,7 +487,8 @@ second Enter. Delete turns into a red "Delete?" button, and clicking that delete
 
 Names can be up to 40 characters, and a force can keep 500 programs. When forces merge, their
 libraries merge too. If a name clashes and the text differs, the incoming program is kept as
-`name (2)`.
+`name (2)`, shortened if needed to stay within 40 characters. A merge keeps every program, even
+past 500, and saving new ones then waits until some are deleted.
 
 ## 7. Compilation and VM
 

@@ -96,7 +96,7 @@ end
 local FUNCS = {}
 M.FUNCS = FUNCS
 -- Builtins that take no arguments: as event handlers they are called with none (vm.lua).
-M.NO_ARGS = { tick = true, cls = true, ["random.random"] = true }
+M.NO_ARGS = { tick = true, cls = true }
 
 FUNCS.print = function(ctx, args, nargs, kw)
   local e = kw_only("print", kw, { sep = true, ["end"] = true })
@@ -227,10 +227,31 @@ FUNCS.sum = function(ctx, args, nargs, kw)
   local total = 0
   if nargs >= 2 then total = args[2] end
   if type(total) == "string" then return nil, "sum() can't sum strings, use ''.join(seq) instead" end
+  local tt = typename(total)
+  if tt == "list" or tt == "tuple" then
+    -- sum(lists, []): append into one new list instead of copying it again for every +
+    local r = { t = tt, n = 0 }
+    for i = 1, total.n do r[i] = total[i] end
+    r.n = total.n
+    for i = 1, arr.n do
+      local item = arr[i]
+      if typename(item) ~= tt then
+        local _, e2 = V.binop("+", r, item) -- the same error + gives
+        return nil, e2 or ("can only concatenate " .. tt)
+      end
+      if r.n + item.n > V.MAX_LEN then return nil, tt .. " too long (over 100,000 items)" end
+      for j = 1, item.n do r[r.n + j] = item[j] end
+      r.n = r.n + item.n
+      V.touch(item.n)
+    end
+    V.touch(total.n)
+    return r
+  end
   for i = 1, arr.n do
     if type(arr[i]) == "string" then return nil, "sum() can't sum strings, use ''.join(seq) instead" end
     local r, e2 = V.binop("+", total, arr[i])
     if r == nil then return nil, e2 end
+    if e2 then V.touch(e2) end -- joining lists or tuples copies them, like + does
     total = r
   end
   return total
@@ -399,9 +420,13 @@ FUNCS.dict = function(ctx, args, nargs, kw)
     end
   end
   if kw then
-    local names = {}
-    for k in pairs(kw) do names[#names + 1] = k end
-    table.sort(names)
+    -- in the order they were written (the VM passes it in ctx.kw_order)
+    local names = ctx.kw_order
+    if not names then
+      names = {}
+      for k in pairs(kw) do names[#names + 1] = k end
+      table.sort(names)
+    end
     for _, k in ipairs(names) do V.dict_set(d, k, kw[k]) end
   end
   return d
@@ -668,6 +693,9 @@ FUNCS.round = function(ctx, args, nargs, kw)
   local nd, err = check_int("round", args[2], "ndigits")
   if nd == nil then return nil, err end
   if intlike(x) and nd >= 0 then return v end
+  -- beyond a double's range, 10^nd is inf or 0: round(1.5, 400) is 1.5, round(123, -400) is 0
+  if nd > 300 then return intlike(x) and v or F(v) end
+  if nd < -300 then return intlike(x) and 0 or F(0 * v) end
   local m = 10 ^ nd
   local r = half_even(v * m) / m
   if intlike(x) then return V.trunc(r) end
@@ -1322,15 +1350,23 @@ end
 
 METHODS.str.format = function(ctx, self, args, nargs, kw)
   local out = {}
+  local size = 0 -- characters so far: the result is capped at MAX_STR like f-strings and join
+  local function add(piece)
+    size = size + #piece
+    if size > V.MAX_STR then return false end
+    out[#out + 1] = piece
+    return true
+  end
+  local too_large = "string too large (over 100,000 characters)"
   local auto = 0
   local i, n = 1, #self
   while i <= n do
     local c = self:sub(i, i)
     if c == "{" and self:sub(i + 1, i + 1) == "{" then
-      out[#out + 1] = "{"
+      if not add("{") then return nil, too_large end
       i = i + 2
     elseif c == "}" and self:sub(i + 1, i + 1) == "}" then
-      out[#out + 1] = "}"
+      if not add("}") then return nil, too_large end
       i = i + 2
     elseif c == "}" then
       return nil, "single '}' encountered in format string"
@@ -1356,15 +1392,16 @@ METHODS.str.format = function(ctx, self, args, nargs, kw)
       if conv == "r" then v = V.repr(v) elseif conv == "s" then v = V.str(v) end
       local s, e = M.format_value(v, spec)
       if not s then return nil, e end
-      out[#out + 1] = s
+      if not add(s) then return nil, too_large end
       i = j + 1
     else
       local j = self:find("[{}]", i)
       j = j and j - 1 or n
-      out[#out + 1] = self:sub(i, j)
+      if not add(self:sub(i, j)) then return nil, too_large end
       i = j + 1
     end
   end
+  ctx.cost = ctx.cost + floor(size / 64)
   return table.concat(out)
 end
 
@@ -1413,10 +1450,22 @@ METHODS.signals.get = function(ctx, self, args, nargs)
   return v
 end
 
+-- Methods that take no arguments: called with some, they're an error, as in Python.
+local NO_ARG_METHODS = {
+  str = { upper = true, lower = true, strip = true },
+  dict = { keys = true, values = true, items = true, clear = true, copy = true },
+  set = { pop = true, clear = true, copy = true },
+  signals = { items = true, keys = true, values = true },
+}
+
 function M.call_method(ctx, obj, name, args, nargs, kw)
   local t = typename(obj)
   local tbl = METHODS[t]
   local f = tbl and tbl[name]
+  if f and NO_ARG_METHODS[t] and NO_ARG_METHODS[t][name] then
+    local e = argn(name, nargs, 0, 0) or no_kw(name, kw)
+    if e then return nil, e end
+  end
   if not f then
     if name == "clear" and t == "signals" then
       return nil, "only output can be cleared: clear(output), clear(output.red)"

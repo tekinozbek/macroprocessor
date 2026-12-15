@@ -9,9 +9,22 @@ Date: 2026-12-15
       keeps running after its end. See help(handlers).
     - output.set(sig, v), output.red.set and output.green.set write an output from an expression, for
       example in a lambda: on_lt("A", 25, lambda: output.set("E", 1)).
+  Changes:
+    - New per-player setting Editor auto-indent. In multiplayer with lag, the editor's auto-indent can
+      lose keys typed in the meantime; turn it off if that happens.
+    - The editor refreshes faster with large programs.
   Bugfixes:
     - A single letter or digit in a signal name string ("A", "7") now means that virtual signal, like
       input.A. Before, wait_gt("A", 5) and input["A"] failed with "unknown signal".
+    - str.format() results are capped at 100,000 characters like f-strings, so one line can no
+      longer build a huge string.
+    - Repeating an empty string, list or tuple a huge number of times no longer stalls the game.
+    - sum() of lists counts the work of joining them, and builds the result in one pass.
+    - Pasting settings from a vanilla arithmetic combinator onto a Macroprocessor no longer gives it
+      an extra output signal.
+    - round(x, n) with a huge n, dict(a=1, b=2) keeping the order written, and methods such as strip()
+      and keys() refusing arguments, as in Python.
+    - Program names made by a library merge stay within 40 characters.
 ---------------------------------------------------------------------------------------------------
 Version: 1.1.0
 Date: 2026-12-14

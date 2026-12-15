@@ -10,9 +10,9 @@ local KEYWORDS = {
   ["and"] = true, ["or"] = true, ["not"] = true,
   ["True"] = true, ["False"] = true, ["None"] = true,
   ["def"] = true, ["return"] = true, ["for"] = true, ["in"] = true, ["is"] = true,
-  ["global"] = true, ["del"] = true,
+  ["global"] = true, ["del"] = true, ["lambda"] = true,
   -- reserved, not supported
-  ["class"] = true, ["lambda"] = true, ["try"] = true, ["except"] = true, ["finally"] = true,
+  ["class"] = true, ["try"] = true, ["except"] = true, ["finally"] = true,
   ["import"] = true, ["from"] = true, ["with"] = true, ["yield"] = true, ["nonlocal"] = true,
   ["raise"] = true, ["assert"] = true, ["as"] = true, ["async"] = true, ["await"] = true,
 }

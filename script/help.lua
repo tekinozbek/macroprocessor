@@ -201,7 +201,7 @@ your program goes on with its own work:
   on_lt(sig, x, f)         value becomes < x       f(sig, v)
   on_gt / on_eq / on_neq   likewise                f(sig, v)
   on_any(sig, ..., f)      one becomes non-zero    f(sig, v)
-  on_power(f)              full power returns      f()  (after any outage)
+  on_power(f)              power returns           f()  (after an outage)
   on_empty(f)              the wire empties        f()
   on_nonempty(f)           a signal arrives        f([(sig, v), ...])
   unhook(h)                remove one handler (unhook() removes all)

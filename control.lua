@@ -410,6 +410,16 @@ end
 
 local function on_settings_pasted(event)
   local src, dst = event.source, event.destination
+  if dst.valid and dst.name == MAIN and not (src.valid and src.name == MAIN) then
+    -- pasted from a vanilla arithmetic combinator (the same entity type): the game has copied
+    -- its arithmetic onto the processor's hidden logic, which would add its own output signal.
+    -- Clear it back to no operation; the program is left alone.
+    pcall(function()
+      local cb = dst.get_control_behavior()
+      if cb then cb.parameters = {} end
+    end)
+    return
+  end
   if not (src.valid and dst.valid and src.name == MAIN and dst.name == MAIN) then return end
   local sp, dp = storage.processors[src.unit_number], storage.processors[dst.unit_number]
   if sp and dp then

@@ -580,7 +580,7 @@ end
 
 local function repeat_seq(a, k, t)
   local r = { t = t, n = 0 }
-  if k <= 0 then return r end
+  if k <= 0 or a.n == 0 then return r end -- [] * 10**9 is [], without looping
   if a.n * k > M.MAX_LEN then return nil, t .. " too long (over 100,000 items)" end
   for _ = 1, k do
     for i = 1, a.n do
@@ -683,8 +683,9 @@ function M.binop(op, a, b)
     if ta == "str" and intlike(b) then
       local n = #a * num(b)
       if n > M.MAX_STR then return nil, "string too large (over 100,000 characters)" end
-      if n > 0 then touch(floor(n / 16)) end
-      return string.rep(a, math.max(0, num(b)))
+      if n <= 0 then return "" end -- "" * 10**9 is "", without looping
+      touch(floor(n / 16))
+      return string.rep(a, num(b))
     end
     if tb == "str" and intlike(a) then return M.binop(op, b, a) end
     if (ta == "list" or ta == "tuple") and intlike(b) then

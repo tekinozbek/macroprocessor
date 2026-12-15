@@ -20,6 +20,9 @@ local M = {}
 M.LOG_LINES = 200
 M.MAX_DEPTH = 200
 M.MAX_HANDLERS = 100 -- event handlers per processor (spec 6.2)
+-- Builtins added after 1.1.0 that a program may also use as its own global name
+-- (see compiler SOFT): until the program assigns it, the name is still the builtin.
+M.SOFT_BUILTINS = { unhook = true }
 
 local floor = math.floor
 local typename = V.typename
@@ -752,6 +755,10 @@ run_inner = function(vm, host, budget)
       pc = pc + 1
     elseif op == "LOAD_G" then
       local v = vars[ins[2]]
+      if v == nil and M.SOFT_BUILTINS[vm.var_names[ins[2]]] then
+        -- a program's own global called unhook hides the builtin only once it is assigned
+        v = { t = "func", builtin = vm.var_names[ins[2]] }
+      end
       if v == nil then
         err_out("name '" .. vm.var_names[ins[2]] .. "' is not defined yet")
         return executed
@@ -1140,7 +1147,9 @@ run_inner = function(vm, host, budget)
       local obj = op == "CALLM" and stack[first] or nil
       local r, e
       if op == "CALL" then
+        ctx.kw_order = kwnames -- dict(a=1, b=2) keeps the order they were written in
         r, e = builtins.FUNCS[name](ctx, args, argc, kw)
+        ctx.kw_order = nil
       else
         r, e = builtins.call_method(ctx, obj, name, args, argc, kw)
       end
@@ -1468,6 +1477,7 @@ run_inner = function(vm, host, budget)
       snapshot(vm, host, w)
       vm.hseq = (vm.hseq or 0) + 1
       w.id, w.f, w.pc, w.h = vm.hseq, f, pc, true
+      if kind == "power" then w.prev = true end -- fires when power comes back, not at install
       hs[#hs + 1] = w
       vm.handlers = hs
       for i = first + 1, sp do stack[i] = nil end

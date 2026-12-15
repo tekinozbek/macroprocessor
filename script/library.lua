@@ -97,7 +97,8 @@ function M.merge(from, to)
     local target = name
     local i = 2
     while dst[target] and dst[target].source ~= p.source do
-      target = name .. " (" .. i .. ")"
+      local suffix = " (" .. i .. ")"
+      target = name:sub(1, M.MAX_NAME - #suffix) .. suffix -- stays within the name length limit
       i = i + 1
     end
     dst[target] = p

@@ -1536,7 +1536,7 @@ test("event handlers: edge-triggered, with (sig, v), at the start of the tick", 
     .. "on_gt(EVERY_SIGNAL, 0, input.red, print)\non_power(lambda: print('power'))\nwait(10)\nhalt()",
     { on_tick = setter({ [3] = 4, [6] = 0 }) })
   eq(vm.status, "halted", vm.error)
-  eq(hlines(vm), table.concat({ "[1] empty", "[1] []", "[1] power",
+  eq(hlines(vm), table.concat({ "[1] empty", "[1] []", -- on_power waits for power to come back
     "[3] [('signal-A', 4)]", "[3] signal-A 4", "[3] ne [('signal-A', 4)]", "[3] signal-A 4", "[3] signal-A 4",
     "[6] [('signal-A', 0)]", "[6] signal-A 0", "[6] empty" }, "\n")) -- EVERY_SIGNAL > 0 held throughout
 end)
@@ -1774,7 +1774,7 @@ test("event handlers: review fixes", function()
       if vm.status == "running" then vm_mod.run(vm, h, 32) end
     end
   end
-  eq(plain(vm), "power 1|power 6")
+  eq(plain(vm), "power 6") -- not at install, only when power comes back
   -- builtins without parameters work as handlers
   vm = run("print('x')\non_gt('signal-A', 0, cls)\non_gt('signal-A', 0, tick)\nwait(5)\nhalt()",
     { on_tick = function(t, hh) if t == 2 then hh.red["virtual:signal-A"] = 1 end end })
@@ -1800,16 +1800,63 @@ end)
 test("event handlers: an extra parameter gets the handle", function()
   local vm = run("def once(sig, v, h):\n    print('once', v, h)\n    unhook(h)\n"
     .. "on_signal('signal-A', once)\non_change(lambda c, h: print('change', len(c), h))\n"
-    .. "on_power(lambda h: print('power', h))\nwait(10)\nhalt()",
+    .. "wait(10)\nhalt()",
     { on_tick = function(t, hh) hh.red["virtual:signal-A"] = t end })
   eq(vm.status, "halted", vm.error)
   local l = {}
   for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^%[%d+%] ", "")) end
-  eq(l[1], "once 1 1"); eq(l[2], "change 1 2"); eq(l[3], "power 3"); eq(l[4], "change 1 2")
-  for i = 5, #l do assert(not l[i]:find("once"), l[i]) end
+  eq(l[1], "once 1 1"); eq(l[2], "change 1 2"); eq(l[3], "change 1 2")
+  vm = run("on_empty(lambda h: print('empty', h))\nwait(3)\nhalt()")
+  eq(vm.log[1], "[1] empty 1")
+  for i = 2, #l do assert(not l[i]:find("once"), l[i]) end
   -- one parameter too many is still an error
   vm = run("on_gt('signal-A', 0, lambda a, b, c, d: 1)\nwait(5)", { on_tick = function(t, hh) hh.red["virtual:signal-A"] = 1 end })
   assert(vm.status == "error" and vm.error:find("passes 2 argument%(s%) %(3 with the handle%)"), vm.error)
+end)
+
+test("1.2.0 review: limits, costs and nits", function()
+  local function plain(vm)
+    local l = {}
+    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^%[%d+%] ", "")) end
+    return table.concat(l, "|")
+  end
+  -- str.format is capped like f-strings
+  local vm = run("x = ('{0}' * 30000).format('a' * 1000)")
+  eq(vm.status, "error")
+  assert(vm.error:find("string too large"), vm.error)
+  eq(plain(run("print(len('{}-{}'.format('ab', 'c')), '{{}}'.format())")), "4 {}")
+  -- repeating an empty sequence a huge number of times returns at once
+  local t0 = os.clock()
+  eq(plain(run("print(len('' * 2**30), len([] * 2**30), len(() * 2**30))\nx = []\nx *= 2**30\nprint(x)")), "0 0 0|[]")
+  assert(os.clock() - t0 < 0.1, "took " .. (os.clock() - t0))
+  -- sum() over lists charges for the copying, like +
+  local prog = assert(compiler.compile("x = sum([[0] * 400 for i in range(50)], [])\nprint(len(x))", resolve))
+  vm = vm_mod.new(prog)
+  local ticks = 0
+  local h = make_host()
+  while vm.status == "running" and ticks < 1000 do vm_mod.run(vm, h, 100); ticks = ticks + 1 end
+  eq(vm.log[1], "[0] 20000")
+  assert(ticks > 50, "sum ran in " .. ticks .. " ticks")
+  -- round with a huge ndigits, dict(**kw) order, no-argument methods
+  eq(plain(run("print(round(1.5, 400), round(123, -400), round(2.5, 10**6), round(-1.5, -400))")), "1.5 0 2.5 -0.0")
+  eq(plain(run("print(dict(b=1, a=2, c=3))")), "{'b': 1, 'a': 2, 'c': 3}")
+  vm = run("x = ' a '.strip(1)")
+  assert(vm.status == "error" and vm.error:find("takes 0 argument"), vm.error)
+  vm = run("x = {}.keys(1)")
+  eq(vm.status, "error")
+  -- a global named unhook is the builtin until it is assigned
+  eq(plain(run("print(unhook(5))\nunhook = 3\nprint(unhook)")), "False|3")
+  -- library merges keep names within 40 characters
+  local library = require("script.library")
+  local saved = storage
+  storage = {}
+  local long = string.rep("x", 40)
+  library.save(1, long, "a = 1", "p", 0)
+  library.save(2, long, "a = 2", "p", 0)
+  local renamed = library.merge(1, 2)
+  local new = renamed[long]
+  assert(new and #new <= 40 and new:find(" %(2%)$"), tostring(new))
+  storage = saved
 end)
 
 print(string.format("%d passed, %d failed", passed, failed))

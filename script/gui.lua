@@ -15,15 +15,29 @@ local DEBUG_WIDTH = 200 -- as wide as the Library sidebar (SIDEBAR_WIDTH)
 local LINE_HEIGHT, CHAR_WIDTH -- set below
 local icon_button, el_ -- defined below
 
+-- Found elements are remembered per player, so the refresh every few ticks doesn't
+-- walk the whole tree again. Only a lookup cache: not saved, and an invalid or
+-- renamed element is searched for again.
+local find_cache = {}
+
 local function find(frame, name)
-  local function walk(el)
-    if el.name == name then return el end
-    for _, c in pairs(el.children) do
-      local r = walk(c)
+  local c = find_cache[frame.player_index]
+  if not (c and c.frame.valid and c.frame == frame) then
+    c = { frame = frame, els = {} }
+    find_cache[frame.player_index] = c
+  end
+  local el = c.els[name]
+  if el and el.valid and el.name == name then return el end
+  local function walk(e)
+    if e.name == name then return e end
+    for _, ch in pairs(e.children) do
+      local r = walk(ch)
       if r then return r end
     end
   end
-  return walk(frame)
+  el = walk(frame)
+  c.els[name] = el
+  return el
 end
 
 function M.get_frame(player)
@@ -719,7 +733,9 @@ function M.on_text_changed(player, element)
   storage.editor_prev = storage.editor_prev or {}
   local old = storage.editor_prev[player.index] or ""
   local new = element.text
-  local text, caret = M.edit_assist(old, new)
+  local text, caret
+  local assist = player.mod_settings["macroprocessor-editor-assist"]
+  if not assist or assist.value then text, caret = M.edit_assist(old, new) end
   local pre = common_prefix(old, new)
   local suf = common_suffix(old, new, math.min(#old, #new) - pre)
   if text then
