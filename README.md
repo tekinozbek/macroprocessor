@@ -27,6 +27,8 @@ while True:
 - Event waits such as `wait_gt("iron-plate", 100)`, `wait_change()` and `wait_any("A", "B")` sleep
   until the input changes. They cost (almost) nothing while waiting, take a `timeout=`, and return
   the signal and value that fired.
+- Event handlers such as `on_lt("iron-plate", 100, refill)` and `on_change(input.red, print)` call
+  a function when something happens on the input, while the program goes on with its own work.
 - A Library sidebar in the editor works like a file list: save programs by name and click one to
   load it into any processor. The library is shared by your force and saved with the map.
 - Run, Pause, Stop and Reset work like a media player, from the editor's buttons or from the

@@ -19,6 +19,7 @@ local M = {}
 
 M.LOG_LINES = 200
 M.MAX_DEPTH = 200
+M.MAX_HANDLERS = 100 -- event handlers per processor (spec 6.2)
 
 local floor = math.floor
 local typename = V.typename
@@ -32,6 +33,7 @@ function M.new(program)
     consts = program.consts,
     var_names = program.var_names,
     functions = program.functions or {},
+    main_end = program.main_end, -- pc of the HALT that ends the main program
     pc = 1,
     stack = {},
     sp = 0,
@@ -91,6 +93,23 @@ local function copy(t)
   return r
 end
 
+-- While the handlers are checked, whole-wire reads are shared between them: one
+-- engine read per wire per tick (see check_handlers). Nothing here is saved.
+local caching, all_cache = false, nil
+
+local function read_all(host, wire)
+  if caching then
+    all_cache = all_cache or {}
+    local entries = all_cache[wire]
+    if entries == nil then
+      entries = host.read_all(wire) or false
+      all_cache[wire] = entries
+    end
+    return entries or nil
+  end
+  return host.read_all(wire)
+end
+
 local function vec_read(vm, host, wire)
   if wire == "out_both" or wire == "out_red" or wire == "out_green" then
     V.touch(table_size(vm.out_signals))
@@ -101,7 +120,7 @@ local function vec_read(vm, host, wire)
     return { t = "vec", v = copy(vm.outputs.green), s = copy(vm.out_signals) }
   end
   local v, s = {}, {}
-  local entries = host.read_all(wire) or {}
+  local entries = read_all(host, wire) or {}
   V.touch(#entries)
   for _, entry in ipairs(entries) do
     local key = signal_key(entry.signal)
@@ -422,6 +441,185 @@ local function kw_from_stack(stack, sp, names)
   return kw
 end
 
+-- Event arguments ---------------------------------------------------------
+
+-- Reads the arguments of an event wait or handler from the stack: the signal
+-- names (and the value to compare with), the last of them at stack[last].
+-- Returns the wait table and the stack index just below the first argument,
+-- or nil and an error message. prefix is "wait_" or "on_", for messages.
+local function read_event(ctx, stack, last, kind, chan, count, prefix)
+  local nnames = (kind == "any" and count) or ((kind == "change" or kind == "power" or kind == "empty" or kind == "nonempty") and 0) or 1
+  local nvals = (kind == "lt" or kind == "gt" or kind == "eq" or kind == "neq") and 1 or 0
+  local first = last - nvals - nnames
+  local w = { kind = kind, chan = chan, sigs = {} }
+  for i = 1, nnames do
+    local name = stack[first + i]
+    if type(name) ~= "string" then
+      return nil, "signal names are strings, e.g. \"iron-plate\", got " .. typename(name)
+    end
+    if M.ANY_NAMES[name] then
+      w.any = true -- ANY_SIGNAL: some signal on the wire (see check_any)
+    elseif M.EVERY_NAMES[name] then
+      if nvals ~= 1 then
+        return nil, "EVERY_SIGNAL works with " .. prefix .. "lt, " .. prefix .. "gt, " .. prefix .. "eq and "
+          .. prefix .. "neq"
+      end
+      w.every = true -- EVERY_SIGNAL: all signals on the wire (see check_every)
+    else
+      local key, sig = ctx.resolve(name)
+      if not key then return nil, sig end
+      w.sigs[#w.sigs + 1] = { key = key, sig = sig }
+    end
+  end
+  if w.any or w.every then w.sigs = {} end
+  if nvals == 1 then
+    local v = stack[last]
+    if not (V.intlike(v) or V.is_float(v)) then
+      return nil, "the value to compare with must be a number, got " .. typename(v)
+    end
+    w.value = V.num(v)
+    if w.any and kind == "eq" and w.value == 0 then
+      return nil, prefix .. "eq(ANY_SIGNAL, 0) never fires, because ANY_SIGNAL only sees signals on the wire,"
+        .. " and those are never 0 (use " .. prefix .. "change() or wait_until)"
+    end
+  end
+  return w, first
+end
+
+-- wait_change / wait_signal (and their handlers) compare with the values at the call.
+local function snapshot(vm, host, w)
+  if w.kind == "change" or (w.kind == "signal" and w.any) then
+    local now = vec_read(vm, host, w.chan)
+    w.snap, w.snap_s = now.v, now.s
+  elseif w.kind == "signal" then
+    w.snap = host.read(w.chan, w.sigs[1].sig) or 0
+  end
+end
+
+-- Event handlers (spec 6.2) -------------------------------------------------
+--
+-- vm.handlers: array of installed handlers, in install order. Each is a wait table
+--   (see read_event) plus id, f (the function value), pc (of its on_*() call),
+--   prev (condition held at the last check), pending (a call is queued or running).
+-- vm.hq: queued calls, { id = handler id, r = what the matching wait would return }.
+-- vm.hmain: while handler calls run, the main program's parked state (pc, status,
+--   wait, wake_tick, until_wait, idle). The calls run as frames above the main
+--   program's stack, so its stack and frames are left as they were.
+-- vm.idle: the main program reached its end with handlers installed.
+
+local function find_handler(vm, id)
+  local hs = vm.handlers
+  if not hs then return nil end
+  for i = 1, #hs do
+    if hs[i].id == id then return hs[i], i end
+  end
+end
+M.find_handler = find_handler
+
+-- The arguments a handler is called with, from the value the matching wait returns.
+local function handler_args(h, r)
+  local kind = h.kind
+  if h.every or kind == "change" or kind == "nonempty" then return { r }, 1 end
+  if kind == "empty" or kind == "power" then return {}, 0 end
+  return { r[1], r[2] }, 2
+end
+
+-- Checks every handler that has no call pending and queues the ones that fire.
+-- Condition handlers fire on a rising edge; on_change / on_signal on every change.
+local function check_handlers(vm, host)
+  local hs = vm.handlers
+  for i = 1, #hs do
+    local h = hs[i]
+    if h and not h.pending then
+      local r = M.check_wait(vm, host, h, false)
+      local hit
+      if h.kind == "change" or h.kind == "signal" then
+        hit = r ~= nil
+      else
+        hit = r ~= nil and not h.prev
+        h.prev = r ~= nil
+      end
+      if hit then
+        h.pending = true
+        local q = vm.hq or {}
+        q[#q + 1] = { id = h.id, r = r }
+        vm.hq = q
+      end
+    end
+  end
+end
+
+-- Starts the next queued handler call. Builtin handlers (print) run right here.
+-- Returns true when a handler's frame was entered (vm.pc is its first
+-- instruction), false when the queue is empty, or nil, pc, message on an error.
+local function enter_handlers(vm, ctx)
+  local q = vm.hq
+  while q and q[1] do
+    local item = table.remove(q, 1)
+    local h = find_handler(vm, item.id)
+    if h then -- else removed by off() while queued
+      local args, argc = handler_args(h, item.r)
+      local fv = h.f
+      local what = "on_" .. h.kind .. "()'s handler"
+      if fv.builtin then
+        local r, e = builtins.FUNCS[fv.builtin](ctx, args, argc, nil)
+        h.pending = nil
+        if r == nil then return nil, h.pc, what .. ": " .. (e or (fv.builtin .. "() failed")) end
+      else
+        local fd = vm.functions[fv.fi]
+        local np = fd.nparams
+        if np == 0 then argc = 0 end -- a handler without parameters gets no arguments
+        if argc > np then
+          return nil, h.pc, what .. " " .. fd.name .. "() takes " .. np .. " argument(s), but on_" .. h.kind
+            .. "() passes " .. argc
+        end
+        local entry = fd.entry
+        if argc < np then
+          for i = argc + 1, np do
+            if not (fd.defaults and fd.defaults[i]) then
+              return nil, h.pc, what .. " " .. fd.name .. "() needs argument '" .. fd.local_names[i]
+                .. "', but on_" .. h.kind .. "() passes " .. argc .. " argument(s)"
+            end
+          end
+          entry = fd.entry_v
+        end
+        if #vm.frames >= M.MAX_DEPTH then return nil, h.pc, "maximum recursion depth exceeded" end
+        local locals = {}
+        for i = 1, argc do locals[i] = args[i] end
+        if fv.caps then
+          for i = 1, fv.caps.n do locals[np + i] = fv.caps[i] end
+        end
+        vm.frames[#vm.frames + 1] = { locals = locals, base = vm.sp, fi = fv.fi, handler = h.id }
+        vm.pc = entry
+        return true
+      end
+    end
+  end
+  return false
+end
+
+local function suspend_main(vm)
+  vm.hmain = { pc = vm.pc, status = vm.status, wait = vm.wait, wake_tick = vm.wake_tick,
+    until_wait = vm.until_wait, idle = vm.idle }
+  vm.wait, vm.wake_tick, vm.until_wait, vm.idle = nil, nil, nil, nil
+  vm.status = "running"
+end
+
+-- Back to the main program once the queue is empty. A main program that had
+-- reached its end finishes if no handlers are left.
+local function restore_main(vm)
+  local m = vm.hmain
+  vm.hmain = nil
+  vm.pc, vm.status, vm.wait, vm.wake_tick, vm.until_wait, vm.idle =
+    m.pc, m.status, m.wait, m.wake_tick, m.until_wait, m.idle
+  if vm.idle and not (vm.handlers and vm.handlers[1]) then
+    vm.idle = nil
+    vm.status = "halted"
+  end
+end
+
+local expire_untils, wake_main -- below
+
 local run_inner
 
 -- Runs up to `budget` instruction steps. Returns the number executed.
@@ -429,20 +627,36 @@ local run_inner
 -- or a Lua error) stop the program with a message instead of escaping.
 function M.run(vm, host, budget)
   if vm.paused or vm.status ~= "running" then return 0 end
-  V.ops = 0
-  local ok, r = pcall(run_inner, vm, host, budget)
-  V.ops = 0
-  V.name_of = nil
-  if ok then return r end
-  local msg
-  if type(r) == "table" and r.vm_error then
-    msg = r.vm_error
-  else
-    msg = "internal error: " .. tostring(r)
+  local total = 0
+  while true do
+    V.ops = 0
+    local ok, r = pcall(run_inner, vm, host, budget - total)
+    V.ops = 0
+    V.name_of = nil
+    if not ok then
+      local msg
+      if type(r) == "table" and r.vm_error then
+        msg = r.vm_error
+      else
+        msg = "internal error: " .. tostring(r)
+      end
+      vm.debt = 0
+      vm.resume_main = nil
+      fail(vm, vm.cur or vm.pc, msg, host)
+      return budget
+    end
+    total = total + r
+    -- the handler calls are done: the main program's wait is checked now and,
+    -- if it fires, the program goes on with the steps that are left
+    if not vm.resume_main then break end
+    vm.resume_main = nil
+    if vm.paused or total >= budget then break end
+    local now = host.tick()
+    expire_untils(vm, now)
+    if vm.status == "waiting" then wake_main(vm, now, host, false, true) end
+    if vm.status ~= "running" then break end
   end
-  vm.debt = 0
-  fail(vm, vm.cur or vm.pc, msg, host)
-  return budget
+  return total
 end
 
 run_inner = function(vm, host, budget)
@@ -1056,6 +1270,10 @@ run_inner = function(vm, host, budget)
       pc = pc + 1
     elseif op == "WU_BEGIN" then
       -- stack: fn timeout -> state
+      if vm.hmain then
+        err_out("wait_until() can't be used in an event handler (handlers can't wait)")
+        return executed
+      end
       local timeout, f = stack[sp], stack[sp - 1]
       if type(f) ~= "table" or f.t ~= "func" then
         err_out("wait_until() needs a function, e.g. wait_until(lambda: input.A > 5), got " .. typename(f))
@@ -1127,11 +1345,35 @@ run_inner = function(vm, host, budget)
       local f = frames[#frames]
       frames[#frames] = nil
       for i = f.base + 1, sp do stack[i] = nil end
-      sp = f.base + 1
-      stack[sp] = v
-      pc = f.ret
-      frame = frames[#frames]
-      locals = frame and frame.locals
+      if f.handler then
+        -- an event handler returned: its value is dropped; run the next queued call
+        -- or go back to the main program
+        sp = f.base
+        vm.sp = sp
+        local h = find_handler(vm, f.handler)
+        if h then h.pending = nil end
+        local ok, epc, e = enter_handlers(vm, ctx)
+        if ok == nil then
+          fail(vm, epc, e, host)
+          return executed
+        end
+        frame = frames[#frames]
+        locals = frame and frame.locals
+        if ok then
+          pc, sp = vm.pc, vm.sp
+        else
+          restore_main(vm)
+          pc = vm.pc
+          vm.resume_main = vm.status == "waiting" or nil
+          break
+        end
+      else
+        sp = f.base + 1
+        stack[sp] = v
+        pc = f.ret
+        frame = frames[#frames]
+        locals = frame and frame.locals
+      end
     elseif op == "DEL_L" then
       locals[ins[2]] = nil
       pc = pc + 1
@@ -1139,6 +1381,10 @@ run_inner = function(vm, host, budget)
       vars[ins[2]] = nil
       pc = pc + 1
     elseif op == "WAIT" then
+      if vm.hmain then
+        err_out("wait() can't be used in an event handler (handlers can't wait)")
+        return executed
+      end
       local n = stack[sp]
       if not V.intlike(n) and not V.is_float(n) then
         err_out("wait() needs a number of ticks")
@@ -1158,11 +1404,16 @@ run_inner = function(vm, host, budget)
     elseif op == "WAIT_EV" then
       -- args: [names... | name [value]] timeout ; see M.check_wait
       local kind, chan, count = ins[2], ins[3], ins[4]
+      if vm.hmain then
+        err_out("wait_" .. kind .. "() can't be used in an event handler (handlers can't wait)")
+        return executed
+      end
       local timeout = stack[sp]
-      local nnames = (kind == "any" and count) or ((kind == "change" or kind == "power" or kind == "empty" or kind == "nonempty") and 0) or 1
-      local nvals = (kind == "lt" or kind == "gt" or kind == "eq" or kind == "neq") and 1 or 0
-      local first = sp - 1 - nvals - nnames -- timeout is on top
-      local w = { kind = kind, chan = chan, sigs = {} }
+      local w, first = read_event(ctx, stack, sp - 1, kind, chan, count, "wait_")
+      if not w then
+        err_out(first)
+        return executed
+      end
       if not V.is_none(timeout) then
         if not (V.intlike(timeout) or V.is_float(timeout)) then
           err_out("timeout must be a number of ticks")
@@ -1170,57 +1421,11 @@ run_inner = function(vm, host, budget)
         end
         w.deadline = host.tick() + math.max(0, floor(V.num(timeout)))
       end
-      for i = 1, nnames do
-        local name = stack[first + i]
-        if type(name) ~= "string" then
-          err_out("signal names are strings, e.g. \"iron-plate\", got " .. typename(name))
-          return executed
-        end
-        if M.ANY_NAMES[name] then
-          w.any = true -- ANY_SIGNAL: some signal on the wire (see check_any)
-        elseif M.EVERY_NAMES[name] then
-          if nvals ~= 1 then
-            err_out("EVERY_SIGNAL works with wait_lt, wait_gt, wait_eq and wait_neq")
-            return executed
-          end
-          w.every = true -- EVERY_SIGNAL: all signals on the wire (see check_every)
-        else
-          local key, sig = ctx.resolve(name)
-          if not key then
-            err_out(sig)
-            return executed
-          end
-          w.sigs[#w.sigs + 1] = { key = key, sig = sig }
-        end
-      end
-      if w.any or w.every then w.sigs = {} end
-      if nvals == 1 then
-        local v = stack[sp - 1]
-        if not (V.intlike(v) or V.is_float(v)) then
-          err_out("the value to compare with must be a number, got " .. typename(v))
-          return executed
-        end
-        w.value = V.num(v)
-        if w.any and kind == "eq" and w.value == 0 then
-          err_out("wait_eq(ANY_SIGNAL, 0) never fires, because ANY_SIGNAL only sees signals on the wire, and"
-            .. " those are never 0 (use wait_change() or wait_until)")
-          return executed
-        end
-      end
       for i = first + 1, sp do stack[i] = nil end
       sp = first + 1
       stack[sp] = V.none()
       pc = pc + 1
-      -- snapshot for change waits
-      if kind == "change" then
-        local now = vec_read(vm, host, chan)
-        w.snap, w.snap_s = now.v, now.s
-      elseif kind == "signal" and w.any then
-        local now = vec_read(vm, host, chan)
-        w.snap, w.snap_s = now.v, now.s
-      elseif kind == "signal" then
-        w.snap = host.read(chan, w.sigs[1].sig) or 0
-      end
+      snapshot(vm, host, w)
       local r = M.check_wait(vm, host, w, true)
       if r == nil and w.deadline and host.tick() >= w.deadline then r = V.none() end -- timeout=0: check once
       if r ~= nil then
@@ -1231,6 +1436,38 @@ run_inner = function(vm, host, budget)
         vm.wake_tick = nil
         break
       end
+    elseif op == "ON_EV" then
+      -- args: [names... | name [value]] handler ; installs an event handler (spec 6.2)
+      local kind, chan, count = ins[2], ins[3], ins[4]
+      local name = "on_" .. kind
+      local f = stack[sp]
+      if vm.no_handlers then
+        err_out(name .. "() works in a program, not in the console")
+        return executed
+      end
+      if type(f) ~= "table" or f.t ~= "func" then
+        err_out(name .. "() needs a function as its last argument, got " .. typename(f))
+        return executed
+      end
+      local hs = vm.handlers or {}
+      if #hs >= M.MAX_HANDLERS then
+        err_out("too many event handlers (" .. M.MAX_HANDLERS .. "), remove some with off(h)")
+        return executed
+      end
+      local w, first = read_event(ctx, stack, sp - 1, kind, chan, count, "on_")
+      if not w then
+        err_out(first)
+        return executed
+      end
+      snapshot(vm, host, w)
+      vm.hseq = (vm.hseq or 0) + 1
+      w.id, w.f, w.pc, w.h = vm.hseq, f, pc, true
+      hs[#hs + 1] = w
+      vm.handlers = hs
+      for i = first + 1, sp do stack[i] = nil end
+      sp = first + 1
+      stack[sp] = w.id
+      pc = pc + 1
     elseif op == "BREAK" then -- breakpoint(): stop here for the host to pause
       pc = pc + 1
       if not vm.no_break then
@@ -1239,6 +1476,14 @@ run_inner = function(vm, host, budget)
         break
       end
     elseif op == "HALT" then
+      if pc == vm.main_end and not vm.hmain and vm.handlers and vm.handlers[1] then
+        -- the end of the main program: its event handlers keep it running (spec 6.2)
+        vm.status = "waiting"
+        vm.idle = true
+        vm.wake_tick = nil
+        M.log(vm, M.stamp(host.tick()) .. " end of program, waiting for events")
+        break
+      end
       vm.status = "halted"
       pc = pc + 1
       break
@@ -1285,7 +1530,9 @@ local function check_any(vm, host, w, first)
     if #keys == 0 then return nil end
     table.sort(keys)
     local k = keys[1]
-    return sig_result(host, k, now.s[k] or w.snap_s[k], now.v[k] or 0)
+    local r = sig_result(host, k, now.s[k] or w.snap_s[k], now.v[k] or 0)
+    if w.h then w.snap, w.snap_s = now.v, now.s end
+    return r
   end
   local now = vec_read(vm, host, w.chan)
   local cmp = CMP[kind]
@@ -1318,7 +1565,7 @@ function M.check_wait(vm, host, w, first)
   if kind == "empty" or kind == "nonempty" then
     -- cheap while waiting: only looks for the first non-zero entry, no per-signal work, but the
     -- engine still hands over the whole wire, so a check costs 1 step per 16 signals
-    local entries = host.read_all(w.chan)
+    local entries = read_all(host, w.chan)
     local has = false
     if entries then
       V.touch(floor(#entries / 4))
@@ -1352,12 +1599,16 @@ function M.check_wait(vm, host, w, first)
       local name = (sig and host.signal_name) and host.signal_name(k, sig) or V.short_signal(k)
       changed[i] = V.tuple({ name, now.v[k] or 0 }, 2)
     end
+    if w.h then w.snap, w.snap_s = now.v, now.s end
     return V.list(changed, #keys)
   elseif kind == "signal" then
     if first then return nil end
     local s = w.sigs[1]
     local v = host.read(w.chan, s.sig) or 0
-    if v ~= w.snap then return sig_result(host, s.key, s.sig, v) end
+    if v ~= w.snap then
+      if w.h then w.snap = v end
+      return sig_result(host, s.key, s.sig, v)
+    end
     return nil
   elseif kind == "any" then
     for _, s in ipairs(w.sigs) do
@@ -1395,7 +1646,7 @@ M.describe_wait = describe_wait
 -- and stack are dropped and wait_until returns None. One parked between
 -- checks (waiting in WU_TEST for the next tick) is left to WU_TEST, which
 -- calls f once more on the deadline tick.
-local function expire_untils(vm, now)
+expire_untils = function(vm, now)
   local us = vm.untils
   if not us then return end
   for i = 1, #us do
@@ -1449,6 +1700,11 @@ function M.resume(vm, now)
     if vm.wake_tick then vm.wake_tick = vm.wake_tick + d end
     if vm.wait and vm.wait.deadline then vm.wait.deadline = vm.wait.deadline + d end
     for _, u in ipairs(vm.untils or {}) do u.deadline = u.deadline + d end
+    local m = vm.hmain -- a handler call was running: the main program's wait moves too
+    if m then
+      if m.wake_tick then m.wake_tick = m.wake_tick + d end
+      if m.wait and m.wait.deadline then m.wait.deadline = m.wait.deadline + d end
+    end
     for i = 1, vm.sp do -- wait_until states on the stack
       local x = vm.stack[i]
       if type(x) == "table" and x.t == "until" and x.deadline then x.deadline = x.deadline + d end
@@ -1457,29 +1713,22 @@ function M.resume(vm, now)
   return true
 end
 
--- Called each tick before run(): wakes a waiting VM when its time has come
--- or its event fired, and enforces wait_until timeouts. Event checks need
--- `host`. They cost no steps, except that wait_change pays for reading the
--- whole wire (1 step per 4 signals) out of this tick's `budget`: a check
--- that costs more than the budget leaves debt, and checks are skipped until
--- it is paid off. Without `budget` (tests) checks are free.
-function M.wake(vm, now, host, budget)
-  if vm.paused or (vm.status ~= "running" and vm.status ~= "waiting") then return end
-  expire_untils(vm, now)
-  if vm.status ~= "waiting" then return end
+-- Checks the main program's own wait: wait(n)'s tick, or an event wait. Event
+-- checks add their cost (wait_change reads the whole wire) to vm.debt. paying:
+-- still paying off earlier checks, so the event isn't checked this tick (the
+-- timeout still is). charge: add the cost to vm.debt. Returns true if an event was checked.
+wake_main = function(vm, now, host, paying, charge)
   local w = vm.wait
   if not w then
     if vm.wake_tick and now >= vm.wake_tick then
       vm.status = "running"
       vm.wake_tick = nil
     end
-    return
+    return false
   end
-  if not host then return end
+  if not host then return false end
   local r
-  if budget and (vm.debt or 0) >= budget then
-    vm.debt = vm.debt - budget -- still paying for earlier checks: skip this one
-  else
+  if not paying then
     V.ops = 0
     local ok, res = pcall(M.check_wait, vm, host, w, false)
     local cost = floor(V.ops / 4)
@@ -1488,19 +1737,78 @@ function M.wake(vm, now, host, budget)
       local msg = type(res) == "table" and res.vm_error or ("internal error: " .. tostring(res))
       vm.wait = nil
       fail(vm, vm.pc - 1, msg, host)
-      return
+      return false
     end
     r = res
-    if budget then
-      vm.debt = (vm.debt or 0) + cost
-      if r == nil then vm.debt = math.max(0, vm.debt - budget) end
-    end
+    if charge then vm.debt = (vm.debt or 0) + cost end
   end
   if r == nil and w.deadline and now >= w.deadline then r = V.none() end
   if r ~= nil then
     vm.stack[vm.sp] = r
     vm.wait = nil
     vm.status = "running"
+  end
+  return not paying
+end
+
+-- Called each tick before run(): checks the event handlers and starts their
+-- queued calls (spec 6.2), wakes a waiting VM when its time has come or its
+-- event fired, and enforces wait_until timeouts. Event checks need `host`.
+-- They cost no steps, except that whole-wire reads (wait_change, ANY_SIGNAL,
+-- ...) pay 1 step per 4 signals out of this tick's `budget`: a check that
+-- costs more than the budget leaves debt, and checks are skipped until it is
+-- paid off. Without `budget` (tests) checks are free.
+function M.wake(vm, now, host, budget)
+  if vm.paused or (vm.status ~= "running" and vm.status ~= "waiting") then return end
+  local hs = vm.handlers
+  local has_handlers = hs ~= nil and hs[1] ~= nil
+  local paying = false
+  if budget and (vm.debt or 0) >= budget and (has_handlers or (vm.wait and not vm.hmain)) then
+    paying = true
+    vm.debt = vm.debt - budget -- still paying for earlier checks: skip them this tick
+  end
+  local checked = false
+  if not vm.hmain then expire_untils(vm, now) end
+  if host and has_handlers and not paying then
+    V.ops = 0
+    caching = true
+    local ok, res = pcall(check_handlers, vm, host)
+    caching, all_cache = false, nil
+    local cost = floor(V.ops / 4)
+    V.ops = 0
+    if not ok then
+      local msg = type(res) == "table" and res.vm_error or ("internal error: " .. tostring(res))
+      fail(vm, vm.pc, msg, host)
+      return
+    end
+    if budget then vm.debt = (vm.debt or 0) + cost end
+    checked = true
+  end
+  if host and not vm.hmain and vm.status == "waiting" and vm.hq and vm.hq[1] then
+    -- the main program is parked in a wait: run the queued handler calls first
+    suspend_main(vm)
+    local ctx = make_ctx(vm, host)
+    V.ops = 0
+    local ok, entered, epc, e = pcall(enter_handlers, vm, ctx)
+    local cost = ctx.cost + floor(V.ops / 4)
+    V.ops = 0
+    V.name_of = nil
+    if budget then vm.debt = (vm.debt or 0) + cost end
+    if not ok then
+      epc, e = vm.pc, type(entered) == "table" and entered.vm_error or ("internal error: " .. tostring(entered))
+      entered = nil
+    end
+    if entered == nil then
+      fail(vm, epc, e, host)
+      return
+    end
+    if not entered then restore_main(vm) end -- only builtin handlers: done already
+  end
+  if not vm.hmain and vm.status == "waiting" then
+    if wake_main(vm, now, host, paying, budget ~= nil) then checked = true end
+  end
+  if checked and budget and vm.status ~= "running" then
+    vm.debt = math.max(0, (vm.debt or 0) - budget) -- not running this tick: the budget pays off debt
   end
 end
 

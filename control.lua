@@ -139,7 +139,7 @@ end
 -- The compiled program a VM was made from, to make a fresh VM of it.
 local function program_of(vm)
   return { version = vm.version, code = vm.code, lines = vm.lines, consts = vm.consts,
-    var_names = vm.var_names, functions = vm.functions }
+    var_names = vm.var_names, functions = vm.functions, main_end = vm.main_end }
 end
 
 -- Stop: end the program and rewind it to the top (variables and outputs
@@ -553,7 +553,7 @@ local function step(proc, unit, entity, now, budget)
   if proc.no_power then return 0 end
   -- asleep in wait(n) with no wait_until timeout to watch: nothing to do until wake_tick
   if vm.status == "waiting" and not vm.wait and vm.wake_tick and now < vm.wake_tick
-      and not (vm.untils and vm.untils[1]) then
+      and not (vm.untils and vm.untils[1]) and not (vm.handlers and vm.handlers[1]) then
     return 0
   end
   local host = get_host(unit, entity)
@@ -682,6 +682,7 @@ local function run_console(proc, line)
   end
   local scratch = vm_mod.new(prog)
   scratch.no_break = true -- breakpoint() does nothing in the console
+  scratch.no_handlers = true -- on_*() is an error in the console
   scratch.log = gui.console_lines(proc) -- prints and cls() act on the real console
   vm_mod.run(scratch, get_host(proc.entity.unit_number, proc.entity), CONSOLE_BUDGET)
   if scratch.status == "running" then

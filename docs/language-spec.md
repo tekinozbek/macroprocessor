@@ -101,7 +101,7 @@ These work as in Python:
 `dict` (also `dict(a=1)`, `dict(pairs)`, `dict(input.red)`), `set`, `str`, `repr`, `int`, `float`,
 `bool`, `round(x[, n])` (half to even), `divmod`, `pow`, `type` (returns the name as a string),
 `format(x, spec="")`, `tick()`, `wait(n=1)`, the `random` module (`random.randint` and friends,
-see below), the event waits in 6.1, `halt()`, `clear(x)`, `cls()` (clears the console) and `help([name])`.
+see below), the event waits in 6.1, the event handlers in 6.2 (`on_gt(...)`, `off(h)` and friends), `halt()`, `clear(x)`, `cls()` (clears the console) and `help([name])`.
 
 Format specs (f-strings, `format`, `str.format`) follow Python's mini-language:
 `[[fill]align][sign][#][0][width][,|_][.precision][type]`, align `< > ^ =`, sign `+ - space`,
@@ -190,7 +190,8 @@ and `x = input.red` (which takes a snapshot).
   the end of the processor's turn. They appear on the network the following tick. A wire whose
   outputs changed is rewritten whole, which costs 1 step per 16 output signals out of the next
   tick's budget (free for small outputs).
-- Reaching the end of the program ends it, like `halt()`. Outputs keep their values.
+- Reaching the end of the program ends it, like `halt()`, unless event handlers are installed (see
+  6.2). Outputs keep their values.
 - An unpowered processor doesn't run, but its state is kept. A runtime error halts the program and
   shows the message, with the line (and function), in the editor.
 
@@ -296,7 +297,98 @@ around it, so the numbers and the code always scroll together. After an edit it 
 edited line. Factorio doesn't tell mods where the caret is, so moving the caret with the arrow keys
 past the edge doesn't scroll; use the mouse wheel or the scroll bar.
 
-### 6.2 Circuit control
+### 6.2 Event handlers
+
+An event handler is a function the engine calls when something happens on the input, while the
+rest of the program carries on with its own work. Each `on_*` call takes the same arguments as the
+matching wait in 6.1, without `timeout=`, followed by the handler:
+
+```python
+def low(sig, v):
+    output.R = 200 - v              # top up the chest
+
+def high(sig, v):
+    output.R = 0
+
+on_lt("iron-plate", 100, low)
+on_gt("iron-plate", 400, high)
+on_change(input.red, print)         # log every change on the red wire
+```
+
+| Call | Fires when | Handler is called with |
+|---|---|---|
+| `on_change(f)` | any signal on the wire changes | `f(changes)`, a sorted list of `(sig, v)` |
+| `on_signal(sig, f)` | that signal's value changes | `f(sig, v)` |
+| `on_lt(sig, x, f)` / `on_gt` / `on_eq` / `on_neq` | the value becomes `<` / `>` / `==` / `!=` x | `f(sig, v)` |
+| `on_any(sig, ..., f)` | one of them becomes non-zero (none was) | `f(sig, v)` of the first non-zero one |
+| `on_power(f)` | full power returns (a brownout ends) | `f()` |
+| `on_empty(f)` | the wire becomes empty | `f()` |
+| `on_nonempty(f)` | the wire gets its first signal | `f(signals)`, a sorted list of `(sig, v)` |
+
+- **The handler** is a `def`, a `lambda` or a builtin (`on_change(print)`). A handler that takes no
+  parameters is called with none, so `on_gt("A", 25, lambda: print("A is high"))` works. Otherwise
+  the arguments must fit, or the program stops with an error when the handler is first called.
+- **The wire** is picked as in the waits: `wire=`, a signal reference such as `input.red.A`, or
+  `input`, `input.red` or `input.green` just before the handler (`on_change(input.red, f)`).
+  `ANY_SIGNAL` and `EVERY_SIGNAL` work as in the waits. `on_gt(EVERY_SIGNAL, 0, f)` calls
+  `f(signals)` with the whole wire, like `wait_gt(EVERY_SIGNAL, 0)` returns it.
+- **The handle.** `on_*()` returns a handle (an int). `off(h)` removes that handler and returns
+  `True`, or `False` if it was already removed. `off()` removes every handler. A handler can remove
+  itself, which makes a one-shot: `h = on_gt("A", 25, once)` with `off(h)` inside `once`.
+- **Edge-triggered.** A condition handler (`on_lt`/`gt`/`eq`/`neq`, `on_any`, `on_power`,
+  `on_empty`, `on_nonempty`) fires when its condition becomes true, once, and not again until the
+  condition has been false at a check. If the condition already holds when the handler is installed,
+  it fires at the first check. `on_change` and `on_signal` fire on every change, compared with the
+  values when they last fired (or were installed).
+- **When handlers run.** The engine checks every handler once per tick, at the start of the
+  processor's turn, before the main program. Handlers that fire in the same tick are queued in the
+  order they were installed, and the queue is run in order. Handler calls only run while the main
+  program is waiting (in `wait()`, an event wait or between `wait_until` checks) or has reached its
+  end. A main program in the middle of a long computation finishes it first, up to its next wait, so a
+  handler never cuts into a statement of the main program. (A wait inside an expression, like
+  `x = x + wait_gt("A", 0)[1]`, is the one place where a handler runs between parts of a statement.
+  `x` was read before the wait, so a handler that changes `x` there is overwritten.)
+- **The main program resumes** once the queue is empty, in the same tick if steps are left. Its own
+  wait is checked then, with the same inputs as at the start of the tick. Time spent in handlers
+  counts towards its `wait(n)` and `timeout=`.
+- **One call at a time.** A handler isn't checked while its call is queued or running. It never runs
+  twice at once, and the queue holds at most one call per handler. An edge that comes and goes
+  during that time is missed. Changes made during that time are reported by `on_change` and
+  `on_signal` at their next check.
+- **Handlers can't wait.** Everything else works in a handler: printing, writing outputs, setting
+  globals (with `global` in a `def`), calling functions, installing and removing handlers, and
+  `halt()`. A `wait()`, event wait or `wait_until()` in a handler, or in a function it calls, stops
+  the program with an error.
+- **Cost.** Handler code spends the processor's steps per tick, like any other code. A handler that
+  runs out of steps carries on next tick, and the main program waits for it. The checks cost what
+  the matching waits cost while waiting (see "Choosing a wait" in 6.1): 0 steps for one named
+  signal and `on_power`, 1 step per 16 signals for `on_empty` and `on_nonempty`, and 1 step per 4
+  signals for `on_change`, `ANY_SIGNAL` and `EVERY_SIGNAL`. In game time, a one-signal handler costs
+  one circuit read per tick. A processor with an input wire already makes four (for the run, pause,
+  stop and reset signals). A processor can have up to 100 handlers.
+- **Errors.** An error in a handler stops the program like any runtime error, showing the
+  handler's line and function.
+- **The end of the program.** A program that reaches its end with handlers installed keeps running,
+  the console says "end of program, waiting for events", and its handlers keep firing. It finishes
+  when the last handler is removed. `halt()` ends the program and its handlers at once, from the
+  main program or from a handler.
+- **Run, pause, stop and reset** act on the whole program. Pause stops the checks and the calls,
+  and a handler call in progress freezes where it is. After a pause, a condition that became true
+  fires at the next check, and `on_change` reports what changed. Stop and reset remove all handlers,
+  since the program starts again from the top and installs them again. A program waiting for events
+  counts as running, so run does nothing to it.
+- **Save/load.** The handlers, the queue and a handler call in progress are part of the program's
+  state, and a loaded save carries on with them. After a mod update that changes the compiled
+  program, it restarts from the top (see 7) and installs its handlers again.
+- **Debugging.** Step and breakpoints work inside handlers, and the Debug pane shows a handler call
+  like any other function call.
+- **The console** can't install handlers (`on_*()` there is an error), since the console's line ends
+  right away.
+
+The `on_*` functions and `off` are built-in names, so a program can't use them as
+variable names.
+
+### 6.3 Circuit control
 
 The editor has Run, Pause, Stop and Reset buttons (with the same ▶ ❚❚ ■ ↻ symbols as the signals),
 and the mod adds four signals of the same names
@@ -349,7 +441,7 @@ run. They are handled before the program runs that tick. The signals act on the 
 was run (text still being edited is kept as a draft), while the buttons use the editor's text. Whole-wire reads (`input`,
 `for s, v in input`, `wait_change`) leave them out, but reading one by name still works.
 
-### 6.3 Program library
+### 6.4 Program library
 
 The Library sidebar, always shown on the left of the editor, keeps named programs in the map's
 save. The programs are shared by every player on the same force: teammates see each other's
@@ -389,7 +481,7 @@ BUILD_LIST/TUPLE/SET n  BUILD_DICT n  LIST_APPEND/SET_ADD/MAP_ADD depth (compreh
 GETITEM  SETITEM  DELITEM  SLICE  SETSLICE  UNPACK n  GETITER  FORITER exit
 CALL builtin,argc,kwnames  CALLM method,argc,kwnames  CALLF fn,argc  RET
 READ wire,sig  READ_DYN wire  OUT_READ sig,wire  OUT_READ_DYN wire  WRITE sig,wire  WRITE_DYN wire
-VREAD wire  VWRITE wire  CLEAR_OUT wire  WAIT  WAIT_EV kind wire n  HALT
+VREAD wire  VWRITE wire  CLEAR_OUT wire  WAIT  WAIT_EV kind wire n  ON_EV kind wire n  HALT
 MKFUNC fi ncap  PUSH_FN name  LOAD_LN slot  CALLV argc  JSET target slot
 KEYS_BEGIN  KEYS_NEXT target  KEYS_STORE  KEYS_END name kw  WU_BEGIN  WU_CALL  WU_TEST target
 ```

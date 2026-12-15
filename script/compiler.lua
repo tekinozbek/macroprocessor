@@ -29,6 +29,13 @@ local WAIT_EVENTS = {
 }
 for name in pairs(WAIT_EVENTS) do SPECIAL[name] = true end
 SPECIAL.wait_until = true
+-- Event handlers: on_gt(sig, x, f) etc. take a wait's arguments plus the handler (spec 6.2).
+local ON_EVENTS = {}
+for name, kind in pairs(WAIT_EVENTS) do
+  local on = "on_" .. name:sub(6)
+  ON_EVENTS[on] = kind
+  SPECIAL[on] = true
+end
 
 local RESERVED = { input = true, output = true, math = true }
 
@@ -329,8 +336,9 @@ local function compile_ast(ast, resolve_signal)
         emit("KEYS_END", name, #rest > 0 and kwargs_table(rest) or nil)
         return
       end
-      if WAIT_EVENTS[name] then
-        local kind = WAIT_EVENTS[name]
+      if WAIT_EVENTS[name] or ON_EVENTS[name] then
+        local kind = WAIT_EVENTS[name] or ON_EVENTS[name]
+        local is_on = ON_EVENTS[name] ~= nil
         local chan, timeout
         local function set_chan(c, where)
           if chan and chan ~= c then err_at(where, name .. "(): all signals must be on the same wire") end
@@ -344,11 +352,21 @@ local function compile_ast(ast, resolve_signal)
         end
         for _, kw in ipairs(kwargs) do
           if kw.name == "wire" then set_chan(wire_of(kw.value), kw.value)
-          elseif kw.name == "timeout" then timeout = kw.value
+          elseif kw.name == "timeout" and not is_on then timeout = kw.value
           else err_at(kw, name .. "() got an unexpected keyword argument '" .. kw.name .. "'") end
         end
         local pos = {}
         for _, a in ipairs(args) do pos[#pos + 1] = a end
+        -- on_*(): the handler is the last positional argument
+        local handler
+        if is_on then
+          handler = pos[#pos]
+          if not handler or handler.k == "port" then
+            err_at(n, name .. "() needs a handler function as its last argument, e.g. "
+              .. name .. "(..., lambda: print(\"fired\"))")
+          end
+          pos[#pos] = nil
+        end
         -- a trailing input / input.red / input.green is the wire
         local last = pos[#pos]
         if last and last.k == "port" then
@@ -357,7 +375,7 @@ local function compile_ast(ast, resolve_signal)
         end
         local function signal_arg(a)
           if a.k == "sig" then
-            if a.side ~= "input" then err_at(a, name .. "() waits on input signals") end
+            if a.side ~= "input" then err_at(a, name .. (is_on and "() watches input signals" or "() waits on input signals")) end
             set_chan(a.chan, a)
             if a.signal then
               const_of(a.signal, a) -- checks the name now
@@ -371,17 +389,27 @@ local function compile_ast(ast, resolve_signal)
         end
         local want = ({ change = 0, power = 0, empty = 0, nonempty = 0, signal = 1, lt = 2, gt = 2, eq = 2, neq = 2 })[kind]
         if kind == "any" then
-          if #pos == 0 then err_at(n, "wait_any() needs at least one signal name") end
+          if #pos == 0 then err_at(n, name .. "() needs at least one signal name") end
           for _, a in ipairs(pos) do signal_arg(a) end
         else
           if #pos ~= want then
             local hint = ({ [0] = "no signal arguments", "a signal name", "a signal name and a value" })[want]
+            if is_on then
+              err_at(n, name .. "() takes " .. hint .. (kind == "power" and "" or " (plus optional wire)")
+                .. ", then a handler function")
+            end
             err_at(n, name .. "() takes " .. hint .. (kind == "power" and "" or " (plus optional wire, timeout=)"))
           end
           if want >= 1 then signal_arg(pos[1]) end
           if want == 2 then expr(pos[2]) end
         end
-        if kind == "power" and chan then err_at(n, "wait_power() takes no wire") end
+        if kind == "power" and chan then err_at(n, name .. "() takes no wire") end
+        if is_on then
+          expr(handler)
+          cur_line = n.line
+          emit("ON_EV", kind, chan or "both", kind == "any" and #pos or nil)
+          return
+        end
         if timeout then expr(timeout) else emit("PUSH_NONE") end
         cur_line = n.line
         emit("WAIT_EV", kind, chan or "both", kind == "any" and #pos or nil)
@@ -844,6 +872,7 @@ local function compile_ast(ast, resolve_signal)
   -- main program
   block(ast)
   emit("HALT")
+  local main_end = #code -- the HALT that ends the main program (handlers keep it alive, spec 6.2)
 
   -- functions
   local fn_table = {}
@@ -950,6 +979,7 @@ local function compile_ast(ast, resolve_signal)
     consts = consts,
     var_names = gnames,
     functions = fn_table,
+    main_end = main_end,
   }
 end
 

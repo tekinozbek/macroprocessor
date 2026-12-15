@@ -36,6 +36,10 @@ help(list), help(f), help(for) ...
   wait_until(f)                      see help(wait_until)
   run / pause / stop / reset         see help(control)
 
+## Event handlers
+  on_change  on_signal  on_lt  on_gt  on_eq  on_neq  on_any
+  on_power  on_empty  on_nonempty  off  see help(handlers)
+
 ## Strings
   f"x = {x}  {y:.2f}"   "{} {}".format(a, b)   see help(f), help(str)
 
@@ -176,6 +180,41 @@ when you do work every tick anyway.
   else:
       sig, v = r
       print(f"{sig} reached {v}")]],
+  handlers = [[
+## Event handlers
+on_*() takes the arguments of the matching wait (no timeout=), then a
+function. The engine calls the function when the event happens, while
+your program goes on with its own work:
+
+  def low(sig, v):
+      output.R = 200 - v
+  h = on_lt("iron-plate", 100, low)
+  on_change(input.red, print)
+  on_gt("A", 25, lambda: print("A is high"))
+
+  on_change(f)             any signal changes      f([(sig, v), ...])
+  on_signal(sig, f)        sig's value changes     f(sig, v)
+  on_lt(sig, x, f)         value becomes < x       f(sig, v)
+  on_gt / on_eq / on_neq   likewise                f(sig, v)
+  on_any(sig, ..., f)      one becomes non-zero    f(sig, v)
+  on_power(f)              full power returns      f()
+  on_empty(f)              the wire empties        f()
+  on_nonempty(f)           a signal arrives        f([(sig, v), ...])
+  off(h)                   remove one handler (off() removes them all)
+
+A handler without parameters is called with none.
+
+## How they run
+- They fire once when the condition becomes true (at once if it holds
+  already), and again only after it has been false.
+- The engine checks them at the start of each tick. Their calls run in
+  order, only while the main program waits (wait, wait_*, wait_until) or
+  has reached its end, so they never interrupt a statement.
+- Handlers can't wait. An error in one stops the program.
+- A program that reaches its end keeps running while handlers are
+  installed. halt() ends it and its handlers.
+- Checks cost what the matching wait costs (see help(events)), and the
+  handler's own code spends steps like any other code.]],
   control = [[
 ## Run, Pause, Stop, Reset
 The editor's buttons and the Macroprocessor signals of the same names
@@ -432,6 +471,7 @@ local function lookup(topic)
   local base = topic:match("^([%a_]+)") or topic
   if TOPICS[base] then return TOPICS[base] end
   if base:match("^wait_") then return TOPICS.events end
+  if base:match("^on_") or base == "off" then return TOPICS.handlers end
   if LATER[topic] then return topic .. " is not supported. See help() for what is." end
   return "No help for '" .. topic .. "'. Try help()."
 end

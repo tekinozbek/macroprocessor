@@ -346,8 +346,11 @@ function M.status_text(proc)
     return text .. ". It pauses at the next line."
   elseif s == "running" then
     text = "[color=green]Running[/color]"
+    if vm.hmain then text = text .. " (in an event handler)" end
   elseif s == "waiting" then
-    if vm.wait then
+    if vm.idle then
+      text = "[color=green]Running[/color] (end of program, waiting for events)"
+    elseif vm.wait then
       text = "[color=green]Running[/color] (waiting for " .. vm_mod.describe_wait(vm.wait, signals.name_of) .. ")"
     elseif vm.until_wait then
       text = "[color=green]Running[/color] (in wait_until)"

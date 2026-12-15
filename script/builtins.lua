@@ -113,6 +113,33 @@ FUNCS.print = function(ctx, args, nargs, kw)
   return V.none()
 end
 
+-- off(h) removes the event handler an on_*() call returned; off() removes them all (spec 6.2)
+FUNCS.off = function(ctx, args, nargs, kw)
+  local e = argn("off", nargs, 0, 1) or no_kw("off", kw)
+  if e then return nil, e end
+  local vm = ctx.vm
+  if nargs == 0 then
+    vm.handlers, vm.hq = nil, nil
+    return V.none()
+  end
+  local id = args[1]
+  if type(id) ~= "number" or id ~= floor(id) then
+    return nil, "off() needs a handle from an on_*() call, got " .. V.typename(id)
+  end
+  local hs = vm.handlers
+  for i = 1, hs and #hs or 0 do
+    if hs[i].id == id then
+      table.remove(hs, i)
+      local q = vm.hq
+      for j = q and #q or 0, 1, -1 do
+        if q[j].id == id then table.remove(q, j) end
+      end
+      return true
+    end
+  end
+  return false
+end
+
 FUNCS.tick = function(ctx, args, nargs, kw)
   local e = argn("tick", nargs, 0, 0) or no_kw("tick", kw)
   if e then return nil, e end

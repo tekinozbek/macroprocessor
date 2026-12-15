@@ -1512,5 +1512,178 @@ test("breakpoints follow edits", function()
   eq(shift({ [1] = true, [3] = true }, t, "a\nb\nc\n\nd\n"), "1,3")     -- Enter at the end of line 3
 end)
 
+-- Event handlers (spec 6.2) ---------------------------------------------------
+
+local function hlines(vm) -- console lines, with their tick stamps
+  return table.concat(vm.log, "\n")
+end
+local function setter(changes) -- on_tick that sets red signal-A from a {tick = value} table
+  return function(t, h) if changes[t] ~= nil then h.red["virtual:signal-A"] = changes[t] end end
+end
+
+test("event handlers: edge-triggered, with (sig, v), at the start of the tick", function()
+  local vm = run("def f(sig, v):\n    print(sig, v, tick())\non_gt('signal-A', 5, f)\nwait(20)\nprint('done')\nhalt()",
+    { on_tick = setter({ [3] = 9, [6] = 2, [9] = 7, [10] = 8 }) })
+  eq(vm.status, "halted", vm.error)
+  eq(hlines(vm), "[3] signal-A 9 3\n[9] signal-A 7 9\n[20] done")
+  -- a condition that already holds fires at the first check; a handler without parameters gets none
+  vm = run("on_gt('signal-A', 5, lambda: print('high', tick()))\nwait(5)\nhalt()", { inputs = { red = { ["virtual:signal-A"] = 9 } } })
+  eq(hlines(vm), "[1] high 1")
+  -- every kind calls with the matching wait's result
+  vm = run("on_change(input.red, print)\non_signal(input.red.A, print)\non_nonempty(lambda s: print('ne', s))\n"
+    .. "on_empty(lambda: print('empty'))\non_any('signal-B', 'signal-A', print)\non_neq(ANY_SIGNAL, 0, print)\n"
+    .. "on_gt(EVERY_SIGNAL, 0, input.red, print)\non_power(lambda: print('power'))\nwait(10)\nhalt()",
+    { on_tick = setter({ [3] = 4, [6] = 0 }) })
+  eq(vm.status, "halted", vm.error)
+  eq(hlines(vm), table.concat({ "[1] empty", "[1] []", "[1] power",
+    "[3] [('signal-A', 4)]", "[3] signal-A 4", "[3] ne [('signal-A', 4)]", "[3] signal-A 4", "[3] signal-A 4",
+    "[6] [('signal-A', 0)]", "[6] signal-A 0", "[6] empty" }, "\n")) -- EVERY_SIGNAL > 0 held throughout
+end)
+
+test("event handlers: order, queueing and the main program", function()
+  -- handlers that fire in the same tick run in install order, then the main program resumes the same tick
+  local vm = run("on_gt('signal-A', 0, lambda: print('one'))\non_gt('signal-A', 0, lambda: print('two'))\n"
+    .. "print(wait_gt('signal-A', 0), tick())\nhalt()", { on_tick = setter({ [4] = 1 }) })
+  eq(hlines(vm), "[4] one\n[4] two\n[4] ('signal-A', 1) 4")
+  -- a busy main program isn't interrupted: the handler waits for its next wait
+  vm = run("on_gt('signal-A', 0, lambda: print('handler', tick()))\nx = 0\nwhile x < 300:\n    x += 1\n"
+    .. "print('main', tick())\nwait(2)\nprint('end', tick())\nhalt()", { budget = 20, on_tick = setter({ [1] = 1 }) })
+  eq(vm.status, "halted", vm.error)
+  local main_t = tonumber(vm.log[1]:match("main (%d+)"))
+  assert(main_t > 5, vm.log[1])
+  eq(vm.log[2], "[" .. (main_t + 1) .. "] handler " .. (main_t + 1))
+  eq(vm.log[3], "[" .. (main_t + 2) .. "] end " .. (main_t + 2))
+  -- a long handler spends the budget over several ticks, the main program waits for it,
+  -- and the handler isn't checked again while its call runs (changes are coalesced)
+  vm = run("def slow(sig, v):\n    print('start', v, tick())\n    s = 0\n    for i in range(60):\n        s += i\n"
+    .. "    print('end', v, tick())\non_signal('signal-A', slow)\nwait(3)\nprint('main', tick())\nwait(60)\nhalt()",
+    { budget = 30, on_tick = setter({ [1] = 1, [3] = 2, [4] = 3, [40] = 4 }) })
+  eq(vm.status, "halted", vm.error)
+  local l = {}
+  for _, line in ipairs(vm.log) do l[#l + 1] = line:gsub("^%[%d+%] ", "") end
+  eq(l[1], "start 1 1")
+  assert(l[2]:match("^end 1 %d+$"), l[2])
+  local t_end = tonumber(l[2]:match("(%d+)$"))
+  assert(t_end > 5, l[2])
+  eq(l[3], "main " .. t_end) -- the main program's wait(3) ran out during the handler; it resumes right after
+  eq(l[4], "start 3 " .. (t_end + 1)) -- 2 and 3 arrived while it ran: one call, with the latest value
+  assert(l[6] == "start 4 40", l[6])
+end)
+
+test("event handlers: end of program, off(), halt() and errors", function()
+  -- reaching the end keeps the program alive; removing the last handler finishes it
+  local vm = run("n = 0\ndef f(sig, v):\n    global n\n    n += 1\n    print('got', v)\n    if n == 2:\n        off(h)\n"
+    .. "h = on_signal('signal-A', f)\nprint('installed')", { on_tick = setter({ [3] = 1, [5] = 2, [7] = 3 }) })
+  eq(vm.status, "halted", vm.error)
+  eq(hlines(vm), "[0] installed\n[0] end of program, waiting for events\n[3] got 1\n[5] got 2")
+  -- off() returns whether it removed something; off() removes all; halt() ends the handlers too
+  vm = run("h = on_change(print)\nprint(off(h), off(h), off(99))\non_change(print)\noff()\nprint('x')")
+  eq(vm.status, "halted", vm.error)
+  eq(hlines(vm), "[0] True False False\n[0] x")
+  vm = run("on_change(print)\nhalt()", { on_tick = setter({ [2] = 1 }) })
+  eq(vm.status, "halted")
+  eq(hlines(vm), "")
+  vm = run("on_gt('signal-A', 0, lambda: halt())\nwhile True:\n    wait()", { on_tick = setter({ [2] = 1 }) })
+  eq(vm.status, "halted")
+  -- waiting in a handler is an error, also in a function it calls
+  for _, w in ipairs({ "wait()", "wait_gt('signal-B', 0)", "wait_until(lambda: True)" }) do
+    vm = run("def g():\n    " .. w .. "\ndef f():\n    g()\non_gt('signal-A', 0, f)\nwait(10)", { on_tick = setter({ [2] = 1 }) })
+    eq(vm.status, "error")
+    assert(vm.error:find("can't be used in an event handler") and vm.error:find("in g%(%)"), vm.error)
+  end
+  -- handler errors and arity errors stop the program, with the line
+  vm = run("x = 0\non_gt('signal-A', 0, lambda: 1 // x)\nwait(10)", { on_tick = setter({ [2] = 1 }) })
+  eq(vm.status, "error")
+  assert(vm.error:find("^line 2 in <lambda>%(%)") or vm.error:find("^line 2"), vm.error)
+  vm = run("on_gt('signal-A', 0, lambda x: x)\nwait(10)", { on_tick = setter({ [2] = 1 }) })
+  eq(vm.status, "error")
+  assert(vm.error:find("^line 1: on_gt%(%)'s handler <lambda>%(%) takes 1 argument%(s%), but on_gt%(%) passes 2"), vm.error)
+  vm = run("on_gt('signal-A', 0, 5)")
+  assert(vm.error:find("needs a function as its last argument, got int"), vm.error)
+  vm = run("for i in range(101):\n    on_change(print)")
+  assert(vm.error:find("too many event handlers"), vm.error)
+  -- compile errors
+  assert(compile_err("on_gt('A', 5, input.red)"):find("handler function as its last argument"))
+  assert(compile_err("on_gt('A', print)"):find("a signal name and a value"))
+  assert(compile_err("on_gt('A', 5, print, timeout=3)"):find("unexpected keyword argument 'timeout'"))
+  assert(compile_err("on_change(input.red)"):find("handler function"))
+  assert(compile_err("off = 3"):find("built%-in"))
+  assert(compile_err("on_gt(output.A, 1, print)"):find("watches input signals"))
+  -- the console can't install handlers
+  local c = vm_mod.new(assert(compiler.compile("on_change(print)", resolve)))
+  c.no_handlers = true
+  vm_mod.run(c, make_host(), 1000)
+  eq(c.status, "error")
+  assert(c.error:find("not in the console"), c.error)
+end)
+
+test("event handlers: pause, save/load and wires", function()
+  -- save/load in the middle of a handler call, with a queued call behind it
+  local src = "def slow(sig, v):\n    s = 0\n    for i in range(100):\n        s += i\n    print('slow', v, s)\n"
+    .. "on_gt('signal-A', 0, slow)\non_gt('signal-A', 0, lambda: print('second'))\nprint(wait_gt('signal-B', 0))\nhalt()"
+  local prog = assert(compiler.compile(src, resolve))
+  local vm = vm_mod.new(prog)
+  local host = make_host()
+  local function tick_to(v, from, to)
+    for t = from, to do
+      host.now = t
+      if t == 2 then host.red["virtual:signal-A"] = 5; host.red["virtual:signal-B"] = 1 end
+      vm_mod.wake(v, t, host, 20)
+      if v.status == "running" then vm_mod.run(v, host, 20) end
+    end
+  end
+  tick_to(vm, 0, 4)
+  assert(vm.hmain, "a handler call is in progress")
+  local restored = load("return " .. serialize(vm))()
+  tick_to(restored, 5, 60)
+  eq(restored.status, "halted", restored.error)
+  local l = {}
+  for _, line in ipairs(restored.log) do l[#l + 1] = line:gsub("^%[%d+%] ", "") end
+  eq(table.concat(l, "|"), "slow 5 4950|second|('signal-B', 1)")
+  -- pausing during a handler moves the main program's wait deadline too
+  vm = vm_mod.new(assert(compiler.compile("def slow():\n    s = 0\n    for i in range(20):\n        s += i\n"
+    .. "on_gt('signal-A', 0, slow)\nprint(wait_gt('signal-B', 0, timeout=10), tick())\nhalt()", resolve)))
+  host = make_host()
+  for t = 0, 60 do
+    host.now = t
+    if t == 1 then host.red["virtual:signal-A"] = 1 end
+    if t == 3 then vm_mod.pause(vm, t) end
+    if t == 23 then vm_mod.resume(vm, t) end
+    vm_mod.wake(vm, t, host, 20)
+    if vm.status == "running" then vm_mod.run(vm, host, 20) end
+  end
+  eq(vm.status, "halted", vm.error)
+  eq(vm.log[1], "[30] None 30") -- timeout 10 from tick 0, plus 20 paused
+  -- wires: a trailing input.green, and a signal reference
+  vm = run("on_gt('signal-A', 0, input.green, lambda: print('green', tick()))\n"
+    .. "on_gt(input.red.A, 0, lambda: print('red', tick()))\nwait(10)\nhalt()",
+    { on_tick = function(t, h) if t == 2 then h.red["virtual:signal-A"] = 1 end
+      if t == 4 then h.green["virtual:signal-A"] = 1 end end })
+  eq(hlines(vm), "[2] red 2\n[4] green 4")
+end)
+
+test("event handlers: whole-wire checks pay from the budget", function()
+  -- two on_change handlers on a 100-signal wire: 25 steps each per check, over a budget of 30
+  local vm = vm_mod.new(assert(compiler.compile("on_change(lambda c: print('a', len(c)))\n"
+    .. "on_change(lambda c: print('b', len(c)))\nwait(1000)", resolve)))
+  local host = make_host()
+  for i = 1, 100 do host.red["item:x" .. i] = 1 end
+  local fired, reads = 0, 0
+  local read_all = host.read_all
+  host.read_all = function(w) reads = reads + 1 return read_all(w) end
+  for t = 0, 40 do
+    host.now = t
+    if t == 10 then host.red["item:x1"] = 2 end
+    vm_mod.wake(vm, t, host, 30)
+    if vm.status == "running" then vm_mod.run(vm, host, 30) end
+  end
+  eq(vm.status, "waiting", vm.error)
+  eq(#vm.log, 2)
+  assert(vm.log[1]:find("a 1$") and vm.log[2]:find("b 1$"), vm.log[1])
+  assert(vm.debt <= 60, "debt " .. vm.debt)
+  -- the wire is read once per check pass for both handlers, and passes are skipped while paying
+  assert(reads < 41, "reads " .. reads)
+end)
+
 print(string.format("%d passed, %d failed", passed, failed))
 if failed > 0 then os.exit(1) end
