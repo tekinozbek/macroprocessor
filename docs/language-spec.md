@@ -149,7 +149,8 @@ use `random` as its own variable name, but that hides the module.
 
 Signal names look like `"[type:]name[@quality]"`, where type is one of `item fluid virtual entity
 recipe space-location asteroid-chunk quality`. Without a type, the first match in that order wins
-(`"stone-furnace"` is the item). Literal names are checked at compile time. `input.red` and
+(`"stone-furnace"` is the item). A single capital letter or digit is the virtual signal, as in `input.A`:
+`"E"` is `"signal-E"`. Literal names are checked at compile time. `input.red` and
 `input.green` always mean the wire. For the virtual signals with those names, use
 `input["signal-red"]`. Wildcards such as `signal-each` are not supported.
 

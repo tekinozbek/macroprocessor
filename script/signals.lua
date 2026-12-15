@@ -31,6 +31,8 @@ function M.resolve(s)
     if not exists(typ, name) then return nil, "unknown " .. typ .. " signal '" .. name .. "'" end
   else
     name = body
+    -- "A" / "7": the virtual letter or digit, as in input.A (help(input))
+    if name:match("^[A-Z0-9]$") and exists("virtual", "signal-" .. name) then name = "signal-" .. name end
     for _, t in ipairs(ORDER) do
       if exists(t, name) then typ = t break end
     end

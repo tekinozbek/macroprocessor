@@ -29,6 +29,7 @@ local function resolve(s)
   local typ, name, quality = s:match("^([%w%-]+):([^@]+)@?(.*)$")
   if not typ then
     name, quality = s:match("^([^@]+)@?(.*)$")
+    if name:match("^[A-Z0-9]$") then name = "signal-" .. name end -- like script/signals.lua
     typ = name:match("^signal%-") and "virtual" or (name == "water" and "fluid" or "item")
   end
   if quality == "" then quality = "normal" end
@@ -1703,6 +1704,42 @@ test("output.set writes outputs as an expression", function()
   assert(compile_err("output.set('signal-A')"):find("takes a signal name and a value"))
   assert(compile_err("output.set('bogus', 1)"):find("bogus"))
   eq(run("output.set(5, 1)").status, "error")
+end)
+
+test("bare letters and digits name virtual signals", function()
+  -- script/signals.lua against stub prototypes
+  local saved = prototypes
+  prototypes = { quality = { normal = {} }, item = { ["iron-plate"] = {} }, fluid = {}, entity = {}, recipe = {},
+    virtual_signal = { ["signal-A"] = {}, ["signal-E"] = {}, ["signal-7"] = {} } }
+  package.loaded["script.signals"] = nil
+  local signals = require("script.signals")
+  eq(signals.resolve("E"), "virtual:signal-E@normal")
+  eq(signals.resolve("7"), "virtual:signal-7@normal")
+  eq(signals.resolve("signal-A"), "virtual:signal-A@normal")
+  eq(signals.resolve("iron-plate"), "item:iron-plate@normal")
+  eq(signals.resolve("Z"), nil) -- no such virtual signal
+  local prog, err = compiler.compile('on_lt(input.red.A, 25, lambda: output.set("E", 1))\n'
+    .. 'on_gt(input.red.A, 50, lambda: output.set("E", 0))', signals.resolve)
+  prototypes = saved
+  package.loaded["script.signals"] = nil
+  assert(prog, err)
+  -- Tekin's program: E turns on below 25 and off above 50
+  local vm = run('on_lt(input.red.A, 25, lambda: output.set("E", 1))\non_gt(input.red.A, 50, lambda: output.set("E", 0))',
+    { ticks = 12, on_tick = function(t, h) h.red["virtual:signal-A"] = ({ [0] = 30, 10, 10, 40, 60, 60, 30, 20 })[t] or 20 end })
+  eq(vm.status, "waiting", vm.error)
+  local seen = {}
+  -- replay with snapshots of E per tick
+  vm = vm_mod.new(assert(compiler.compile('on_lt(input.red.A, 25, lambda: output.set("E", 1))\n'
+    .. 'on_gt(input.red.A, 50, lambda: output.set("E", 0))', resolve)))
+  local h = make_host()
+  for t = 0, 8 do
+    h.now = t
+    h.red["virtual:signal-A"] = ({ [0] = 30, 10, 10, 40, 60, 60, 30, 20, 20 })[t]
+    vm_mod.wake(vm, t, h, 32)
+    if vm.status == "running" then vm_mod.run(vm, h, 32) end
+    seen[#seen + 1] = vm.outputs.red["virtual:signal-E@normal"] or 0
+  end
+  eq(table.concat(seen, ""), "011100011") -- on below 25 (t1, t7), off above 50 (t4)
 end)
 
 print(string.format("%d passed, %d failed", passed, failed))
