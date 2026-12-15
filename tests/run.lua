@@ -1859,5 +1859,64 @@ test("1.2.0 review: limits, costs and nits", function()
   storage = saved
 end)
 
+-- Example programs (examples/) ------------------------------------------------
+
+local function example(name)
+  local f = assert(io.open("examples/" .. name, "r"))
+  local src = f:read("*a")
+  f:close()
+  return src
+end
+
+test("example: backup power", function()
+  local A = { [0] = 5, [3] = 50, [6] = 95, [9] = 50, [12] = 5, [15] = 95 }
+  local vm = vm_mod.new(assert(compiler.compile(example("backup_power.py"), resolve)))
+  local h = make_host()
+  local e = {}
+  for t = 0, 17 do
+    h.now = t
+    if A[t] then h.red["virtual:signal-A"] = A[t] end
+    vm_mod.wake(vm, t, h, 32)
+    if vm.status == "running" then vm_mod.run(vm, h, 32) end
+    e[#e + 1] = vm.outputs.red["virtual:signal-E@normal"] or 0
+  end
+  eq(vm.status, "waiting", vm.error) -- listening for events after the end
+  -- on at once (cold start below 10), off above 90, stays off at 50, on again below 10
+  eq(table.concat(e, ""), "111111000000111000")
+end)
+
+test("example: train loader", function()
+  local vm = vm_mod.new(assert(compiler.compile(example("train_loader.py"), resolve)))
+  local h = make_host()
+  local outs, log = vm.outputs, {}
+  local function chest(k) return h.red["item:" .. k] or 0 end
+  local loaded = 0
+  for t = 0, 120 do
+    h.now = t
+    -- a train arrives at 2 and 60 with the same requests, and leaves at 40 and 100
+    if t == 2 or t == 60 then h.green["item:iron-plate"] = -200; h.green["item:coal"] = -50 end
+    if t == 40 or t == 100 then h.green = {} end
+    -- the requester chest fills while R=1 (inserters overshoot to 210), the loader empties it while L=1
+    if (outs.green["virtual:signal-R@normal"] or 0) == 1 then
+      h.red["item:iron-plate"] = math.min(210, chest("iron-plate") + 30)
+      h.red["item:coal"] = math.min(50, chest("coal") + 25)
+    elseif (outs.red["virtual:signal-L@normal"] or 0) == 1 then
+      loaded = loaded + chest("iron-plate") + chest("coal")
+      h.red = {}
+    end
+    vm_mod.wake(vm, t, h, 32)
+    if vm.status == "running" then vm_mod.run(vm, h, 32) end
+    outs = vm.outputs
+  end
+  eq(vm.status, "waiting", vm.error)
+  local l = {}
+  for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^%[%d+%] ", "")) end
+  eq(table.concat(l, "|"), "Requesting {'coal': 50, 'iron-plate': 200}|All requests fulfilled|"
+    .. "Requesting {'coal': 50, 'iron-plate': 200}|All requests fulfilled")
+  eq(loaded, 2 * 260) -- both trains got 210 plates and 50 coal
+  eq(next(outs.red), nil) -- loader off, nothing requested once the second train has left
+  eq(next(outs.green), nil)
+end)
+
 print(string.format("%d passed, %d failed", passed, failed))
 if failed > 0 then os.exit(1) end

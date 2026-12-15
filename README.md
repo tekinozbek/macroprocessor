@@ -56,6 +56,7 @@ while True:
    `sorted(input.red.keys())`. `cls()` clears the console.
 
 The full language reference is in [`docs/language-spec.md`](docs/language-spec.md).
+Example programs, such as a backup power switch and a train loader, are in [`examples/`](examples/).
 
 The Instructions per tick map setting (default 32) sets how much each processor can do per tick.
 Higher values make long computations finish sooner, but cost more UPS when many processors are busy.
