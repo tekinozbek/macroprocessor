@@ -1101,8 +1101,10 @@ end
 ---------------------------------------------------------------------------
 -- Imports (spec 6.5)
 ---------------------------------------------------------------------------
--- import h / from h import f take other programs from the force's library
--- (opts.modules(name) -> source or nil) when the program is compiled. Their
+-- import h / from h import f take other programs from the library when the
+-- program is compiled: h is one of the compiling player's own programs, and
+-- shared.h (import shared.h, from shared import h) one of the force's Shared
+-- library (opts.modules("h" or "shared.h") -> source or nil). Their
 -- code becomes part of this program, so a processor never looks anything up
 -- while it runs and a blueprint carries everything it needs.
 --
@@ -1128,6 +1130,7 @@ local function is_global_builtin(name)
 end
 
 local ALWAYS = { math = true, random = true } -- import math / import random: nothing to do
+local SHARED = "shared" -- shared.name: a program of the force's Shared library
 
 local function contains_import(node)
   if type(node) ~= "table" then return nil end
@@ -1211,23 +1214,67 @@ local function link(main_ast, main_source, opts, info)
       if bound[alias] and bound[alias] ~= what then err_at(n, "'" .. alias .. "' is imported twice") end
       bound[alias] = what
     end
+    -- A module path is a name in the importing player's own programs, or
+    -- shared.name in the force's Shared library. A shared program can only
+    -- import shared programs: it must mean the same to everyone who compiles it.
+    local function check_path(path, n)
+      if path == SHARED then
+        err_at(n, "import shared.name or from shared import name to use a program of the Shared library")
+      end
+      local shared_name = path:match("^" .. SHARED .. "%.([%a_][%w_]*)$")
+      if path:find(".", 1, true) and not shared_name then
+        err_at(n, "'" .. path .. "': only shared.name can have a dot")
+      end
+      if u.prefix and u.prefix:find("^" .. SHARED .. "%.") and not shared_name then
+        err_at(n, "a program in the Shared library can only import shared programs, e.g. import shared."
+          .. path)
+      end
+    end
+    -- import shared.x binds shared: a package of the shared modules this unit imported
+    local function package()
+      local key = SHARED .. "@" .. (u.prefix or "")
+      if not by_name[key] then
+        by_name[key] = { name = key, pkg = true, mods = {}, funcs = {}, own = {}, fns = {} }
+      end
+      return by_name[key], key
+    end
     for _, s in ipairs(ast) do
       if s.k == "import" then
         for _, item in ipairs(s.items) do
           if ALWAYS[item.module] then
             if item.alias then err_at(item, item.module .. " is always available as " .. item.module) end
           else
+            check_path(item.module, item)
             local m = load_unit(item.module, stack, at or s, item)
-            local alias = item.alias or item.module
-            bind(alias, "module " .. item.module, item)
-            u.mods[alias] = item.module
             item.unit = m
+            local member = item.module:match("^" .. SHARED .. "%.(.+)$")
+            if member and not item.alias then
+              local pkg, key = package()
+              bind(SHARED, "module " .. key, item)
+              u.mods[SHARED] = key
+              pkg.mods[member] = item.module
+            else
+              local alias = item.alias or item.module
+              bind(alias, "module " .. item.module, item)
+              u.mods[alias] = item.module
+            end
           end
+        end
+      elseif s.k == "from" and s.module == SHARED then
+        -- from shared import x [as y]: the shared program x as a module
+        for _, item in ipairs(s.names) do
+          local path = SHARED .. "." .. item.name
+          check_path(path, item)
+          item.unit = load_unit(path, stack, at or s, item)
+          local alias = item.alias or item.name
+          bind(alias, "module " .. path, item)
+          u.mods[alias] = path
         end
       elseif s.k == "from" then
         if ALWAYS[s.module] then
           err_at(s, "from " .. s.module .. " import ... is not supported; write " .. s.module .. ".name")
         end
+        check_path(s.module, s)
         local m = load_unit(s.module, stack, at or s, s)
         s.unit = m
         for _, item in ipairs(s.names) do
@@ -1273,7 +1320,9 @@ local function link(main_ast, main_source, opts, info)
     local source = get and get(name)
     if type(source) ~= "string" then
       if not get then err_at(n, "import only works in a program on a Macroprocessor") end
-      err_at(n, "no program called '" .. name .. "' in the library")
+      local shared_name = name:match("^" .. SHARED .. "%.(.+)$")
+      if shared_name then err_at(n, "no program called '" .. shared_name .. "' in the Shared library") end
+      err_at(n, "no program called '" .. name .. "' in My programs (use shared." .. name .. " for the Shared library)")
     end
     total_chars = total_chars + #source
     local _, nl = source:gsub("\n", "")
@@ -1358,6 +1407,9 @@ local function link(main_ast, main_source, opts, info)
       if m then
         local mu = by_name[m]
         local member = node.name
+        if mu.pkg and not mu.mods[member] then
+          err_at(node, "shared." .. member .. " isn't imported here; add import shared." .. member)
+        end
         if mu.mods[member] then
           err_at(node, "'" .. member .. "' is a module; use one of its names")
         end
@@ -1414,11 +1466,16 @@ local function link(main_ast, main_source, opts, info)
         end
       elseif s.k == "from" then
         local m = s.unit
-        if not emitted[m.name] then
+        if m and not emitted[m.name] then
           emitted[m.name] = true
           emit_unit(m)
         end
         for _, item in ipairs(s.names) do
+          local mi = item.unit -- from shared import x
+          if mi and not emitted[mi.name] then
+            emitted[mi.name] = true
+            emit_unit(mi)
+          end
           if item.var then
             local alias = item.alias or item.name
             out[#out + 1] = { k = "assign", line = s.line, col = s.col,

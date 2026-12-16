@@ -1155,6 +1155,13 @@ test("editor auto-indent, tabs and smart backspace", function()
   t, c = gui.edit_assist("x:\n      y", "x:\n     y")
   eq(t, "x:\n    y")
   eq(gui.edit_assist("x = 1 ", "x = 1"), nil)
+  -- indent width 2 (per-player setting)
+  t, c = gui.edit_assist("while True:", "while True:\n", 2)
+  eq(t, "while True:\n  ")
+  t = gui.edit_assist("a\nb", "a\n\tb", 2)
+  eq(t, "a\n  b")
+  t = gui.edit_assist("x:\n    y", "x:\n   y", 2) -- Backspace: back to the indent stop at 2
+  eq(t, "x:\n  y")
 end)
 
 test("1.2.1 review fixes", function()
@@ -1328,37 +1335,53 @@ test("program library", function()
   local saved_storage = storage
   storage = {}
   local lib = require("script.library")
-  assert(lib.save(1, "  Belt counter ", "x = 1", "tekin", 10))
-  assert(lib.save(1, "alarm", "y = 2", "sam", 11))
-  assert(lib.save(1, "Zeta", "z = 3", "sam", 12))
-  assert(lib.save(2, "alarm", "other force", "kim", 13))
-  eq(table.concat(lib.names(1), ","), "alarm,Belt counter,Zeta")
-  eq(lib.get(1, "Belt counter").source, "x = 1")
-  eq(lib.get(1, "Belt counter").by, "tekin")
-  eq(lib.get(2, "alarm").source, "other force") -- forces don't see each other's programs
-  local ok, e = lib.save(1, "   ", "x")
+  assert(lib.save(lib.shared(1), "  Belt counter ", "x = 1", "tekin", 10))
+  assert(lib.save(lib.shared(1), "alarm", "y = 2", "sam", 11))
+  assert(lib.save(lib.shared(1), "Zeta", "z = 3", "sam", 12))
+  assert(lib.save(lib.shared(2), "alarm", "other force", "kim", 13))
+  eq(table.concat(lib.names(lib.shared(1)), ","), "alarm,Belt counter,Zeta")
+  eq(lib.get(lib.shared(1), "Belt counter").source, "x = 1")
+  eq(lib.get(lib.shared(1), "Belt counter").by, "tekin")
+  eq(lib.get(lib.shared(2), "alarm").source, "other force") -- forces don't see each other's programs
+  local ok, e = lib.save(lib.shared(1), "   ", "x")
   eq(not ok and e[1], "macroprocessor.lib-err-no-name") -- errors are LocalisedStrings
-  ok, e = lib.save(1, string.rep("n", 41), "x")
+  ok, e = lib.save(lib.shared(1), string.rep("n", 41), "x")
   eq(not ok and e[1], "macroprocessor.lib-err-too-long")
   eq(e[2], 40)
-  assert(lib.save(1, "alarm", "y = 3", "tekin", 20)) -- overwrite (the GUI asks first)
-  eq(lib.get(1, "alarm").source, "y = 3")
-  assert(lib.delete(1, "Zeta"))
-  assert(not lib.delete(1, "Zeta"))
-  eq(table.concat(lib.names(1), ","), "alarm,Belt counter")
+  assert(lib.save(lib.shared(1), "alarm", "y = 3", "tekin", 20)) -- overwrite (the GUI asks first)
+  eq(lib.get(lib.shared(1), "alarm").source, "y = 3")
+  assert(lib.delete(lib.shared(1), "Zeta"))
+  assert(not lib.delete(lib.shared(1), "Zeta"))
+  eq(table.concat(lib.names(lib.shared(1)), ","), "alarm,Belt counter")
   -- rename refuses to replace another program
-  local r, re = lib.rename(1, "Belt counter", "alarm")
+  local r, re = lib.rename(lib.shared(1), "Belt counter", "alarm")
   eq(not r and re[1], "macroprocessor.lib-err-taken")
-  eq(lib.rename(1, "Belt counter", " Belts "), "Belts")
-  eq(lib.get(1, "Belts").source, "x = 1")
-  assert(not lib.get(1, "Belt counter"))
-  eq(lib.rename(1, "Belts", "Belt counter"), "Belt counter")
+  eq(lib.rename(lib.shared(1), "Belt counter", " Belts "), "Belts")
+  eq(lib.get(lib.shared(1), "Belts").source, "x = 1")
+  assert(not lib.get(lib.shared(1), "Belt counter"))
+  eq(lib.rename(lib.shared(1), "Belts", "Belt counter"), "Belt counter")
   -- merging forces keeps both versions of a clashing name
   local renamed = lib.merge(2, 1)
   eq(renamed.alarm, "alarm (2)") -- reported, so linked processors can follow
-  eq(table.concat(lib.names(1), ","), "alarm,alarm (2),Belt counter")
-  eq(lib.get(1, "alarm (2)").source, "other force")
-  eq(#lib.names(2), 0)
+  eq(table.concat(lib.names(lib.shared(1)), ","), "alarm,alarm (2),Belt counter")
+  eq(lib.get(lib.shared(1), "alarm (2)").source, "other force")
+  eq(#lib.names(lib.shared(2)), 0)
+  -- private libraries: per player, apart from the shared one
+  local mine, theirs = lib.private(1), lib.private(2)
+  assert(lib.save(mine, "alarm", "private alarm", "tekin", 30))
+  assert(lib.save(theirs, "solo", "s", "sam", 31))
+  eq(lib.get(mine, "alarm").source, "private alarm")
+  eq(lib.get(lib.shared(1), "alarm").source, "y = 3") -- same name, different shelf
+  eq(table.concat(lib.names(mine), ","), "alarm")
+  assert(not lib.get(theirs, "alarm"))
+  -- Share moves a program, and refuses to replace one in the shared library
+  local ok2, e2 = lib.move(mine, lib.shared(1), "alarm")
+  eq(not ok2 and e2[1], "macroprocessor.lib-err-shared-taken")
+  assert(lib.move(theirs, lib.shared(1), "solo"))
+  assert(not lib.get(theirs, "solo"))
+  eq(lib.get(lib.shared(1), "solo").by, "sam")
+  lib.forget_player(1)
+  assert(not lib.get(mine, "alarm"))
   storage = saved_storage
 end)
 
@@ -1921,8 +1944,8 @@ test("1.2.0 review: limits, costs and nits", function()
   local saved = storage
   storage = {}
   local long = string.rep("x", 40)
-  library.save(1, long, "a = 1", "p", 0)
-  library.save(2, long, "a = 2", "p", 0)
+  library.save(library.shared(1), long, "a = 1", "p", 0)
+  library.save(library.shared(2), long, "a = 2", "p", 0)
   local renamed = library.merge(1, 2)
   local new = renamed[long]
   assert(new and #new <= 40 and new:find(" %(2%)$"), tostring(new))
@@ -2470,7 +2493,7 @@ end)
 test("imports: errors", function()
   local lib = { h = HYST, bad = "x = (\n", cyc1 = "import cyc2\n", cyc2 = "import cyc1\n", self = "import self\n",
     rt = "def f():\n    return 1 // 0\n" }
-  assert(lib_err("import nope\n", lib):find("^1:8: no program called 'nope' in the library"))
+  assert(lib_err("import nope\n", lib):find("^1:8: no program called 'nope' in My programs"))
   assert(lib_err("x = 1\nimport bad\n", lib):find("^2:1: in bad, line 1:1: unclosed bracket"))
   assert(lib_err("import cyc1\n", lib):find("import cycle: cyc1 %-> cyc2 %-> cyc1"))
   assert(lib_err("import self\n", lib):find("import cycle: self %-> self"))
@@ -2498,10 +2521,40 @@ test("imports: errors", function()
   assert(vm.error:find("^line 2 of rt in rt%.f%(%)"), vm.error)
 end)
 
+test("imports: shared programs", function()
+  local lib = {
+    hyst = "def f():\n    return 'private'\n",
+    ["shared.hyst"] = "def f():\n    return 'shared'\n",
+    ["shared.util"] = "import shared.hyst\ndef g():\n    return shared.hyst.f() + '!'\n",
+    ["shared.bad"] = "import hyst\n",
+  }
+  -- a private and a shared program of the same name are different modules
+  local vm = run_lib("import hyst\nimport shared.hyst\na = hyst.f()\nb = shared.hyst.f()\n", lib)
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "a"), "'private'")
+  eq(gshow(vm, "b"), "'shared'")
+  -- import shared.x as y, from shared import x, from shared.x import f
+  vm = run_lib("import shared.hyst as h\nfrom shared import util\nfrom shared.util import g\n"
+    .. "a = h.f()\nb = util.g()\nc = g()\n", lib)
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "a") .. gshow(vm, "b") .. gshow(vm, "c"), "'shared''shared!''shared!'")
+  -- the snapshot keys say which library each program came from
+  local _, prog = run_lib("import hyst\nfrom shared import util\n", lib)
+  assert(prog.imports.hyst and prog.imports["shared.util"] and prog.imports["shared.hyst"])
+  -- only the shared programs that were imported are under shared.
+  assert(lib_err("import shared.hyst\nx = shared.util.g()\n", lib):find("shared.util isn't imported here"))
+  assert(lib_err("import shared\n", lib):find("import shared.name"))
+  assert(lib_err("import a.b\n", lib):find("only shared.name can have a dot"))
+  assert(lib_err("import shared.bad\n", lib):find("can only import shared programs"))
+  assert(lib_err("import shared.nope\n", lib):find("no program called 'nope' in the Shared library"))
+  -- shared is an ordinary name in a program that doesn't import it
+  eq(gshow(run("shared = 3\n"), "shared"), "3")
+end)
+
 test("imports: help", function()
   local vm = run("help(import)\nhelp(from)\nhelp('import')\n")
   eq(vm.status, "halted", vm.error)
-  local _, n = table.concat(vm.log, "\n"):gsub("Uses another program", "")
+  local _, n = table.concat(vm.log, "\n"):gsub("Uses another library program", "")
   eq(n, 3)
   local help = require("script.help")
   for line in help.raw("import"):gmatch("[^\n]+") do assert(#line <= 80, line) end

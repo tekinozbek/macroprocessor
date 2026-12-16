@@ -92,6 +92,10 @@ function M.open(player, unit, proc)
     tags = { mp_action = "lib_save" }, tooltip = { "macroprocessor.lib-save-tooltip" } })
   save.style.minimal_width = 0
   save.style.height = 28
+  local deploy = phead.add({ type = "button", name = "mp_lib_deploy", caption = { "macroprocessor.lib-deploy" },
+    tags = { mp_action = "lib_deploy" }, tooltip = { "macroprocessor.lib-deploy-tooltip" } })
+  deploy.style.minimal_width = 0
+  deploy.style.height = 28
   -- line numbers and code side by side in one scroll pane, so they scroll together
   local pane = inner.add({ type = "scroll-pane", name = "mp_editor", style = "macroprocessor_editor_pane",
     horizontal_scroll_policy = "auto", vertical_scroll_policy = "auto-and-reserve-space" })
@@ -719,12 +723,13 @@ function M.console_lines(proc)
 end
 
 ---------------------------------------------------------------------------
--- Editor helpers: auto-indent on Enter, tabs -> 4 spaces, smart backspace.
+-- Editor helpers: auto-indent on Enter, tabs -> spaces, smart backspace, by
+-- the player's indent width (setting macroprocessor-indent-width, default 4).
 -- Factorio has no caret API beyond select(), so we diff against the previous
 -- text to find where the edit happened.
 ---------------------------------------------------------------------------
 
-local INDENT = "    "
+M.DEFAULT_INDENT = 4
 
 local function common_prefix(a, b)
   local n = math.min(#a, #b)
@@ -740,7 +745,10 @@ local function common_suffix(a, b, limit)
 end
 
 -- Returns new_text, caret (characters before the caret) or nil if no change.
-function M.edit_assist(old, new)
+-- width: spaces per indentation level (default 4).
+function M.edit_assist(old, new, width)
+  width = width or M.DEFAULT_INDENT
+  local INDENT = string.rep(" ", width)
   local pre = common_prefix(old, new)
   local suf = common_suffix(old, new, math.min(#old, #new) - pre)
   local inserted = new:sub(pre + 1, #new - suf)
@@ -770,7 +778,7 @@ function M.edit_assist(old, new)
     while line_start > 0 and new:byte(line_start) ~= 10 do line_start = line_start - 1 end
     local before = new:sub(line_start + 1, pre)
     if before:match("^ *$") and #before > 0 then
-      local target = math.floor(#before / 4) * 4
+      local target = math.floor(#before / width) * width
       if target < #before then
         return new:sub(1, line_start + target) .. new:sub(pre + 1), line_start + target
       end
@@ -791,7 +799,10 @@ function M.on_text_changed(player, element)
   end
   local text, caret
   local assist = player.mod_settings["macroprocessor-editor-assist"]
-  if not assist or assist.value then text, caret = M.edit_assist(old, new) end
+  if not assist or assist.value then
+    local w = player.mod_settings["macroprocessor-indent-width"]
+    text, caret = M.edit_assist(old, new, w and w.value or M.DEFAULT_INDENT)
+  end
   local pre = common_prefix(old, new)
   local suf = common_suffix(old, new, math.min(#old, #new) - pre)
   if text then
@@ -815,16 +826,21 @@ end
 ---------------------------------------------------------------------------
 -- Program library sidebar (like an editor's file list)
 --
---   Library             [+] [rename] [delete]
+--   My programs          [+] [rename] [delete] [share]
 --   [ name field, shown for New / Rename ]
---   list-box of names (the loaded one highlighted); click one to load it
---   [ Save ]
---   message line
+--   list-box of the player's own programs; click one to load it
+--   Shared library                           [delete]
+--   list-box of the force's shared programs
+--
+-- Save and Save and deploy are in the Program header, with the message line.
+-- The loaded program is highlighted in one of the two lists.
 --
 -- State in element tags: mp_lib_list.tags = { current = name loaded/saved
--- last, armed = name whose load awaits a second click }, mp_lib_name.tags =
--- { mode = "new" | "rename", armed = name to overwrite }, mp_lib_delete.tags
--- = { armed = name }, mp_lib_save.tags = { armed = name .. "\n" .. restarts }.
+-- last, current_shared = true if it is in the Shared library, armed = "p:name"
+-- or "s:name" whose load awaits a second click }, mp_lib_name.tags = { mode =
+-- "new" | "rename", armed = name to overwrite, deploy = Save and deploy asked
+-- for the name }, mp_lib_delete.tags and mp_lib_shared_delete.tags = { armed =
+-- name }.
 ---------------------------------------------------------------------------
 
 local SIDEBAR_WIDTH = 200
@@ -832,7 +848,7 @@ local SIDEBAR_WIDTH = 200
 -- Small icon button in the style of the window's close button. If the sprite
 -- can't be used for any reason, falls back to a short text button instead of
 -- breaking the editor.
-local FALLBACK = { add = "+", rename = "Ren", delete = "Del", follow = "End", clear = "Clr" }
+local FALLBACK = { add = "+", rename = "Ren", delete = "Del", share = "Shr", follow = "End", clear = "Clr" }
 function icon_button(parent, name, kind, action, tooltip)
   -- (LuaGuiElement methods are bound: parent.add takes only the spec, so wrap it in a closure)
   local ok, b = pcall(function()
@@ -848,29 +864,48 @@ function icon_button(parent, name, kind, action, tooltip)
   return b
 end
 
-function M.build_sidebar(body, player)
-  local side = body.add({ type = "frame", name = "mp_lib_side", style = "inside_shallow_frame_with_padding",
-    direction = "vertical" })
-  side.style.width = SIDEBAR_WIDTH
-  side.style.vertically_stretchable = true
+-- Section header: caption, then buttons on the right.
+local function section_head(side, caption, tooltip)
   local head = side.add({ type = "flow", direction = "horizontal" })
   head.style.vertical_align = "center"
   head.style.horizontal_spacing = 2
-  head.add({ type = "label", caption = { "macroprocessor.library-heading" }, style = "caption_label",
-    tooltip = { "macroprocessor.library-tooltip" } })
+  head.add({ type = "label", caption = caption, style = "caption_label", tooltip = tooltip })
   local gap = head.add({ type = "empty-widget" })
   gap.style.horizontally_stretchable = true
-  icon_button(head, "mp_lib_new", "add", "lib_new", { "macroprocessor.lib-new-tooltip" })
-  icon_button(head, "mp_lib_rename", "rename", "lib_rename", { "macroprocessor.lib-rename-tooltip" })
-  icon_button(head, "mp_lib_delete", "delete", "lib_delete", { "macroprocessor.lib-delete-tooltip" })
-  -- second click: the delete icon turns into a red "Delete?" button
-  local sure = head.add({ type = "button", name = "mp_lib_delete_sure", style = "red_button",
-    caption = { "macroprocessor.lib-delete-confirm" }, tags = { mp_action = "lib_delete" },
+  return head
+end
+
+-- Delete icon, and the red "Delete?" button it turns into on the first click.
+local function delete_buttons(head, name, action, tooltip)
+  icon_button(head, name, "delete", action, tooltip)
+  local sure = head.add({ type = "button", name = name .. "_sure", style = "red_button",
+    caption = { "macroprocessor.lib-delete-confirm" }, tags = { mp_action = action },
     tooltip = { "macroprocessor.lib-delete-confirm-tooltip" } })
   sure.style.minimal_width = 0
   sure.style.height = 24
   sure.style.padding = { 0, 6 }
   sure.visible = false
+end
+
+local function lib_list(side, name)
+  local list = side.add({ type = "list-box", name = name, items = {} })
+  list.style.top_margin = 4
+  list.style.horizontally_stretchable = true
+  list.style.vertically_stretchable = true
+  list.style.minimal_height = 140
+  return list
+end
+
+function M.build_sidebar(body, player)
+  local side = body.add({ type = "frame", name = "mp_lib_side", style = "inside_shallow_frame_with_padding",
+    direction = "vertical" })
+  side.style.width = SIDEBAR_WIDTH
+  side.style.vertically_stretchable = true
+  local head = section_head(side, { "macroprocessor.library-heading" }, { "macroprocessor.library-tooltip" })
+  icon_button(head, "mp_lib_new", "add", "lib_new", { "macroprocessor.lib-new-tooltip" })
+  icon_button(head, "mp_lib_rename", "rename", "lib_rename", { "macroprocessor.lib-rename-tooltip" })
+  delete_buttons(head, "mp_lib_delete", "lib_delete", { "macroprocessor.lib-delete-tooltip" })
+  icon_button(head, "mp_lib_share", "share", "lib_share", { "macroprocessor.lib-share-tooltip" })
 
   local name = side.add({ type = "textfield", name = "mp_lib_name", lose_focus_on_confirm = true,
     tooltip = { "macroprocessor.lib-name-tooltip" } })
@@ -879,11 +914,12 @@ function M.build_sidebar(body, player)
   name.style.top_margin = 4
   name.visible = false
 
-  local list = side.add({ type = "list-box", name = "mp_lib_list", items = {} })
-  list.style.top_margin = 4
-  list.style.horizontally_stretchable = true
-  list.style.vertically_stretchable = true
-  list.style.minimal_height = 300
+  lib_list(side, "mp_lib_list")
+
+  local shead = section_head(side, { "macroprocessor.shared-heading" }, { "macroprocessor.shared-tooltip" })
+  shead.style.top_margin = 8
+  delete_buttons(shead, "mp_lib_shared_delete", "lib_delete_shared", { "macroprocessor.lib-shared-delete-tooltip" })
+  lib_list(side, "mp_lib_shared_list")
 end
 
 local function el(player, name)
@@ -898,16 +934,23 @@ local function set_tag(e, key, value)
   e.tags = t
 end
 
+local function shelf_of(player, shared)
+  if shared then return library.shared(player.force.index) end
+  return library.private(player.index)
+end
+
+local function delete_button(shared) return shared and "mp_lib_shared_delete" or "mp_lib_delete" end
+
 -- Forget pending second clicks (any other action cancels them).
 function M.disarm_library(player)
-  local list, del, name = el(player, "mp_lib_list"), el(player, "mp_lib_delete"), el(player, "mp_lib_name")
+  local list, name = el(player, "mp_lib_list"), el(player, "mp_lib_name")
   if list then set_tag(list, "armed", nil) end
-  if del then set_tag(del, "armed", nil); del.visible = true end
-  local sure = el(player, "mp_lib_delete_sure")
-  if sure then sure.visible = false end
+  for _, b in ipairs({ "mp_lib_delete", "mp_lib_shared_delete" }) do
+    local del, sure = el(player, b), el(player, b .. "_sure")
+    if del then set_tag(del, "armed", nil); del.visible = true end
+    if sure then sure.visible = false end
+  end
   if name then set_tag(name, "armed", nil) end
-  local save = el(player, "mp_lib_save")
-  if save then set_tag(save, "armed", nil) end
   M.clear_note(player, true)
 end
 
@@ -945,60 +988,69 @@ function M.fade_note(player)
   end
 end
 
--- The program this editor has loaded / saved last (highlighted in the list).
+-- The program this editor has loaded / saved last: name, shared (true if it
+-- is in the Shared library).
 function M.library_current(player)
   local list = el(player, "mp_lib_list")
-  return list and list.tags.current
+  if not list then return nil, false end
+  return list.tags.current, list.tags.current_shared or false
 end
 
-function M.set_library_current(player, name)
-  local list = el(player, "mp_lib_list")
-  if not list then return end
+function M.set_library_current(player, name, shared)
+  local list, slist = el(player, "mp_lib_list"), el(player, "mp_lib_shared_list")
+  if not (list and slist) then return end
+  shared = name ~= nil and shared or nil
   set_tag(list, "current", name)
-  list.selected_index = 0
+  set_tag(list, "current_shared", shared)
+  list.selected_index, slist.selected_index = 0, 0
   if name then
-    for i, n in ipairs(library.names(player.force.index)) do
-      if n == name then list.selected_index = i end
+    local target = shared and slist or list
+    for i, n in ipairs(library.names(shelf_of(player, shared))) do
+      if n == name then target.selected_index = i end
     end
   end
   M.refresh_title(player)
 end
 
--- "Program: name", with a dot when the editor text differs from the saved copy.
+-- "Program: name", with "(shared)" for a shared one and a dot when the editor
+-- text differs from the saved copy.
 function M.refresh_title(player)
   local title, list = el(player, "mp_prog_title"), el(player, "mp_lib_list")
   if not (title and list) then return end
-  local name = list.tags.current
+  local name, shared = list.tags.current, list.tags.current_shared
   local caption = { "macroprocessor.program-untitled" }
   if name then
-    local entry = library.get(player.force.index, name)
+    local entry = library.get(shelf_of(player, shared), name)
     local unsaved = entry and entry.source ~= M.source_text(player)
-    caption = { unsaved and "macroprocessor.program-named-unsaved" or "macroprocessor.program-named", name }
+    local shown = shared and { "", name, " ", { "macroprocessor.shared-tag" } } or name
+    caption = { unsaved and "macroprocessor.program-named-unsaved" or "macroprocessor.program-named", shown }
     title.tooltip = unsaved and { "macroprocessor.program-unsaved-tooltip" } or ""
   else
     title.tooltip = ""
   end
-  local key = caption[1] .. "\0" .. (name or "")
+  local key = caption[1] .. "\0" .. (shared and "s:" or "p:") .. (name or "")
   if title.tags.key ~= key then
     title.caption = caption
     title.tags = { key = key }
   end
 end
 
--- Refill the list from the force's library (after anyone on the force changed it).
+-- Refill both lists (after the player, or anyone on the force for the shared
+-- one, changed them).
 function M.refresh_library(player)
-  local list = el(player, "mp_lib_list")
-  if not list then return end
-  list.items = library.names(player.force.index)
-  local current = list.tags.current
-  if current and not library.get(player.force.index, current) then current = nil end
-  M.set_library_current(player, current)
+  local list, slist = el(player, "mp_lib_list"), el(player, "mp_lib_shared_list")
+  if not (list and slist) then return end
+  list.items = library.names(library.private(player.index))
+  slist.items = library.names(library.shared(player.force.index))
+  local current, shared = M.library_current(player)
+  if current and not library.get(shelf_of(player, shared), current) then current = nil end
+  M.set_library_current(player, current, shared)
   M.disarm_library(player)
 end
 
--- Name clicked in the list (list.selected_index already moved to it).
-function M.library_clicked(player)
-  local list = el(player, "mp_lib_list")
+-- Name clicked in a list (its selected_index already moved to it).
+function M.library_clicked(player, shared)
+  local list = el(player, shared and "mp_lib_shared_list" or "mp_lib_list")
   if not (list and list.selected_index > 0) then return nil end
   return list.get_item(list.selected_index)
 end
@@ -1008,31 +1060,32 @@ function M.library_load_armed(player)
   return list and list.tags.armed
 end
 
-function M.arm_library_load(player, name)
+function M.arm_library_load(player, key)
   M.disarm_library(player)
   local list = el(player, "mp_lib_list")
-  if list then set_tag(list, "armed", name) end
+  if list then set_tag(list, "armed", key) end
 end
 
-function M.library_delete_armed(player)
-  local b = el(player, "mp_lib_delete")
+function M.library_delete_armed(player, shared)
+  local b = el(player, delete_button(shared))
   return b and b.tags.armed
 end
 
-function M.arm_library_delete(player, name)
+function M.arm_library_delete(player, name, shared)
   M.disarm_library(player)
-  local b = el(player, "mp_lib_delete")
+  local b = el(player, delete_button(shared))
   if b then set_tag(b, "armed", name); b.visible = false end
-  local sure = el(player, "mp_lib_delete_sure")
+  local sure = el(player, delete_button(shared) .. "_sure")
   if sure then sure.visible = true end
 end
 
--- Name field for New / Rename: mode, text; nil mode hides it.
-function M.show_library_name(player, mode, text)
+-- Name field for New / Rename: mode, text; nil mode hides it. deploy: the
+-- name is for Save and deploy.
+function M.show_library_name(player, mode, text, deploy)
   local f = el(player, "mp_lib_name")
   if not f then return end
   f.visible = mode ~= nil
-  f.tags = { mode = mode }
+  f.tags = { mode = mode, deploy = deploy or nil }
   f.text = text or ""
   if not mode then M.clear_note(player, true) end
   if mode then
@@ -1041,25 +1094,15 @@ function M.show_library_name(player, mode, text)
   end
 end
 
+-- mode, text, armed (name to overwrite), deploy
 function M.library_name_field(player)
   local f = el(player, "mp_lib_name")
   if not (f and f.visible) then return nil end
-  return f.tags.mode, f.text, f.tags.armed
-end
-
--- Saving restarts processors that import the program: a second Save (or
--- Enter) with the same key confirms it.
-function M.library_restart_armed(player)
-  local b = el(player, "mp_lib_save")
-  return b and b.tags.armed
-end
-
-function M.arm_library_restart(player, key)
-  local b = el(player, "mp_lib_save")
-  if b then set_tag(b, "armed", key) end
+  return f.tags.mode, f.text, f.tags.armed, f.tags.deploy
 end
 
 function M.arm_library_name(player, name)
+
   local f = el(player, "mp_lib_name")
   if f then set_tag(f, "armed", name) end
 end

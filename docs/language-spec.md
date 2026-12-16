@@ -6,7 +6,8 @@ processor can never stall the game. Type `help()` in the editor console for a su
 below.
 
 In the editor, Enter keeps the indentation (one level more after a line ending in `:`), Backspace in
-leading spaces removes one level, and tab characters (from pasted text, say) become 4 spaces. The
+leading spaces removes one level, and tab characters (from pasted text, say) become one level of
+spaces. A level is 4 spaces, or what the Editor indent width per-player setting says (1 to 8). The
 editor does this by rewriting its text, so in multiplayer with lag, keys typed in the meantime can
 be lost. The Editor auto-indent per-player setting turns it off.
 
@@ -529,45 +530,67 @@ was run (text still being edited is kept as a draft), while the buttons use the 
 ### 6.4 Program library
 
 The Library sidebar, always shown on the left of the editor, keeps named programs in the map's
-save. The programs are shared by every player on the same force: teammates see each other's
-programs, other forces don't.
+save. It has two sections:
 
-Click a name to load that program into the editor. It stays highlighted, and its name shows in the
-"Program: name" line above the code, with a dot after the name while the editor text differs from
-the saved copy. The running program doesn't change until you press Run. Short notes (saved,
-loaded, deleted, ...) show to the left of Save and fade after a few seconds.
+- **My programs** (top): your own programs. Only you see them, on any force.
+- **Shared library** (bottom): programs shared by every player on the same force. Teammates see and
+  can change them, and other forces don't see them.
 
-- Save (to the right of that line) writes the editor text back to the loaded program, or asks for a
-  name if none is loaded.
-- + saves the text under a new name.
-- The rename button renames the highlighted program, and delete removes it.
+Click a name in either list to load that program into the editor. It stays highlighted, and its
+name shows in the "Program: name" line above the code, as "name (shared)" for a shared one, with a
+dot after the name while the editor text differs from the saved copy. The running program doesn't
+change until you press Run. Short notes (saved, loaded, deleted, ...) show to the left of Save and
+fade after a few seconds.
+
+- Save (to the right of that line) writes the editor text back to the loaded program, mine or
+  shared, or asks for a name (a new program in My programs) if none is loaded. Processors that
+  import it keep the version they were compiled with.
+- Save and deploy saves the same way, then updates every processor that imports the program (6.5).
+- + saves the text under a new name in My programs.
+- The rename button renames the highlighted program in My programs.
+- The share button moves the highlighted program from My programs to the Shared library. It
+  refuses if the Shared library already has a program with that name.
+- Each section has its own delete button.
 
 Some actions ask you to repeat them. Loading over editor text that was neither run nor saved needs
 a second click on the name. Saving a new program over a different one with the same name needs a
 second Enter. Delete turns into a red "Delete?" button, and clicking that deletes the program.
 
-Names can be up to 40 characters, and a force can keep 500 programs. When forces merge, their
-libraries merge too. If a name clashes and the text differs, the incoming program is kept as
-`name (2)`, shortened if needed to stay within 40 characters. A merge keeps every program, even
-past 500, and saving new ones then waits until some are deleted.
+Names can be up to 40 characters, and each library (yours, or your force's shared one) can keep 500
+programs. When forces merge, their shared libraries merge too. If a name clashes and the text
+differs, the incoming program is kept as `name (2)`, shortened if needed to stay within 40
+characters. A merge keeps every program, even past 500, and saving new ones then waits until some
+are deleted. A player's own programs are removed with the player.
+
+Maps from before My programs existed had one library per force. It is the Shared library now, so
+every program stays where the whole force can see it.
 
 ### 6.5 Imports
 
-A program can use another program from the force's library by its name:
+A program can use another library program by its name:
 
 ```python
-import hysteresis                  # hysteresis.setup(10, 20), hysteresis.update(v)
-import hysteresis as h             # h.setup(10, 20)
+import hysteresis                  # one of My programs: hysteresis.setup(10, 20)
+import shared.hysteresis           # the Shared library: shared.hysteresis.setup(10, 20)
+import shared.hysteresis as h      # h.setup(10, 20)
+from shared import hysteresis      # hysteresis.setup(10, 20)
 from hysteresis import setup, update as upd
-from hysteresis import (low,       # parentheses let the list run over several lines
-                        high)
+from shared.hysteresis import (low,  # parentheses let the list run over several lines
+                               high)
 ```
 
+- A plain name is one of My programs of the player who compiles the program (presses Run, Step or
+  Reset, builds it, or deploys a program it imports). `shared.name` is always the force's Shared
+  library. A program of each kind with the same name are two different modules, and one never
+  stands in for the other. A program in the Shared library can only import shared programs, so it
+  means the same to everyone.
 - The name must be a library program whose name is a valid identifier (`hysteresis`, `my_lib`),
   and is matched exactly, capitals included. Programs with spaces in their names can't be imported.
-- Imports are resolved when the program is compiled (Run, Step, Reset, or a library save; see
-  below). The imported code is copied into the program, so a processor never reads the library
-  while it runs, and blueprints and copies carry everything they need.
+  `shared` alone isn't a module: write `shared.name`. In a program that doesn't import a shared
+  program, `shared` is an ordinary name.
+- Imports are resolved when the program is compiled. The imported code is copied into the program,
+  so a processor never reads the library while it runs, and blueprints and copies carry everything
+  they need.
 - Each imported program is a module with its own names. Its top-level variables and functions are
   `hysteresis.name` to the importer, and they never clash with the importer's names or other
   modules' names. Code in a module sees its own names, its own imports and the builtins, never the
@@ -588,25 +611,27 @@ from hysteresis import (low,       # parentheses let the list run over several l
 - The program and everything it imports count together toward the limits of 65,536 characters
   and 5,000 lines.
 
-The processor keeps the text of every program it imported. It is compiled again from that copy
-after a mod update. When built from a blueprint, copy-paste, undo or a clone, it uses the force's
-current library version of each module, or the copy it carries when the library doesn't have it
-(another map, say).
+The processor keeps the text of every program it imported, and which player's programs its plain
+imports came from. It is compiled again from that copy after a mod update. When built from a
+blueprint, copy-paste, undo or a clone, it uses the current library version of each module (plain
+names from the builder's programs, or from whoever placed the ghost for a robot), or the copy it
+carries when the library doesn't have it (another map, say).
 
-Saving a library program updates every processor of the same force that imports it, directly or
-through another module. Players on other forces have their own library, so their processors
-aren't affected. Each importing processor is compiled again with the new text:
+Save only saves: processors that import the program keep running the version they were compiled
+with. Save and deploy also compiles again every processor that imports it, directly or through
+another module. For a shared program that is every such processor of the force. For one of My
+programs it is the processors whose plain imports came from your programs. Other players' and
+other forces' processors aren't affected. For each processor:
 
 - If its bytecode is unchanged (only comments or spacing changed), it carries on undisturbed.
 - Otherwise it restarts from the top with the new code: running if it was running, paused at the
   top if it was paused, and stopped if it was stopped. Variables, waits and handlers start over.
-  Before saving, Save asks for a second click when this would restart running or paused processors
-  ("Saving 'hysteresis' restarts 3 running processors that import it").
 - If it no longer compiles, it keeps running the previous version. Its console and status say why,
   until it is compiled again.
 
-Editing a library program doesn't affect a processor that loaded that program's text into its
-editor. Only imports are linked.
+Sharing a program moves it, so programs that imported it as `import name` keep running their
+copy, but need `import shared.name` to compile again. Editing a library program doesn't affect a
+processor that loaded that program's text into its editor. Only imports are linked.
 
 ## 7. Compilation and VM
 

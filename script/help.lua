@@ -456,12 +456,17 @@ Defaults are evaluated at each call. Recursion works (up to 200 deep).
 Functions are values too: see help(lambda).]],
   import = [[
 ## import
-Uses another program from your force's library as a module.
+Uses another library program as a module.
 
-  import hysteresis              hysteresis.setup(10, 20)
-  import hysteresis as h         h.setup(10, 20)
+  import hysteresis              one of My programs: hysteresis.setup(10, 20)
+  import shared.hysteresis       the Shared library: shared.hysteresis.f()
+  import shared.hysteresis as h  h.setup(10, 20)
+  from shared import hysteresis  hysteresis.setup(10, 20)
   from hysteresis import setup   setup(10, 20)
   from hysteresis import update as upd, low
+
+A plain name is one of your own programs (My programs), shared.name one of
+your force's Shared library. A shared program can only import shared ones.
 
 A module keeps its own names: its variables and functions are m.name to
 you, and it can't see yours. Its top-level code runs once, where it is
@@ -469,9 +474,9 @@ first imported. from m import x copies a variable's value at the import;
 read m.x to see it change.
 
 The code is copied in when you press Run, so blueprints work anywhere.
-Saving a library program recompiles every processor of your force that
-imports it, and restarts the ones whose code changed (Save asks first).
-One that no longer compiles keeps running its old version.
+Save keeps processors on the version they have. Save and deploy also
+recompiles every processor that imports the program, and restarts those
+whose code changed. One that doesn't compile keeps its old version.
 
 Only names that are valid identifiers can be imported, and only at the
 top level. import math and import random do nothing: both are always

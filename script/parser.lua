@@ -692,13 +692,23 @@ function M.parse(tokens, expr_only)
       expect_newline()
       return node("global", t, { names = names })
     end
+    -- a module path: name or name.name (shared.hysteresis)
+    local function module_path()
+      local mt = expect_name()
+      local path = mt.value
+      while is_op(".") do
+        advance()
+        path = path .. "." .. expect_name().value
+      end
+      return path, mt
+    end
     if is_kw("import", t) then
       -- import a [as b], c ...
       advance()
       local items = {}
       repeat
-        local mt = expect_name()
-        local item = { module = mt.value, line = mt.line, col = mt.col }
+        local path, mt = module_path()
+        local item = { module = path, line = mt.line, col = mt.col }
         if is_kw("as") then
           advance()
           item.alias = expect_name().value
@@ -711,7 +721,7 @@ function M.parse(tokens, expr_only)
     if is_kw("from", t) then
       -- from a import x [as y], z ...   (the names may be in parentheses)
       advance()
-      local module = expect_name().value
+      local module = module_path()
       if not is_kw("import") then fail(tokens[p], "expected 'import', got " .. describe(tokens[p])) end
       advance()
       if is_op("*") then fail(tokens[p], "from " .. module .. " import * is not supported; name what you need") end

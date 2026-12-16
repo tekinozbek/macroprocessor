@@ -7,7 +7,11 @@
 --   source = string,            -- program text (see docs/language-spec.md)
 --   vm     = table|nil,         -- compiled program + VM state (script/vm.lua)
 --   compile_error = string|nil,
---   imports = { [name] = source }|nil, -- library programs the program imported (compiled in)
+--   imports = { [name] = source }|nil, -- library programs the program imported (compiled in):
+--                               "name" from import_owner's own programs, "shared.name" from the force's
+--   import_owner = player index|nil, -- whose own programs its plain imports are (set when it has any)
+--   lib_private = true|nil, lib_owner = player index|nil, -- lib_name is that player's own program
+--                               (else the force's Shared library)
 --   import_error = string|nil,  -- a library save its program didn't compile with (still runs the old code)
 --   no_power = bool,
 -- }
@@ -103,12 +107,24 @@ local function compile(source, opts)
   return compiler.compile(source or "", signals.resolve, opts)
 end
 
--- Where `import` finds programs (compiler opts.modules). A processor keeps the
--- imported text it was compiled with (proc.imports), so it never needs the
--- library to run, to be rebuilt from a blueprint, or after a mod update.
-local function from_library(force_index)
-  return function(name)
-    local entry = library.get(force_index, name)
+-- Where `import` finds programs (compiler opts.modules): "shared.name" in the
+-- force's Shared library, a plain name in the owner's own programs (the player
+-- who compiled it). A processor keeps the imported text it was compiled with
+-- (proc.imports), so it never needs the library to run, to be rebuilt from a
+-- blueprint, or after a mod update.
+local function shared_name(key)
+  return key:match("^shared%.(.+)$")
+end
+
+local function from_library(force_index, owner)
+  return function(key)
+    local sname = shared_name(key)
+    local entry
+    if sname then
+      entry = force_index and library.get(library.shared(force_index), sname)
+    elseif owner then
+      entry = library.get(library.private(owner), key)
+    end
     return entry and entry.source
   end
 end
@@ -124,8 +140,8 @@ end
 
 -- The library first, then a saved set: for programs built from a blueprint or copied,
 -- so they use the force's current version and still work where the library lacks it.
-local function library_then(force_index, imports)
-  local lib, saved = from_library(force_index), from_saved(imports)
+local function library_then(force_index, owner, imports)
+  local lib, saved = from_library(force_index, owner), from_saved(imports)
   return function(name) return lib(name) or saved(name) end
 end
 
@@ -136,16 +152,21 @@ end
 -- The console is kept across Run / Stop / compile errors; only cls() or the
 -- Clear output button empties it.
 -- run = false loads the program stopped (restoring a stopped processor).
--- modules: where imports come from (default: the force's library).
-local function start_program(proc, source, run, modules)
+-- owner: the player whose own programs plain imports come from (the one who
+-- pressed Run, built it, ...). modules: where imports come from (default: the
+-- libraries of the force and the owner).
+local function start_program(proc, source, run, owner, modules)
   proc.source = source
   proc.draft = nil
   proc.compile_error = nil
   proc.import_error = nil
   local lines = gui.console_lines(proc)
-  local force = force_of(proc)
-  local prog, err = compile(source, { modules = modules or (force and from_library(force)) })
+  local prog, err = compile(source, { modules = modules or from_library(force_of(proc), owner) })
   proc.imports = prog and prog.imports or nil
+  proc.import_owner = nil
+  for key in pairs(proc.imports or {}) do
+    if not shared_name(key) then proc.import_owner = owner end
+  end
   if not prog then
     proc.vm = nil
     proc.console = lines
@@ -232,8 +253,8 @@ end
 -- otherwise restart it.
 local function recompile_after_update(proc)
   if not proc.vm and not proc.compile_error then return end
-  local force = force_of(proc)
-  local prog, err = compile(proc.source, { modules = from_saved(proc.imports, force and from_library(force)) })
+  local prog, err = compile(proc.source,
+    { modules = from_saved(proc.imports, from_library(force_of(proc), proc.import_owner)) })
   if not prog then
     proc.console = gui.console_lines(proc) -- keep the console
     proc.vm = nil
@@ -312,9 +333,10 @@ local function remember_removed(entity)
     if game.tick - r.tick > REMEMBER_TICKS then storage.removed[k] = nil end
   end
   local stopped = not is_running(proc)
+  local lib = not proc.lib_private and proc.lib_name or nil -- a player's own program isn't carried
   storage.removed[pos_key(entity.surface_index, entity.position)] = { source = proc.source, stopped = stopped,
-    lib = proc.lib_name, imports = proc.imports, tick = game.tick }
-  return proc.source, stopped, proc.lib_name, proc.imports
+    lib = lib, imports = proc.imports, tick = game.tick }
+  return proc.source, stopped, lib, proc.imports
 end
 
 local function remembered(surface_index, position)
@@ -370,11 +392,17 @@ local function on_built(event)
     local src_proc = storage.processors[event.source.unit_number]
     source = src_proc and src_proc.source
     stopped = not is_running(src_proc)
-    lib = src_proc and src_proc.lib_name
+    lib = src_proc and not src_proc.lib_private and src_proc.lib_name or nil
     imports = src_proc and src_proc.imports
   end
   if type(source) == "string" and source ~= "" then
-    start_program(proc, source, not stopped, library_then(entity.force.index, imports))
+    -- plain imports come from the builder's own programs (for robots: whoever placed the ghost)
+    local owner = event.player_index or (entity.last_user and entity.last_user.index)
+    if not owner and event.source and event.source.valid then
+      local src_proc = storage.processors[event.source.unit_number]
+      owner = src_proc and src_proc.import_owner
+    end
+    start_program(proc, source, not stopped, owner, library_then(entity.force.index, owner, imports))
   end
   if type(lib) == "string" then proc.lib_name = lib end -- checked against the library when opened
 end
@@ -455,6 +483,12 @@ end
 local function on_player_removed(event)
   local i = event.player_index
   storage.open_guis[i] = nil
+  -- their own programs go with them; processors keep the imported copies they run
+  library.forget_player(i)
+  for _, proc in pairs(storage.processors) do
+    if proc.import_owner == i then proc.import_owner = nil end
+    if proc.lib_private and proc.lib_owner == i then proc.lib_name, proc.lib_private, proc.lib_owner = nil, nil, nil end
+  end
   for _, key in ipairs({ "editor_prev", "console_follow", "pending_scroll", "pending_editor_scroll" }) do
     if storage[key] then storage[key][i] = nil end
   end
@@ -475,8 +509,9 @@ local function on_settings_pasted(event)
   if not (src.valid and dst.valid and src.name == MAIN and dst.name == MAIN) then return end
   local sp, dp = storage.processors[src.unit_number], storage.processors[dst.unit_number]
   if sp and dp then
-    start_program(dp, sp.source, is_running(sp), library_then(dst.force.index, sp.imports))
-    dp.lib_name = sp.lib_name
+    local owner = event.player_index or sp.import_owner
+    start_program(dp, sp.source, is_running(sp), owner, library_then(dst.force.index, owner, sp.imports))
+    dp.lib_name, dp.lib_private, dp.lib_owner = sp.lib_name, sp.lib_private, sp.lib_owner
   end
 end
 
@@ -499,7 +534,7 @@ local function on_setup_blueprint(event)
       if proc and proc.source ~= "" then
         pcall(bp.set_blueprint_entity_tag, index, TAG, proc.source)
         if not is_running(proc) then pcall(bp.set_blueprint_entity_tag, index, TAG_STOPPED, true) end
-        if proc.lib_name then pcall(bp.set_blueprint_entity_tag, index, TAG_LIB, proc.lib_name) end
+        if proc.lib_name and not proc.lib_private then pcall(bp.set_blueprint_entity_tag, index, TAG_LIB, proc.lib_name) end
         if proc.imports then pcall(bp.set_blueprint_entity_tag, index, TAG_IMPORTS, proc.imports) end
       end
     end
@@ -578,8 +613,8 @@ local function restart_by_circuit(proc, what)
     proc.vm = fresh
     clear_outputs(proc)
   else
-    local force = force_of(proc)
-    start_program(proc, proc.source, false, from_saved(proc.imports, force and from_library(force)))
+    start_program(proc, proc.source, false, proc.import_owner,
+      from_saved(proc.imports, from_library(force_of(proc), proc.import_owner)))
   end
   proc.draft = draft
   if proc.vm then
@@ -723,9 +758,14 @@ local function on_gui_opened(event)
   local player = game.get_player(event.player_index)
   local proc = storage.processors[entity.unit_number] or register(entity)
   gui.open(player, entity.unit_number, proc)
-  -- the library program it is linked to: header and highlight (dropped if it is gone)
-  if proc.lib_name and not library.get(player.force.index, proc.lib_name) then proc.lib_name = nil end
-  if proc.lib_name then gui.set_library_current(player, proc.lib_name) end
+  -- the library program it is linked to: header and highlight (dropped if it is gone). Another
+  -- player's own program isn't shown to this player, but the link stays.
+  if proc.lib_name and proc.lib_private and proc.lib_owner ~= player.index then return end
+  local shelf = proc.lib_private and library.private(player.index) or library.shared(player.force.index)
+  if proc.lib_name and not library.get(shelf, proc.lib_name) then
+    proc.lib_name, proc.lib_private, proc.lib_owner = nil, nil, nil
+  end
+  if proc.lib_name then gui.set_library_current(player, proc.lib_name, not proc.lib_private) end
 end
 
 -- Unsaved editor text is kept as a draft; proc.source stays the program that
@@ -749,7 +789,7 @@ local function console_log(proc, line)
   vm_mod.append(gui.console_lines(proc), line)
 end
 
-local function run_console(proc, line)
+local function run_console(proc, line, owner)
   if line:match("^%s*$") then return end
   console_log(proc, ">>> " .. line)
   local first = line:match("^%s*([%a_][%w_]*)")
@@ -757,8 +797,7 @@ local function run_console(proc, line)
   if not (first and NO_WRAP[first]) then
     prog = compile("_repl(" .. line .. ")", { repl = true })
   end
-  local force = force_of(proc)
-  if not prog then prog, err = compile(line, { modules = force and from_library(force) }) end
+  if not prog then prog, err = compile(line, { modules = from_library(force_of(proc), owner) }) end
   if not prog then
     console_log(proc, (err:gsub("^1:", "col ")))
     return
@@ -791,7 +830,7 @@ local function on_gui_confirmed(event)
   local unit = storage.open_guis[player.index]
   local proc = unit and storage.processors[unit]
   if not (proc and proc.entity.valid) then return end
-  local ok, e = pcall(run_console, proc, el.text)
+  local ok, e = pcall(run_console, proc, el.text, player.index)
   if not ok then vm_mod.append(gui.console_lines(proc), "internal error: " .. tostring(e)) end
   el.text = ""
   el.focus()
@@ -808,218 +847,258 @@ local function on_gui_text_changed(event)
 end
 
 ---------------------------------------------------------------------------
--- Program library (script/library.lua): shared by the player's force
+-- Program library (script/library.lua): the player's own programs (My
+-- programs) and the force's Shared library.
 ---------------------------------------------------------------------------
+
+local function shelf_of(player, shared)
+  if shared then return library.shared(player.force.index) end
+  return library.private(player.index)
+end
 
 -- The library program shown in this player's editor, also kept on the open
 -- processor (proc.lib_name) so the editor shows it again when reopened.
-local function set_current(player, name)
-  gui.set_library_current(player, name)
+local function set_current(player, name, shared)
+  gui.set_library_current(player, name, shared)
   local unit = storage.open_guis[player.index]
   local proc = unit and storage.processors[unit]
-  if proc then proc.lib_name = name end
+  if proc then
+    proc.lib_name = name
+    proc.lib_private = name and not shared or nil
+    proc.lib_owner = name and not shared and player.index or nil
+  end
 end
 
--- A force's program was renamed (new) or deleted (new = nil): every processor
--- of that force linked to it follows or is unlinked.
-local function relink(force_index, old, new)
+-- A program was renamed (new), deleted (new = nil) or shared (to_shared):
+-- every processor linked to it follows or is unlinked. shelf: where it was.
+local function relink(shelf, old, new, to_shared)
   for _, proc in pairs(storage.processors) do
-    if proc.lib_name == old and proc.entity.valid and proc.entity.force.index == force_index then
-      proc.lib_name = new
+    if proc.lib_name == old and proc.entity.valid then
+      local linked
+      if shelf.shared then
+        linked = not proc.lib_private and proc.entity.force.index == shelf.index
+      else
+        linked = proc.lib_private and proc.lib_owner == shelf.index
+      end
+      if linked then
+        proc.lib_name = new
+        if to_shared or not new then proc.lib_private, proc.lib_owner = nil, nil end
+      end
     end
   end
 end
 
--- Redraw the list in every open editor of this force (teammates too). After a
--- rename, editors that had the old name loaded follow it to the new one.
-local function refresh_libraries(force_index, renamed_from, renamed_to)
+-- Redraw the lists in every open editor that shows this shelf (for the shared
+-- library: teammates too). After a rename or share, editors that had the old
+-- one loaded follow it.
+local function refresh_libraries(shelf, renamed_from, renamed_to, to_shared)
   for player_index in pairs(storage.open_guis) do
     local p = game.get_player(player_index)
-    if p and p.force.index == force_index then
-      if renamed_from and gui.library_current(p) == renamed_from then set_current(p, renamed_to) end
+    local shows = p and (shelf.shared and p.force.index == shelf.index or not shelf.shared and p.index == shelf.index)
+    if shows then
+      local cur, cur_shared = gui.library_current(p)
+      if renamed_from and cur == renamed_from and (cur_shared or false) == (shelf.shared or false) then
+        set_current(p, renamed_to, to_shared or shelf.shared)
+      end
       gui.refresh_library(p)
     end
   end
 end
 
--- Saving a library program updates every processor of the force that imports
--- it (directly or through another import): each is compiled again with the
--- new text (its other imports as they were). One whose bytecode is unchanged
--- (e.g. only comments changed) carries on undisturbed; one whose bytecode
--- changed restarts from the top, running again if it was running (paused:
--- paused at the top; stopped: stays stopped). One that no longer compiles keeps
--- running its old code and is flagged (proc.import_error, shown in its editor).
---
--- dry_run: change nothing. Returns restarts (running or paused processors that
--- would restart), updated (processors whose program changes), failed.
-local function update_importers(force_index, name, source, dry_run)
+-- Save and deploy: every processor that imports the saved program (directly
+-- or through another import) is compiled again with the new text (its other
+-- imports as they were). For a shared program that is every processor of the
+-- force; for a player's own program, the processors that player compiled. One
+-- whose bytecode is unchanged (e.g. only comments changed) carries on
+-- undisturbed; one whose bytecode changed restarts from the top, running again
+-- if it was running (paused: paused at the top; stopped: stays stopped). One
+-- that no longer compiles keeps running its old code and is flagged
+-- (proc.import_error, shown in its editor).
+-- Returns updated (processors whose program changed), failed.
+local function update_importers(shelf, name, source)
+  local key = shelf.shared and ("shared." .. name) or name
   local units = {}
   for unit, proc in pairs(storage.processors) do
-    if proc.imports and proc.imports[name] and proc.vm and force_of(proc) == force_index then
-      units[#units + 1] = unit
+    if proc.imports and proc.imports[key] and proc.vm then
+      local mine
+      if shelf.shared then mine = force_of(proc) == shelf.index else mine = proc.import_owner == shelf.index end
+      if mine then units[#units + 1] = unit end
     end
   end
   table.sort(units)
-  local lib = from_library(force_index)
-  local restarts, updated, failed = 0, 0, 0
+  local updated, failed = 0, 0
   for _, unit in ipairs(units) do
     local proc = storage.processors[unit]
     local saved = proc.imports
+    local lib = from_library(force_of(proc), proc.import_owner)
     local prog, err = compile(proc.source, { modules = function(n)
-      if n == name then return source end
+      if n == key then return source end
       return saved[n] or lib(n)
     end })
     local vm = proc.vm
     local live = vm.paused or vm.status == "running" or vm.status == "waiting"
     if not prog then
       failed = failed + 1
-      if not dry_run then
-        proc.import_error = "'" .. name .. "' was saved but this program doesn't compile with it, so it "
-          .. "still runs the previous version: " .. err
-        vm_mod.log(vm, vm_mod.stamp(game.tick) .. " library program '" .. name .. "' was saved but doesn't "
-          .. "compile here; still running the previous version: " .. err)
-      end
+      proc.import_error = "'" .. key .. "' was deployed but this program doesn't compile with it, so it "
+        .. "still runs the previous version: " .. err
+      vm_mod.log(vm, vm_mod.stamp(game.tick) .. " library program '" .. key .. "' was deployed but doesn't "
+        .. "compile here; still running the previous version: " .. err)
     elseif vm.version == prog.version and deep_equal(vm.code, prog.code) and deep_equal(vm.consts, prog.consts) then
-      if not dry_run then
-        proc.imports, proc.import_error = prog.imports, nil
-        vm.lines, vm.functions, vm.var_names, vm.main_end = prog.lines, prog.functions, prog.var_names, prog.main_end
-        vm.modules = prog.modules
-      end
+      proc.imports, proc.import_error = prog.imports, nil
+      vm.lines, vm.functions, vm.var_names, vm.main_end = prog.lines, prog.functions, prog.var_names, prog.main_end
+      vm.modules = prog.modules
     else
       updated = updated + 1
-      if live then restarts = restarts + 1 end
-      if not dry_run then
-        local paused = vm.paused
-        local fresh = vm_mod.new(prog)
-        fresh.log = vm.log -- keep the console
-        proc.vm, proc.imports, proc.import_error = fresh, prog.imports, nil
-        clear_outputs(proc)
-        if live then
-          vm_mod.log(fresh, vm_mod.stamp(game.tick) .. " restarted: library program '" .. name .. "' changed")
-          if paused then vm_mod.pause(fresh, game.tick) end
-        else
-          fresh.status, fresh.stopped = "halted", true
-          vm_mod.log(fresh, vm_mod.stamp(game.tick) .. " reloaded: library program '" .. name .. "' changed")
-        end
+      local paused = vm.paused
+      local fresh = vm_mod.new(prog)
+      fresh.log = vm.log -- keep the console
+      proc.vm, proc.imports, proc.import_error = fresh, prog.imports, nil
+      clear_outputs(proc)
+      if live then
+        vm_mod.log(fresh, vm_mod.stamp(game.tick) .. " restarted: library program '" .. key .. "' was deployed")
+        if paused then vm_mod.pause(fresh, game.tick) end
+      else
+        fresh.status, fresh.stopped = "halted", true
+        vm_mod.log(fresh, vm_mod.stamp(game.tick) .. " reloaded: library program '" .. key .. "' was deployed")
       end
     end
   end
-  return restarts, updated, failed
+  return updated, failed
 end
 
 -- Clicking a name loads it into the editor. Text that was neither run nor
 -- saved needs a second click on the same name.
-local function lib_load(player, proc)
-  local name = gui.library_clicked(player)
+local function lib_load(player, proc, shared)
+  local name = gui.library_clicked(player, shared)
   if not name then return end
-  local entry = library.get(player.force.index, name)
+  local entry = library.get(shelf_of(player, shared), name)
   if not entry then
     gui.refresh_library(player)
     return gui.library_message(player, { "macroprocessor.lib-gone", name })
   end
   local text = gui.source_text(player) or ""
-  local current = gui.library_current(player)
-  local current_entry = current and library.get(player.force.index, current)
+  local current, current_shared = gui.library_current(player)
+  local current_entry = current and library.get(shelf_of(player, current_shared), current)
   local unsaved = text ~= "" and text ~= proc.source and text ~= entry.source
     and not (current_entry and current_entry.source == text)
-  if unsaved and gui.library_load_armed(player) ~= name then
-    gui.arm_library_load(player, name)
-    gui.set_library_current(player, current) -- keep the loaded one highlighted
+  local key = (shared and "s:" or "p:") .. name
+  if unsaved and gui.library_load_armed(player) ~= key then
+    gui.arm_library_load(player, key)
+    gui.set_library_current(player, current, current_shared) -- keep the loaded one highlighted
     return gui.library_message(player, { "macroprocessor.lib-load-unsaved", name }, true)
   end
   gui.disarm_library(player)
   gui.show_library_name(player, nil)
   gui.set_source_text(player, entry.source)
   proc.draft = entry.source ~= proc.source and entry.source or nil
-  set_current(player, name)
+  set_current(player, name, shared)
   gui.library_message(player, { "macroprocessor.lib-loaded", name })
 end
 
--- confirmed: the key gui.arm_library_restart was given when the player was
--- asked to confirm restarting processors that import this program.
-local function save_as(player, name, confirmed)
-  local force = player.force.index
+-- Save writes the editor text; Save and deploy (deploy) also updates every
+-- processor that imports it (update_importers).
+local function save_as(player, shelf, name, deploy)
   local text = gui.source_text(player) or ""
-  local restarts = update_importers(force, name, text, true)
-  local key = name .. "\n" .. restarts
-  if restarts > 0 and confirmed ~= key then
-    gui.arm_library_restart(player, key)
-    return gui.library_message(player, { "macroprocessor.lib-restart-confirm", name, restarts }, true)
-  end
-  local ok, e = library.save(force, name, text, player.name, game.tick)
+  local ok, e = library.save(shelf, name, text, player.name, game.tick)
   if not ok then return gui.library_message(player, e) end
-  gui.disarm_library(player)
   gui.show_library_name(player, nil)
-  local _, updated, failed = update_importers(force, name, text, false)
-  refresh_libraries(force)
-  set_current(player, name)
+  refresh_libraries(shelf)
+  set_current(player, name, shelf.shared)
+  if not deploy then return gui.library_message(player, { "macroprocessor.lib-saved", name }) end
+  local updated, failed = update_importers(shelf, name, text)
   if failed > 0 then
-    gui.library_message(player, { "macroprocessor.lib-saved-failed", name, updated, failed }, true)
-  elseif updated > 0 then
-    gui.library_message(player, { "macroprocessor.lib-saved-updated", name, updated })
+    gui.library_message(player, { "macroprocessor.lib-deployed-failed", name, updated, failed }, true)
   else
-    gui.library_message(player, { "macroprocessor.lib-saved", name })
+    gui.library_message(player, { "macroprocessor.lib-deployed", name, updated })
   end
 end
 
--- Save: to the loaded program, or ask for a name when there is none.
-local function lib_save_button(player)
-  local confirmed = gui.library_restart_armed(player)
+-- Save / Save and deploy: to the loaded program, or ask for a name (a new
+-- program in My programs) when there is none.
+local function lib_save_button(player, deploy)
   gui.disarm_library(player)
-  local current = gui.library_current(player)
-  if current and library.get(player.force.index, current) then return save_as(player, current, confirmed) end
-  gui.show_library_name(player, "new", "")
+  local current, shared = gui.library_current(player)
+  if current and library.get(shelf_of(player, shared), current) then
+    return save_as(player, shelf_of(player, shared), current, deploy)
+  end
+  gui.show_library_name(player, "new", "", deploy)
   gui.library_message(player, { "macroprocessor.lib-name-prompt" }, true)
 end
 
--- Enter in the name field: finish New (save as) or Rename.
+-- Enter in the name field: finish New (save as) or Rename, in My programs.
 lib_save = function(player)
-  local mode, text, armed = gui.library_name_field(player)
+  local mode, text, armed, deploy = gui.library_name_field(player)
   if not mode then return end
   local name, err = library.clean_name(text)
   if not name then return gui.library_message(player, err) end
-  local force = player.force.index
+  local shelf = library.private(player.index)
   if mode == "rename" then
     local current = gui.library_current(player)
-    local new, e = library.rename(force, current, name)
+    local new, e = library.rename(shelf, current, name)
     if not new then return gui.library_message(player, e) end
     gui.show_library_name(player, nil)
-    relink(force, current, new)
-    refresh_libraries(force, current, new)
-    set_current(player, new)
+    relink(shelf, current, new)
+    refresh_libraries(shelf, current, new)
+    set_current(player, new, false)
     return gui.library_message(player, { "macroprocessor.lib-renamed", current, new })
   end
-  local existing = library.get(force, name)
+  local existing = library.get(shelf, name)
   if existing and existing.source ~= (gui.source_text(player) or "") and armed ~= name then
     gui.arm_library_name(player, name)
     return gui.library_message(player, { "macroprocessor.lib-exists", name, existing.by or "?" }, true)
   end
-  save_as(player, name, gui.library_restart_armed(player))
+  save_as(player, shelf, name, deploy)
 end
 
-local function lib_delete(player)
-  local name = gui.library_current(player)
-  if not (name and library.get(player.force.index, name)) then
-    return gui.library_message(player, { "macroprocessor.lib-pick" })
+-- Delete, in My programs (shared = false) or the Shared library: the button
+-- turns into "Delete?", and clicking that deletes.
+local function lib_delete(player, shared)
+  local name, cur_shared = gui.library_current(player)
+  if not (name and (cur_shared or false) == shared and library.get(shelf_of(player, shared), name)) then
+    return gui.library_message(player, { shared and "macroprocessor.lib-pick-shared" or "macroprocessor.lib-pick" })
   end
-  if gui.library_delete_armed(player) ~= name then
-    return gui.arm_library_delete(player, name) -- the button turns into "Delete?"
+  if gui.library_delete_armed(player, shared) ~= name then
+    return gui.arm_library_delete(player, name, shared)
   end
-  library.delete(player.force.index, name)
-  relink(player.force.index, name, nil)
+  local shelf = shelf_of(player, shared)
+  library.delete(shelf, name)
+  relink(shelf, name, nil)
   set_current(player, nil)
-  refresh_libraries(player.force.index)
+  refresh_libraries(shelf)
   gui.library_message(player, { "macroprocessor.lib-deleted", name })
 end
 
-local function lib_rename(player)
+-- The highlighted program of My programs, or nil after telling the player to pick one.
+local function picked_private(player)
   gui.disarm_library(player)
-  local name = gui.library_current(player)
-  if not (name and library.get(player.force.index, name)) then
-    return gui.library_message(player, { "macroprocessor.lib-pick" })
+  local name, shared = gui.library_current(player)
+  if not (name and not shared and library.get(library.private(player.index), name)) then
+    gui.library_message(player, { "macroprocessor.lib-pick" })
+    return nil
   end
+  return name
+end
+
+local function lib_rename(player)
+  local name = picked_private(player)
+  if not name then return end
   gui.show_library_name(player, "rename", name)
   gui.library_message(player, { "macroprocessor.lib-rename-prompt", name }, true)
+end
+
+-- Share: move the highlighted program of My programs to the Shared library.
+local function lib_share(player)
+  local name = picked_private(player)
+  if not name then return end
+  local from, to = library.private(player.index), library.shared(player.force.index)
+  local ok, e = library.move(from, to, name)
+  if not ok then return gui.library_message(player, e) end
+  relink(from, name, name, true)
+  refresh_libraries(from, name, name, true)
+  refresh_libraries(to)
+  set_current(player, name, true)
+  local importable = name:match("^[%a_][%w_]*$")
+  gui.library_message(player, { importable and "macroprocessor.lib-shared-import" or "macroprocessor.lib-shared", name })
 end
 
 local function lib_new(player)
@@ -1030,11 +1109,11 @@ end
 
 local function on_gui_selection_state_changed(event)
   local e = event.element
-  if not (e and e.valid and e.name == "mp_lib_list") then return end
+  if not (e and e.valid and (e.name == "mp_lib_list" or e.name == "mp_lib_shared_list")) then return end
   local player = game.get_player(event.player_index)
   local unit = storage.open_guis[player.index]
   local proc = unit and storage.processors[unit]
-  if proc then lib_load(player, proc) end
+  if proc then lib_load(player, proc, e.name == "mp_lib_shared_list") end
 end
 
 local function on_gui_closed(event)
@@ -1070,8 +1149,11 @@ local function on_gui_click(event)
     vm_mod.clear_log(gui.console_lines(proc))
     return gui.refresh(player, proc)
   end
-  if action == "lib_save" then return lib_save_button(player) end
-  if action == "lib_delete" then return lib_delete(player) end
+  if action == "lib_save" then return lib_save_button(player, false) end
+  if action == "lib_deploy" then return lib_save_button(player, true) end
+  if action == "lib_delete" then return lib_delete(player, false) end
+  if action == "lib_delete_shared" then return lib_delete(player, true) end
+  if action == "lib_share" then return lib_share(player) end
   if action == "lib_rename" then return lib_rename(player) end
   if action == "lib_new" then return lib_new(player) end
   gui.disarm_library(player)
@@ -1084,7 +1166,7 @@ local function on_gui_click(event)
       proc.draft = nil
       resume_program(proc)
     elseif not (same and is_running(proc)) then
-      start_program(proc, text)
+      start_program(proc, text, nil, player.index)
     end
   elseif action == "pause" then
     save_draft(player)
@@ -1100,14 +1182,14 @@ local function on_gui_click(event)
     elseif same and is_running(proc) then
       pause_program(proc)
     else
-      start_program(proc, text)
+      start_program(proc, text, nil, player.index)
       if proc.vm then pause_program(proc) end
     end
   elseif action == "stop" then
     save_draft(player)
     stop_program(proc)
   elseif action == "reset" then
-    start_program(proc, text) -- stop, then run from the top
+    start_program(proc, text, nil, player.index) -- stop, then run from the top
   end
   gui.refresh(player, proc)
 end
@@ -1176,7 +1258,7 @@ script.on_event(defines.events.on_gui_selection_state_changed, on_gui_selection_
 script.on_event(defines.events.on_forces_merging, function(event)
   -- runs before the entities change force: clashing names that merge renamed are followed
   for old, new in pairs(library.merge(event.source.index, event.destination.index)) do
-    relink(event.source.index, old, new)
+    relink(library.shared(event.source.index), old, new)
   end
 end)
 
@@ -1212,11 +1294,12 @@ end
 remote.add_interface("macroprocessor", {
   -- Compile and start a program on the processor with this unit number.
   -- Returns nil on success or the compile error.
-  set_source = function(unit, source)
+  -- player_index (optional): whose own programs plain imports come from.
+  set_source = function(unit, source, player_index)
     local proc = storage.processors[unit]
     if not proc then return "no macroprocessor " .. tostring(unit) end
     if type(source) ~= "string" then return "source must be a string, got " .. type(source) end
-    start_program(proc, source)
+    start_program(proc, source, nil, player_index)
     for player_index, u in pairs(storage.open_guis) do -- open editors show the new text
       local player = u == unit and game.get_player(player_index)
       if player then gui.set_source_text(player, source) end

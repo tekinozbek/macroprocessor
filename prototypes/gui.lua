@@ -5,7 +5,7 @@ data:extend({
 
 -- Icons for the Library and console buttons, and for Run / Pause / Stop / Reset
 -- (graphics/generate.py)
-for _, kind in ipairs({ "add", "rename", "delete", "follow", "clear" }) do
+for _, kind in ipairs({ "add", "rename", "delete", "share", "follow", "clear" }) do
   data:extend({ {
     type = "sprite", name = "macroprocessor-tool-" .. kind,
     filename = "__macroprocessor__/graphics/icons/tool-" .. kind .. ".png",

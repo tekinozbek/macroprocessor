@@ -1,8 +1,14 @@
--- Program library: named programs shared by every player of a force, kept in
--- storage so they live with the map. Plain data only (multiplayer- and
--- save-safe); every function is deterministic.
+-- Program library, kept in storage so it lives with the map. Plain data only
+-- (multiplayer- and save-safe); every function is deterministic.
 --
--- storage.library[force_index] = { [name] = { source = string, by = string, tick = int } }
+-- Two kinds of library ("shelves"):
+--   storage.library[force_index]          the force's Shared library: everyone on the force
+--   storage.private_library[player_index] a player's own programs (My programs)
+--     = { [name] = { source = string, by = string, tick = int } }
+--
+-- A shelf is { shared = true, index = force_index } or { index = player_index }
+-- (M.shared / M.private). Before private libraries existed, the force library
+-- was the only one; it is the Shared library now, so nothing moved.
 
 local text = require("script.text")
 
@@ -13,14 +19,19 @@ M.MAX_PROGRAMS = 500
 
 function M.init()
   storage.library = storage.library or {}
+  storage.private_library = storage.private_library or {}
 end
 
-local function lib(force_index, create)
+function M.shared(force_index) return { shared = true, index = force_index } end
+function M.private(player_index) return { index = player_index } end
+
+local function lib(shelf, create)
   M.init()
-  local l = storage.library[force_index]
+  local root = shelf.shared and storage.library or storage.private_library
+  local l = root[shelf.index]
   if not l and create then
     l = {}
-    storage.library[force_index] = l
+    root[shelf.index] = l
   end
   return l
 end
@@ -38,8 +49,8 @@ function M.clean_name(name)
 end
 
 -- Sorted names (case-insensitive, then exact, so the order is stable).
-function M.names(force_index)
-  local l = lib(force_index)
+function M.names(shelf)
+  local l = lib(shelf)
   local out = {}
   if not l then return out end
   for name in pairs(l) do out[#out + 1] = name end
@@ -51,35 +62,39 @@ function M.names(force_index)
   return out
 end
 
-function M.get(force_index, name)
-  local l = lib(force_index)
-  return l and l[name]
+function M.get(shelf, name)
+  local l = lib(shelf)
+  return l and name and l[name]
+end
+
+local function count(l)
+  local n = 0
+  for _ in pairs(l) do n = n + 1 end
+  return n
 end
 
 -- Returns true, or nil, error.
-function M.save(force_index, name, source, by, tick)
+function M.save(shelf, name, source, by, tick)
   local clean, e = M.clean_name(name)
   if not clean then return nil, e end
-  local l = lib(force_index, true)
-  if not l[clean] then
-    local n = 0
-    for _ in pairs(l) do n = n + 1 end
-    if n >= M.MAX_PROGRAMS then return nil, { "macroprocessor.lib-err-full", M.MAX_PROGRAMS } end
+  local l = lib(shelf, true)
+  if not l[clean] and count(l) >= M.MAX_PROGRAMS then
+    return nil, { "macroprocessor.lib-err-full", M.MAX_PROGRAMS }
   end
   l[clean] = { source = source or "", by = by, tick = tick }
   return true
 end
 
-function M.delete(force_index, name)
-  local l = lib(force_index)
+function M.delete(shelf, name)
+  local l = lib(shelf)
   if not (l and l[name]) then return false end
   l[name] = nil
   return true
 end
 
 -- Returns new name, or nil, error. Refuses to replace another program.
-function M.rename(force_index, old, new)
-  local l = lib(force_index)
+function M.rename(shelf, old, new)
+  local l = lib(shelf)
   if not (l and l[old]) then return nil, { "macroprocessor.lib-gone", tostring(old) } end
   local clean, e = M.clean_name(new)
   if not clean then return nil, e end
@@ -89,14 +104,33 @@ function M.rename(force_index, old, new)
   return clean
 end
 
--- Forces merging: move `from`'s programs into `to`. A name taken in `to` with
--- different text gets " (2)", " (3)" ... Returns { [old name] = new name } for those.
+-- Move a program to another shelf (Share: My programs -> Shared library).
+-- Returns true, or nil, error. Refuses to replace a program there.
+function M.move(from, to, name)
+  local src = lib(from)
+  local p = src and src[name]
+  if not p then return nil, { "macroprocessor.lib-gone", tostring(name) } end
+  local dst = lib(to, true)
+  if dst[name] then return nil, { "macroprocessor.lib-err-shared-taken", name } end
+  if count(dst) >= M.MAX_PROGRAMS then return nil, { "macroprocessor.lib-err-full", M.MAX_PROGRAMS } end
+  dst[name], src[name] = p, nil
+  return true
+end
+
+-- A player left for good: their own programs go with them.
+function M.forget_player(player_index)
+  M.init()
+  storage.private_library[player_index] = nil
+end
+
+-- Forces merging: move `from`'s shared programs into `to`. A name taken in `to`
+-- with different text gets " (2)", " (3)" ... Returns { [old name] = new name } for those.
 function M.merge(from, to)
   local renamed = {}
-  local src = lib(from)
+  local src = lib(M.shared(from))
   if not src then return renamed end
-  local dst = lib(to, true)
-  for _, name in ipairs(M.names(from)) do
+  local dst = lib(M.shared(to), true)
+  for _, name in ipairs(M.names(M.shared(from))) do
     local p = src[name]
     local target = name
     local i = 2

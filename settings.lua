@@ -26,4 +26,14 @@ data:extend({
     allowed_values = { "game-time", "ticks" },
     order = "c",
   },
+  {
+    -- spaces per indentation level for the editor's auto-indent, tabs and Backspace
+    type = "int-setting",
+    name = "macroprocessor-indent-width",
+    setting_type = "runtime-per-user",
+    default_value = 4,
+    minimum_value = 1,
+    maximum_value = 8,
+    order = "b2",
+  },
 })

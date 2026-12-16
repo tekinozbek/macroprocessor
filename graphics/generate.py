@@ -6,7 +6,7 @@ instead (blender/compose.py --install, see blender/README.md).
 
 Outputs:
   icons/signal-{run,stop,pause,reset}.png  control signal icons (120x64 with mipmaps)
-  icons/tool-{add,rename,delete}.png 32x32 light glyphs for the editor's Programs sidebar buttons
+  icons/tool-{add,rename,delete,share}.png  32x32 light glyphs for the editor's Library buttons
   icons/tool-{follow,clear}.png      32x32 light glyphs for the console's buttons
   icons/media-{run,pause,stop,reset}.png  32x32 light glyphs for the Run / Pause / Stop / Reset
                                      buttons: the control signals' glyphs without the tile
@@ -83,8 +83,8 @@ def signal_icon(kind):
 
 def tool_icon(kind):
     """32x32 light glyph for the editor's small library buttons (frame_action_button style, like
-    the window's close button): add (+), rename (pencil), delete (trash can). Drawn 4x and
-    downsampled."""
+    the window's close button): add (+), rename (pencil), delete (trash can), share (an arrow down
+    into a tray: the program moves down to the Shared library). Drawn 4x and downsampled."""
     S = 4
     n = 32 * S
     img = Image.new("RGBA", (n, n), (0, 0, 0, 0))
@@ -109,6 +109,12 @@ def tool_icon(kind):
         d.polygon([(9 * S, 11 * S), (23 * S, 11 * S), (21 * S, 28 * S), (11 * S, 28 * S)], fill=ink)
         for x in (13, 16, 19):                                              # slots
             d.rectangle([x * S - S // 2, 14 * S, x * S + S // 2, 25 * S], fill=(0, 0, 0, 0))
+    elif kind == "share":
+        d.rectangle([14 * S, 3 * S, 18 * S - 1, 14 * S], fill=ink)                     # shaft
+        d.polygon([(8 * S, 12 * S), (24 * S, 12 * S), (16 * S, 20 * S)], fill=ink)    # head
+        d.rectangle([4 * S, 18 * S, 7 * S - 1, 28 * S - 1], fill=ink)                  # tray: left
+        d.rectangle([25 * S, 18 * S, 28 * S - 1, 28 * S - 1], fill=ink)                # right
+        d.rectangle([4 * S, 25 * S, 28 * S - 1, 28 * S - 1], fill=ink)                 # bottom
     elif kind == "follow":
         # arrow down onto a bar: the console follows the newest line
         d.rectangle([14 * S, 4 * S, 18 * S - 1, 17 * S], fill=ink)                     # shaft
@@ -177,7 +183,7 @@ def main():
         signal_icon(kind).save(os.path.join(HERE, "icons", "signal-" + kind + ".png"), optimize=True)
     for kind in ("run", "pause", "stop", "reset", "step"):
         media_icon(kind).save(os.path.join(HERE, "icons", "media-" + kind + ".png"), optimize=True)
-    for kind in ("add", "rename", "delete", "follow", "clear"):
+    for kind in ("add", "rename", "delete", "share", "follow", "clear"):
         tool_icon(kind).save(os.path.join(HERE, "icons", "tool-" + kind + ".png"), optimize=True)
     save_thumbnail()
 
