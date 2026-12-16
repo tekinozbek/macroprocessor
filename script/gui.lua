@@ -836,7 +836,7 @@ end
 ---------------------------------------------------------------------------
 -- Program library sidebar (like an editor's file list)
 --
---   My programs          [+] [rename] [delete] [share]
+--                        [+] [rename] [delete] [share]   (My programs: no title)
 --   [ name field, shown for New / Rename ]
 --   list-box of the player's own programs; click one to load it
 --   Shared library                           [delete]
@@ -874,12 +874,19 @@ function icon_button(parent, name, kind, action, tooltip)
   return b
 end
 
--- Section header: caption, then buttons on the right.
+-- Section header: caption (if any), then buttons on the right. The row is as wide
+-- as the sidebar's inside: the caption is cut short before a button ("Delete?",
+-- wider than the icon it replaces) can be pushed out of it.
 local function section_head(side, caption, tooltip)
   local head = side.add({ type = "flow", direction = "horizontal" })
   head.style.vertical_align = "center"
   head.style.horizontal_spacing = 2
-  head.add({ type = "label", caption = caption, style = "caption_label", tooltip = tooltip })
+  head.style.width = SIDEBAR_WIDTH - 24
+  if caption then
+    local label = head.add({ type = "label", caption = caption, style = "caption_label", tooltip = tooltip })
+    label.style.minimal_width = 0
+    label.style.horizontally_squashable = true
+  end
   local gap = head.add({ type = "empty-widget" })
   gap.style.horizontally_stretchable = true
   return head
@@ -897,8 +904,8 @@ local function delete_buttons(head, name, action, tooltip)
   sure.visible = false
 end
 
-local function lib_list(side, name)
-  local list = side.add({ type = "list-box", name = name, items = {} })
+local function lib_list(side, name, tooltip)
+  local list = side.add({ type = "list-box", name = name, items = {}, tooltip = tooltip })
   list.style.top_margin = 4
   list.style.horizontally_stretchable = true
   list.style.vertically_stretchable = true
@@ -911,7 +918,8 @@ function M.build_sidebar(body, player)
     direction = "vertical" })
   side.style.width = SIDEBAR_WIDTH
   side.style.vertically_stretchable = true
-  local head = section_head(side, { "macroprocessor.library-heading" }, { "macroprocessor.library-tooltip" })
+  -- My programs: no title, so its four buttons (one of them "Delete?") have the row
+  local head = section_head(side)
   icon_button(head, "mp_lib_new", "add", "lib_new", { "macroprocessor.lib-new-tooltip" })
   icon_button(head, "mp_lib_rename", "rename", "lib_rename", { "macroprocessor.lib-rename-tooltip" })
   delete_buttons(head, "mp_lib_delete", "lib_delete", { "macroprocessor.lib-delete-tooltip" })
@@ -924,7 +932,7 @@ function M.build_sidebar(body, player)
   name.style.top_margin = 4
   name.visible = false
 
-  lib_list(side, "mp_lib_list")
+  lib_list(side, "mp_lib_list", { "macroprocessor.library-tooltip" })
 
   local shead = section_head(side, { "macroprocessor.shared-heading" }, { "macroprocessor.shared-tooltip" })
   shead.style.top_margin = 8

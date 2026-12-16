@@ -2910,5 +2910,34 @@ test("locale: plurals use Factorio's __plural_for_parameter__N__{...}__ form", f
   assert(n > 0)
 end)
 
+test("library sidebar: no My programs title, and header rows can't overflow", function()
+  local gui = require("script.gui")
+  local saved_log = _G.log
+  _G.log = function() end
+  local labels, heads = {}, {}
+  local function element(spec)
+    local e = { spec = spec or {}, style = {}, children = {} }
+    function e.add(child_spec)
+      local c = element(child_spec)
+      e.children[#e.children + 1] = c
+      if child_spec.type == "label" then labels[#labels + 1] = c end
+      if child_spec.type == "flow" and child_spec.direction == "horizontal" then heads[#heads + 1] = c end
+      return c
+    end
+    return e
+  end
+  local ok, e = pcall(gui.build_sidebar, element(), { index = 1 })
+  _G.log = saved_log
+  assert(ok, e)
+  eq(#heads, 2)
+  for _, h in ipairs(heads) do eq(h.style.width, 200 - 24) end
+  for _, l in ipairs(labels) do
+    local key = type(l.spec.caption) == "table" and l.spec.caption[1]
+    assert(key ~= "macroprocessor.library-heading", "My programs still has a title")
+    assert(l.style.horizontally_squashable, "a header caption can push the buttons out: " .. tostring(key))
+  end
+  eq(#labels, 1) -- only "Shared library"
+end)
+
 print(string.format("%d passed, %d failed", passed, failed))
 if failed > 0 then os.exit(1) end

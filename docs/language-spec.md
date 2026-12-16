@@ -533,7 +533,8 @@ was run (text still being edited is kept as a draft), while the buttons use the 
 The Library sidebar, always shown on the left of the editor, keeps named programs in the map's
 save. It has two sections:
 
-- **My programs** (top): your own programs. Only you see them, on any force.
+- **My programs** (top, the untitled list under the +, rename, delete and share buttons): your own
+  programs. Only you see them, on any force.
 - **Shared library** (bottom): programs shared by every player on the same force. Teammates see and
   can change them, and other forces don't see them.
 
