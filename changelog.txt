@@ -7,6 +7,12 @@
       Output references can be written: w.A = 1, w["A"] = 1, w.set(name, v), s.set(v), clear(w).
       The waits and handlers watch signal references and take a wire reference as the wire, so a
       function can install on_lt(s, 10, f) for any signal it is given. See help(ref).
+    - import and from ... import use other programs from the force's library as modules:
+      import hysteresis, then hysteresis.setup(10, 20), or from hysteresis import setup. Each module
+      keeps its own names, and its code is copied in when the program is compiled, so blueprints
+      work in any map. Saving a library program recompiles every processor of the force that
+      imports it and restarts those whose code changed, after asking. One that no longer compiles
+      keeps running its old version and says so. See help(import).
 ---------------------------------------------------------------------------------------------------
 Version: 1.2.1
 Date: 2026-12-16

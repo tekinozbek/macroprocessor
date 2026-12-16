@@ -32,6 +32,8 @@ while True:
   `unhook(h)` removes one, and `output.set("E", 1)` writes an output from inside a lambda.
 - A Library sidebar in the editor works like a file list: save programs by name and click one to
   load it into any processor. The library is shared by your force and saved with the map.
+- `import hysteresis` or `from hysteresis import setup` uses another library program as a module.
+  Saving it updates every processor that imports it.
 - Run, Pause, Stop and Reset work like a media player, from the editor's buttons or from the
   Macroprocessor signals of the same names on the input. Pause freezes the program, its outputs and
   its timers; Run carries on.

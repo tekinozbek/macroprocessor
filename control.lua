@@ -7,6 +7,8 @@
 --   source = string,            -- program text (see docs/language-spec.md)
 --   vm     = table|nil,         -- compiled program + VM state (script/vm.lua)
 --   compile_error = string|nil,
+--   imports = { [name] = source }|nil, -- library programs the program imported (compiled in)
+--   import_error = string|nil,  -- a library save its program didn't compile with (still runs the old code)
 --   no_power = bool,
 -- }
 -- storage.open_guis[player_index] = unit_number
@@ -24,6 +26,7 @@ local OUTPUT = "macroprocessor-output"
 local TAG = "macroprocessor_source"
 local TAG_STOPPED = "macroprocessor_stopped" -- true when the program was not running
 local TAG_LIB = "macroprocessor_library" -- name of the library program it was loaded from / saved to
+local TAG_IMPORTS = "macroprocessor_imports" -- { [name] = source }: the library programs it imports
 local GUI_REFRESH_TICKS = 10
 
 local W = defines.wire_connector_id
@@ -100,15 +103,49 @@ local function compile(source, opts)
   return compiler.compile(source or "", signals.resolve, opts)
 end
 
+-- Where `import` finds programs (compiler opts.modules). A processor keeps the
+-- imported text it was compiled with (proc.imports), so it never needs the
+-- library to run, to be rebuilt from a blueprint, or after a mod update.
+local function from_library(force_index)
+  return function(name)
+    local entry = library.get(force_index, name)
+    return entry and entry.source
+  end
+end
+
+-- Programs from a saved set ({ [name] = source }, e.g. blueprint tags), then from `fallback`.
+local function from_saved(imports, fallback)
+  return function(name)
+    local s = type(imports) == "table" and imports[name]
+    if type(s) == "string" then return s end
+    return fallback and fallback(name)
+  end
+end
+
+-- The library first, then a saved set: for programs built from a blueprint or copied,
+-- so they use the force's current version and still work where the library lacks it.
+local function library_then(force_index, imports)
+  local lib, saved = from_library(force_index), from_saved(imports)
+  return function(name) return lib(name) or saved(name) end
+end
+
+local function force_of(proc)
+  return proc.entity and proc.entity.valid and proc.entity.force.index or nil
+end
+
 -- The console is kept across Run / Stop / compile errors; only cls() or the
 -- Clear output button empties it.
 -- run = false loads the program stopped (restoring a stopped processor).
-local function start_program(proc, source, run)
+-- modules: where imports come from (default: the force's library).
+local function start_program(proc, source, run, modules)
   proc.source = source
   proc.draft = nil
   proc.compile_error = nil
+  proc.import_error = nil
   local lines = gui.console_lines(proc)
-  local prog, err = compile(source)
+  local force = force_of(proc)
+  local prog, err = compile(source, { modules = modules or (force and from_library(force)) })
+  proc.imports = prog and prog.imports or nil
   if not prog then
     proc.vm = nil
     proc.console = lines
@@ -141,7 +178,8 @@ end
 -- The compiled program a VM was made from, to make a fresh VM of it.
 local function program_of(vm)
   return { version = vm.version, code = vm.code, lines = vm.lines, consts = vm.consts,
-    var_names = vm.var_names, functions = vm.functions, main_end = vm.main_end }
+    var_names = vm.var_names, functions = vm.functions, main_end = vm.main_end, uses_refs = vm.refs,
+    modules = vm.modules }
 end
 
 -- Stop: end the program and rewind it to the top (variables and outputs
@@ -189,11 +227,13 @@ local function deep_equal(a, b)
   return true
 end
 
--- After a mod update: recompile from source. Keep running state if the
--- compiled program is identical, otherwise restart it.
+-- After a mod update: recompile from source (imports from the text it was
+-- compiled with). Keep running state if the compiled program is identical,
+-- otherwise restart it.
 local function recompile_after_update(proc)
   if not proc.vm and not proc.compile_error then return end
-  local prog, err = compile(proc.source)
+  local force = force_of(proc)
+  local prog, err = compile(proc.source, { modules = from_saved(proc.imports, force and from_library(force)) })
   if not prog then
     proc.console = gui.console_lines(proc) -- keep the console
     proc.vm = nil
@@ -202,11 +242,13 @@ local function recompile_after_update(proc)
     return
   end
   proc.compile_error = nil
+  proc.imports = prog.imports
   local vm = proc.vm
   if vm and vm.version == prog.version and deep_equal(vm.code, prog.code) and deep_equal(vm.consts, prog.consts) then
     -- same bytecode: keep running, but take the new line numbers and names (errors and the
     -- Debug pane use them)
     vm.lines, vm.functions, vm.var_names, vm.main_end = prog.lines, prog.functions, prog.var_names, prog.main_end
+    vm.modules = prog.modules
     return
   end
   local was_running = vm and not vm.paused and (vm.status == "running" or vm.status == "waiting")
@@ -271,22 +313,23 @@ local function remember_removed(entity)
   end
   local stopped = not is_running(proc)
   storage.removed[pos_key(entity.surface_index, entity.position)] = { source = proc.source, stopped = stopped,
-    lib = proc.lib_name, tick = game.tick }
-  return proc.source, stopped, proc.lib_name
+    lib = proc.lib_name, imports = proc.imports, tick = game.tick }
+  return proc.source, stopped, proc.lib_name, proc.imports
 end
 
 local function remembered(surface_index, position)
   local r = storage.removed and storage.removed[pos_key(surface_index, position)]
-  if r and game.tick - r.tick <= REMEMBER_TICKS then return r.source, r.stopped, r.lib end
+  if r and game.tick - r.tick <= REMEMBER_TICKS then return r.source, r.stopped, r.lib, r.imports end
 end
 
-local function tag_ghost(ghost, source, stopped, lib)
+local function tag_ghost(ghost, source, stopped, lib, imports)
   if not (ghost and ghost.valid and source) then return end
   local tags = ghost.tags or {}
   if tags[TAG] then return end
   tags[TAG] = source
   tags[TAG_STOPPED] = stopped or nil
   tags[TAG_LIB] = lib
+  tags[TAG_IMPORTS] = imports
   ghost.tags = tags
 end
 
@@ -322,14 +365,16 @@ local function on_built(event)
   local source = event.tags and event.tags[TAG]
   local stopped = event.tags and event.tags[TAG_STOPPED]
   local lib = event.tags and event.tags[TAG_LIB]
+  local imports = event.tags and event.tags[TAG_IMPORTS]
   if event.source and event.source.valid then
     local src_proc = storage.processors[event.source.unit_number]
     source = src_proc and src_proc.source
     stopped = not is_running(src_proc)
     lib = src_proc and src_proc.lib_name
+    imports = src_proc and src_proc.imports
   end
   if type(source) == "string" and source ~= "" then
-    start_program(proc, source, not stopped)
+    start_program(proc, source, not stopped, library_then(entity.force.index, imports))
   end
   if type(lib) == "string" then proc.lib_name = lib end -- checked against the library when opened
 end
@@ -371,7 +416,7 @@ end
 local function on_mined(event)
   local entity = event.entity
   if not (entity and entity.valid and entity.name == MAIN) then return end
-  local source, stopped, lib = remember_removed(entity)
+  local source, stopped, lib, imports = remember_removed(entity)
   if not (source and event.player_index) then return end
   local player = game.get_player(event.player_index)
   local pos = entity.position
@@ -385,6 +430,7 @@ local function on_mined(event)
         stack.set_undo_tag(1, ai, TAG, source)
         if stopped then stack.set_undo_tag(1, ai, TAG_STOPPED, true) end
         if lib then stack.set_undo_tag(1, ai, TAG_LIB, lib) end
+        if imports then stack.set_undo_tag(1, ai, TAG_IMPORTS, imports) end
       end
     end
   end)
@@ -429,7 +475,7 @@ local function on_settings_pasted(event)
   if not (src.valid and dst.valid and src.name == MAIN and dst.name == MAIN) then return end
   local sp, dp = storage.processors[src.unit_number], storage.processors[dst.unit_number]
   if sp and dp then
-    start_program(dp, sp.source, is_running(sp))
+    start_program(dp, sp.source, is_running(sp), library_then(dst.force.index, sp.imports))
     dp.lib_name = sp.lib_name
   end
 end
@@ -454,6 +500,7 @@ local function on_setup_blueprint(event)
         pcall(bp.set_blueprint_entity_tag, index, TAG, proc.source)
         if not is_running(proc) then pcall(bp.set_blueprint_entity_tag, index, TAG_STOPPED, true) end
         if proc.lib_name then pcall(bp.set_blueprint_entity_tag, index, TAG_LIB, proc.lib_name) end
+        if proc.imports then pcall(bp.set_blueprint_entity_tag, index, TAG_IMPORTS, proc.imports) end
       end
     end
   end
@@ -531,7 +578,8 @@ local function restart_by_circuit(proc, what)
     proc.vm = fresh
     clear_outputs(proc)
   else
-    start_program(proc, proc.source, false)
+    local force = force_of(proc)
+    start_program(proc, proc.source, false, from_saved(proc.imports, force and from_library(force)))
   end
   proc.draft = draft
   if proc.vm then
@@ -597,7 +645,7 @@ local function step(proc, unit, entity, now, budget)
     local hit = vm.hit_break
     vm.hit_break = nil
     vm_mod.pause(vm, now)
-    if hit then vm_mod.log(vm, vm_mod.stamp(now) .. " paused at the breakpoint on line " .. hit) end
+    if hit then vm_mod.log(vm, vm_mod.stamp(now) .. " paused at the breakpoint on " .. vm_mod.line_text(vm, hit)) end
   end
   return steps
 end
@@ -695,7 +743,7 @@ end
 -- A bare expression is printed, like a Python REPL.
 local CONSOLE_BUDGET = 10000
 local NO_WRAP = { help = true, print = true, wait = true, halt = true, clear = true, cls = true,
-  ["for"] = true, ["while"] = true, ["if"] = true, ["def"] = true, del = true }
+  ["for"] = true, ["while"] = true, ["if"] = true, ["def"] = true, del = true, import = true, from = true }
 
 local function console_log(proc, line)
   vm_mod.append(gui.console_lines(proc), line)
@@ -709,7 +757,8 @@ local function run_console(proc, line)
   if not (first and NO_WRAP[first]) then
     prog = compile("_repl(" .. line .. ")", { repl = true })
   end
-  if not prog then prog, err = compile(line) end
+  local force = force_of(proc)
+  if not prog then prog, err = compile(line, { modules = force and from_library(force) }) end
   if not prog then
     console_log(proc, (err:gsub("^1:", "col ")))
     return
@@ -793,6 +842,71 @@ local function refresh_libraries(force_index, renamed_from, renamed_to)
   end
 end
 
+-- Saving a library program updates every processor of the force that imports
+-- it (directly or through another import): each is compiled again with the
+-- new text (its other imports as they were). One whose bytecode is unchanged
+-- (e.g. only comments changed) carries on undisturbed; one whose bytecode
+-- changed restarts from the top, running again if it was running (paused:
+-- paused at the top; stopped: stays stopped). One that no longer compiles keeps
+-- running its old code and is flagged (proc.import_error, shown in its editor).
+--
+-- dry_run: change nothing. Returns restarts (running or paused processors that
+-- would restart), updated (processors whose program changes), failed.
+local function update_importers(force_index, name, source, dry_run)
+  local units = {}
+  for unit, proc in pairs(storage.processors) do
+    if proc.imports and proc.imports[name] and proc.vm and force_of(proc) == force_index then
+      units[#units + 1] = unit
+    end
+  end
+  table.sort(units)
+  local lib = from_library(force_index)
+  local restarts, updated, failed = 0, 0, 0
+  for _, unit in ipairs(units) do
+    local proc = storage.processors[unit]
+    local saved = proc.imports
+    local prog, err = compile(proc.source, { modules = function(n)
+      if n == name then return source end
+      return saved[n] or lib(n)
+    end })
+    local vm = proc.vm
+    local live = vm.paused or vm.status == "running" or vm.status == "waiting"
+    if not prog then
+      failed = failed + 1
+      if not dry_run then
+        proc.import_error = "'" .. name .. "' was saved but this program doesn't compile with it, so it "
+          .. "still runs the previous version: " .. err
+        vm_mod.log(vm, vm_mod.stamp(game.tick) .. " library program '" .. name .. "' was saved but doesn't "
+          .. "compile here; still running the previous version: " .. err)
+      end
+    elseif vm.version == prog.version and deep_equal(vm.code, prog.code) and deep_equal(vm.consts, prog.consts) then
+      if not dry_run then
+        proc.imports, proc.import_error = prog.imports, nil
+        vm.lines, vm.functions, vm.var_names, vm.main_end = prog.lines, prog.functions, prog.var_names, prog.main_end
+        vm.modules = prog.modules
+      end
+    else
+      updated = updated + 1
+      if live then restarts = restarts + 1 end
+      if not dry_run then
+        local paused = vm.paused
+        local fresh = vm_mod.new(prog)
+        fresh.log = vm.log -- keep the console
+        proc.vm, proc.imports, proc.import_error = fresh, prog.imports, nil
+        clear_outputs(proc)
+        if live then
+          vm_mod.log(fresh, vm_mod.stamp(game.tick) .. " restarted: library program '" .. name .. "' changed")
+          if paused then vm_mod.pause(fresh, game.tick) end
+        else
+          fresh.status, fresh.stopped = "halted", true
+          vm_mod.log(fresh, vm_mod.stamp(game.tick) .. " reloaded: library program '" .. name .. "' changed")
+        end
+      end
+    end
+  end
+  return restarts, updated, failed
+end
+
 -- Clicking a name loads it into the editor. Text that was neither run nor
 -- saved needs a second click on the same name.
 local function lib_load(player, proc)
@@ -821,22 +935,39 @@ local function lib_load(player, proc)
   gui.library_message(player, { "macroprocessor.lib-loaded", name })
 end
 
-local function save_as(player, name)
+-- confirmed: the key gui.arm_library_restart was given when the player was
+-- asked to confirm restarting processors that import this program.
+local function save_as(player, name, confirmed)
   local force = player.force.index
   local text = gui.source_text(player) or ""
+  local restarts = update_importers(force, name, text, true)
+  local key = name .. "\n" .. restarts
+  if restarts > 0 and confirmed ~= key then
+    gui.arm_library_restart(player, key)
+    return gui.library_message(player, { "macroprocessor.lib-restart-confirm", name, restarts }, true)
+  end
   local ok, e = library.save(force, name, text, player.name, game.tick)
   if not ok then return gui.library_message(player, e) end
+  gui.disarm_library(player)
   gui.show_library_name(player, nil)
+  local _, updated, failed = update_importers(force, name, text, false)
   refresh_libraries(force)
   set_current(player, name)
-  gui.library_message(player, { "macroprocessor.lib-saved", name })
+  if failed > 0 then
+    gui.library_message(player, { "macroprocessor.lib-saved-failed", name, updated, failed }, true)
+  elseif updated > 0 then
+    gui.library_message(player, { "macroprocessor.lib-saved-updated", name, updated })
+  else
+    gui.library_message(player, { "macroprocessor.lib-saved", name })
+  end
 end
 
 -- Save: to the loaded program, or ask for a name when there is none.
 local function lib_save_button(player)
+  local confirmed = gui.library_restart_armed(player)
   gui.disarm_library(player)
   local current = gui.library_current(player)
-  if current and library.get(player.force.index, current) then return save_as(player, current) end
+  if current and library.get(player.force.index, current) then return save_as(player, current, confirmed) end
   gui.show_library_name(player, "new", "")
   gui.library_message(player, { "macroprocessor.lib-name-prompt" }, true)
 end
@@ -863,7 +994,7 @@ lib_save = function(player)
     gui.arm_library_name(player, name)
     return gui.library_message(player, { "macroprocessor.lib-exists", name, existing.by or "?" }, true)
   end
-  save_as(player, name)
+  save_as(player, name, gui.library_restart_armed(player))
 end
 
 local function lib_delete(player)

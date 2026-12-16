@@ -1098,13 +1098,368 @@ local function compile_ast(ast, resolve_signal, opts)
   }
 end
 
-local function format_error(e)
+---------------------------------------------------------------------------
+-- Imports (spec 6.5)
+---------------------------------------------------------------------------
+-- import h / from h import f take other programs from the force's library
+-- (opts.modules(name) -> source or nil) when the program is compiled. Their
+-- code becomes part of this program, so a processor never looks anything up
+-- while it runs and a blueprint carries everything it needs.
+--
+-- link() turns the program and its imports into one AST that compile_ast
+-- compiles as usual:
+--   * each module's top-level code takes the place of its first import, so it
+--     runs once, where it is first imported (later imports only bind names);
+--   * a module's own names get its name in front: setup in hysteresis becomes
+--     "hysteresis.setup", which no program can write, so modules can't clash;
+--     h.setup in the importer becomes that same name;
+--   * from h import f makes f another name for h's function f; for a variable,
+--     f = h.f is assigned at the import, like Python;
+--   * a module's line numbers become i * LINE_BASE + line (module i), so
+--     errors and the VM can say which module a line is in.
+-- A program without imports gives exactly the AST it gave before.
+
+M.LINE_BASE = 100000 -- more than MAX_LINES; also in script/vm.lua
+
+-- Names that always mean the builtin in a module that doesn't assign them itself.
+local function is_global_builtin(name)
+  return is_builtin(name) or SPECIAL[name] or SOFT[name] or RESERVED[name] or name == "ref" or name == "random"
+    or name == "ANY_SIGNAL" or name == "EVERY_SIGNAL"
+end
+
+local ALWAYS = { math = true, random = true } -- import math / import random: nothing to do
+
+local function contains_import(node)
+  if type(node) ~= "table" then return nil end
+  if node.k == "import" or node.k == "from" then return node end
+  for key, v in pairs(node) do
+    if type(v) == "table" and key ~= "paren" then
+      local found = contains_import(v)
+      if found then return found end
+    end
+  end
+  return nil
+end
+
+local function shift_lines(node, by, seen)
+  if type(node) ~= "table" or seen[node] then return end
+  seen[node] = true
+  if type(node.line) == "number" then node.line = node.line + by end
+  for _, v in pairs(node) do shift_lines(v, by, seen) end
+end
+
+local function copy_set(t)
+  local c = {}
+  for k, v in pairs(t or {}) do c[k] = v end
+  return c
+end
+
+local function link(main_ast, main_source, opts, info)
+  local has = false
+  for _, s in ipairs(main_ast) do
+    if s.k == "import" or s.k == "from" then has = true break end
+  end
+  if not has then
+    -- no imports at the top level; one inside a block is an error
+    local nested = contains_import(main_ast)
+    if nested then err_at(nested, "import must be at the top level of the program, not inside a block") end
+    return main_ast, nil
+  end
+  local get = opts.modules
+  local modules, by_name = {}, {} -- modules[i] = unit; by_name[name] = unit
+  info.at = modules -- for error messages (format_error)
+  local total_chars = #main_source
+  local _, total_lines = main_source:gsub("\n", "")
+
+  local function in_name(name, u)
+    if u.prefix then return u.prefix .. "." .. name end
+    return name
+  end
+
+  local load_unit
+
+  -- A unit is the program or one module: its AST and what its names mean.
+  --   own[name] = true      assigned at its top level (a global of this unit)
+  --   funcs[name] = true    def'd at its top level
+  --   mods[alias] = module  import h [as alias]
+  --   fns[alias] = full     from h import f [as alias], f a function: its full name
+  local function prepare(ast, prefix, stack, at)
+    local u = { ast = ast, prefix = prefix, own = {}, funcs = {}, mods = {}, fns = {} }
+    for _, s in ipairs(ast) do
+      if s.k == "def" then u.funcs[s.name] = true
+      elseif s.k ~= "import" and s.k ~= "from" then
+        local nested = contains_import(s)
+        if nested then err_at(nested, "import must be at the top level of the program, not inside a block") end
+      end
+    end
+    collect(ast, u.own)
+    for _, s in ipairs(ast) do
+      if s.k == "def" then
+        local decl, assigned = {}, {}
+        collect(s.body, assigned, decl)
+        for name in pairs(decl) do
+          if assigned[name] then u.own[name] = true end
+        end
+      end
+    end
+    local bound = {} -- alias -> what it was bound to, to refuse two meanings
+    local function bind(alias, what, n)
+      if is_global_builtin(alias) then err_at(n, "can't import as '" .. alias .. "', it is a built-in name") end
+      if u.own[alias] or u.funcs[alias] then
+        err_at(n, "'" .. alias .. "' is imported and also assigned or defined in this program")
+      end
+      if bound[alias] and bound[alias] ~= what then err_at(n, "'" .. alias .. "' is imported twice") end
+      bound[alias] = what
+    end
+    for _, s in ipairs(ast) do
+      if s.k == "import" then
+        for _, item in ipairs(s.items) do
+          if ALWAYS[item.module] then
+            if item.alias then err_at(item, item.module .. " is always available as " .. item.module) end
+          else
+            local m = load_unit(item.module, stack, at or s, item)
+            local alias = item.alias or item.module
+            bind(alias, "module " .. item.module, item)
+            u.mods[alias] = item.module
+            item.unit = m
+          end
+        end
+      elseif s.k == "from" then
+        if ALWAYS[s.module] then
+          err_at(s, "from " .. s.module .. " import ... is not supported; write " .. s.module .. ".name")
+        end
+        local m = load_unit(s.module, stack, at or s, s)
+        s.unit = m
+        for _, item in ipairs(s.names) do
+          local alias = item.alias or item.name
+          local name = item.name
+          if m.funcs[name] then
+            bind(alias, "fn " .. in_name(name, m), item)
+            u.fns[alias] = in_name(name, m)
+          elseif m.fns[name] then
+            bind(alias, "fn " .. m.fns[name], item)
+            u.fns[alias] = m.fns[name]
+          elseif m.mods[name] then
+            bind(alias, "module " .. m.mods[name], item)
+            u.mods[alias] = m.mods[name]
+          elseif m.own[name] then
+            if bound[alias] or u.funcs[alias] then err_at(item, "'" .. alias .. "' is imported twice") end
+            bound[alias] = "var"
+            item.var = in_name(name, m) -- assigned at the import: alias = h.name
+          else
+            err_at(item, "'" .. s.module .. "' has no '" .. name .. "'")
+          end
+        end
+        for _, item in ipairs(s.names) do
+          if item.var then u.own[item.alias or item.name] = true end
+        end
+      end
+    end
+    return u
+  end
+
+  load_unit = function(name, stack, at, n)
+    if by_name[name] then
+      for i = #stack, 1, -1 do
+        if stack[i] == name then
+          local chain = {}
+          for j = i, #stack do chain[#chain + 1] = stack[j] end
+          chain[#chain + 1] = name
+          err_at(n, "import cycle: " .. table.concat(chain, " -> "))
+        end
+      end
+      return by_name[name]
+    end
+    local source = get and get(name)
+    if type(source) ~= "string" then
+      if not get then err_at(n, "import only works in a program on a Macroprocessor") end
+      err_at(n, "no program called '" .. name .. "' in the library")
+    end
+    total_chars = total_chars + #source
+    local _, nl = source:gsub("\n", "")
+    total_lines = total_lines + nl + 1
+    if total_chars > M.MAX_SOURCE then
+      err_at(at, "program too long with its imports (over " .. M.MAX_SOURCE .. " characters)")
+    end
+    if total_lines > M.MAX_LINES then
+      err_at(at, "program too long with its imports (over " .. M.MAX_LINES .. " lines)")
+    end
+    local index = #modules + 1
+    local base = index * M.LINE_BASE
+    local placeholder = { name = name, at = at, source = source }
+    modules[index] = placeholder
+    by_name[name] = placeholder
+    local ok, ast = pcall(function() return parser.parse(lexer.tokenize(source)) end)
+    if not ok then
+      if type(ast) == "table" and ast.compile_error then err(ast.line + base, ast.col, ast.msg) end
+      error(ast, 0)
+    end
+    shift_lines(ast, base, {})
+    stack[#stack + 1] = name
+    local u = prepare(ast, name, stack, at)
+    stack[#stack] = nil
+    for k, v in pairs(u) do placeholder[k] = v end
+    return placeholder
+  end
+
+  local main = prepare(main_ast, nil, {}, nil)
+
+  -- Renaming ---------------------------------------------------------------
+
+  -- What a name means in unit u, given the local names: nil (leave it), or
+  -- "module", module name, or the full name.
+  local function resolve(u, name, locals)
+    if locals and locals[name] then return nil end
+    if u.mods[name] then return "module", u.mods[name] end
+    if u.fns[name] then return "name", u.fns[name] end
+    if u.own[name] or u.funcs[name] then return "name", in_name(name, u) end
+    if u.prefix and not is_global_builtin(name) then return "name", in_name(name, u) end
+    return nil
+  end
+
+  -- The module an expression names (h, or h.k when h imports k), or nil.
+  local function module_of(u, e, locals)
+    if e.k == "name" then
+      local kind, m = resolve(u, e.name, locals)
+      if kind == "module" then return m end
+    elseif e.k == "attr" then
+      local m = module_of(u, e.obj, locals)
+      local mu = m and by_name[m]
+      if mu and mu.mods[e.name] then return mu.mods[e.name] end
+    end
+    return nil
+  end
+
+  local function check_target(u, t, locals)
+    if t.k == "name" then
+      local kind = resolve(u, t.name, locals)
+      if kind == "module" then err_at(t, "can't assign to '" .. t.name .. "', it is an imported module") end
+      if u.fns[t.name] and not (locals and locals[t.name]) then
+        err_at(t, "can't assign to '" .. t.name .. "', it is an imported function")
+      end
+    elseif t.k == "tuple" or t.k == "list" then
+      for _, item in ipairs(t.items) do check_target(u, item, locals) end
+    end
+  end
+
+  local walk
+  walk = function(u, node, locals)
+    if type(node) ~= "table" then return end
+    local k = node.k
+    if k == "name" then
+      local kind, v = resolve(u, node.name, locals)
+      if kind == "module" then
+        err_at(node, "'" .. node.name .. "' is a module; use one of its names, e.g. " .. node.name .. ".name")
+      end
+      if v then node.name = v end
+      return
+    elseif k == "attr" then
+      local m = module_of(u, node.obj, locals)
+      if m then
+        local mu = by_name[m]
+        local member = node.name
+        if mu.mods[member] then
+          err_at(node, "'" .. member .. "' is a module; use one of its names")
+        end
+        local full
+        if mu.fns[member] then full = mu.fns[member]
+        elseif mu.funcs[member] or mu.own[member] then full = in_name(member, mu)
+        else err_at(node, "'" .. m .. "' has no '" .. member .. "'") end
+        node.obj, node.k, node.name = nil, "name", full
+        return
+      end
+    elseif k == "lambda" then
+      local inner = copy_set(locals)
+      for _, prm in ipairs(node.params) do inner[prm.name] = true end
+      collect(node.body, inner)
+      walk(u, node.body, inner)
+      return
+    elseif k == "def" then
+      for _, prm in ipairs(node.params) do walk(u, prm.default, nil) end
+      local decl, inner = {}, {}
+      collect(node.body, inner, decl)
+      for _, prm in ipairs(node.params) do inner[prm.name] = true end
+      for name in pairs(decl) do inner[name] = nil end
+      node.name = in_name(node.name, u)
+      walk(u, node.body, inner)
+      return
+    elseif k == "global" then
+      for i, name in ipairs(node.names) do
+        local kind, v = resolve(u, name, nil)
+        if kind == "module" or u.fns[name] then err_at(node, "'" .. name .. "' is imported; it can't be global") end
+        if v then node.names[i] = v end
+      end
+      return
+    elseif k == "assign" then
+      for _, t in ipairs(node.targets) do check_target(u, t, locals) end
+    elseif k == "aug" or k == "for" then
+      check_target(u, node.target, locals)
+    end
+    for key, v in pairs(node) do
+      if type(v) == "table" and key ~= "paren" then walk(u, v, locals) end
+    end
+  end
+
+  -- Output: the units' statements, each module's in place of its first import.
+  local out, emitted = {}, {}
+  local function emit_unit(u)
+    for _, s in ipairs(u.ast) do
+      if s.k == "import" then
+        for _, item in ipairs(s.items) do
+          local m = item.unit
+          if m and not emitted[m.name] then
+            emitted[m.name] = true
+            emit_unit(m)
+          end
+        end
+      elseif s.k == "from" then
+        local m = s.unit
+        if not emitted[m.name] then
+          emitted[m.name] = true
+          emit_unit(m)
+        end
+        for _, item in ipairs(s.names) do
+          if item.var then
+            local alias = item.alias or item.name
+            out[#out + 1] = { k = "assign", line = s.line, col = s.col,
+              targets = { { k = "name", name = in_name(alias, u), line = item.line, col = item.col } },
+              value = { k = "name", name = item.var, line = item.line, col = item.col } }
+          end
+        end
+      else
+        walk(u, s, nil)
+        out[#out + 1] = s
+      end
+    end
+  end
+  emit_unit(main)
+
+  local names, sources = {}, {}
+  for i, m in ipairs(modules) do
+    names[i] = m.name
+    sources[m.name] = m.source
+  end
+  return out, { modules = names, imports = sources, at = modules }
+end
+
+local function format_error(e, info)
   if type(e) == "table" and e.compile_error then
+    if e.line >= M.LINE_BASE and info then
+      local m = info.at[math.floor(e.line / M.LINE_BASE)]
+      if m then
+        return m.at.line .. ":" .. m.at.col .. ": in " .. m.name .. ", line " .. (e.line % M.LINE_BASE) .. ":"
+          .. e.col .. ": " .. e.msg
+      end
+    end
     return e.line .. ":" .. e.col .. ": " .. e.msg
   end
   return "internal compiler error: " .. tostring(e)
 end
 
+-- opts.modules(name) -> source or nil: the programs `import` can use. The
+-- result then has modules = { name, ... } (module i's lines are numbered
+-- i * LINE_BASE + line) and imports = { [name] = source } for every program
+-- it imported, directly or not, to compile it again later without the library.
 function M.compile(source, resolve_signal, opts)
   if #source > M.MAX_SOURCE then
     return nil, "1:1: program too long (over " .. M.MAX_SOURCE .. " characters)"
@@ -1113,12 +1468,20 @@ function M.compile(source, resolve_signal, opts)
   if newlines >= M.MAX_LINES then
     return nil, "1:1: program too long (over " .. M.MAX_LINES .. " lines)"
   end
+  opts = opts or {}
+  local info = {}
   local ok, result = pcall(function()
     local tokens = lexer.tokenize(source)
     local ast = parser.parse(tokens)
-    return compile_ast(ast, resolve_signal, opts)
+    local linked
+    ast, linked = link(ast, source, opts, info)
+    local prog = compile_ast(ast, resolve_signal, opts)
+    if linked then
+      prog.modules, prog.imports = linked.modules, linked.imports
+    end
+    return prog
   end)
-  if not ok then return nil, format_error(result) end
+  if not ok then return nil, format_error(result, info) end
   return result
 end
 

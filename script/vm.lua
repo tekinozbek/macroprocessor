@@ -38,6 +38,7 @@ function M.new(program)
     functions = program.functions or {},
     main_end = program.main_end, -- pc of the HALT that ends the main program
     refs = program.uses_refs, -- the program uses ref(): builtins get references' values
+    modules = program.modules, -- imported programs, for M.line_text (script/compiler.lua, link)
     pc = 1,
     stack = {},
     sp = 0,
@@ -506,13 +507,25 @@ local MAX_ERROR = 500
 -- Builtins that are given references as they are; the rest get their values.
 local SEES_REFS = { type = true, repr = true }
 
+-- Lines of imported code are numbered module * LINE_BASE + line (compiler.LINE_BASE).
+M.LINE_BASE = 100000
+
+-- "line 12", or "line 3 of hysteresis" for a line of an imported program.
+function M.line_text(vm, line)
+  if type(line) == "number" and line >= M.LINE_BASE then
+    local m = vm.modules and vm.modules[math.floor(line / M.LINE_BASE)]
+    if m then return "line " .. (line % M.LINE_BASE) .. " of " .. m end
+  end
+  return "line " .. tostring(line)
+end
+
 local function fail(vm, pc, msg, host)
   msg = tostring(msg)
   if #msg > MAX_ERROR then msg = msg:sub(1, MAX_ERROR) .. "..." end
   vm.status = "error"
   vm.pc = pc
   local line = vm.lines[pc]
-  local where = "line " .. tostring(line)
+  local where = M.line_text(vm, line)
   local frame = vm.frames[#vm.frames]
   if frame then where = where .. " in " .. vm.functions[frame.fi].name .. "()" end
   vm.error = where .. ": " .. msg

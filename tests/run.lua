@@ -1439,8 +1439,8 @@ test("1.3.0 review fixes", function()
   local h = lines(run("help(repr)"))
   assert(h:find("repr%(\"hi\"%)"), h)
   assert(not h:find("methods: upper"), h)
-  -- import names both always-available modules
-  assert(compile_err("import random"):find("math and random"))
+  -- import math / import random: allowed, and do nothing (they are always available)
+  eq(run("import math, random\nx = math.floor(2.5) + random.randint(1, 1)\n").status, "halted")
   -- a VM run over several ticks reuses its ctx and still counts cost per run
   local prog = assert(compiler.compile("while True:\n    x = sorted(range(400))\n", resolve))
   local v = vm_mod.new(prog)
@@ -2361,6 +2361,175 @@ test("ref: existing programs compile to the same bytecode", function()
   for _, ins in ipairs(prog.code) do
     assert(ins[1] ~= "SREF" and ins[1] ~= "GETATTR" and ins[1] ~= "SETATTR" and ins[3] ~= "dyn", ins[1])
   end
+end)
+
+-- Imports (spec 6.5) -------------------------------------------------------------
+
+local function lib_of(t) return function(name) return t[name] end end
+
+-- Run with library programs t available to import.
+local function run_lib(src, t, opts)
+  opts = opts or {}
+  local prog, err = compiler.compile(src, resolve, { modules = lib_of(t) })
+  assert(prog, err)
+  local vm = vm_mod.new(prog)
+  local host = make_host(opts.inputs)
+  for tk = 0, (opts.ticks or 100) do
+    host.now = tk
+    vm_mod.wake(vm, tk, host)
+    if vm.status == "running" then vm_mod.run(vm, host, 100000) end
+    if vm.status == "halted" or vm.status == "error" then break end
+  end
+  return vm, prog
+end
+
+local function lib_err(src, t)
+  local prog, err = compiler.compile(src, resolve, { modules = lib_of(t) })
+  assert(not prog, "expected compile error")
+  return err
+end
+
+local HYST = [[
+low = 10
+high = 20
+state = False
+
+def setup(lo, hi):
+    global low, high
+    low, high = lo, hi
+
+def update(v):
+    global state
+    if v < low:
+        state = True
+    elif v > high:
+        state = False
+    return state
+]]
+
+test("imports: import x and x.name", function()
+  local vm = run_lib("import hysteresis\nhysteresis.setup(5, 50)\na = hysteresis.update(3)\n"
+    .. "b = hysteresis.update(30)\nc = hysteresis.update(60)\nlo = hysteresis.low\n", { hysteresis = HYST })
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "a"), "True")
+  eq(gshow(vm, "b"), "True")
+  eq(gshow(vm, "c"), "False")
+  eq(gshow(vm, "lo"), "5")
+  -- the module's globals live under its name, apart from the program's own
+  eq(gshow(vm, "hysteresis.state"), "False")
+end)
+
+test("imports: from x import y, as, and the program's own names", function()
+  local vm = run_lib("from hysteresis import setup, update as upd, high\nlow = 'mine'\n"
+    .. "setup(1, 2)\na = upd(0)\nh = high\n", { hysteresis = HYST })
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "a"), "True")
+  eq(gshow(vm, "low"), "'mine'") -- the program's low is not the module's
+  eq(gshow(vm, "hysteresis.low"), "1")
+  eq(gshow(vm, "h"), "20") -- a variable is copied at the import, like Python
+  -- keyword arguments and defaults work through the alias (it is the same function)
+  vm = run_lib("from m import f\nx = f(b=2)\n", { m = "def f(a=1, b=0):\n    return a * 10 + b\n" })
+  eq(gshow(vm, "x"), "12")
+  -- import x as y, functions as values, lambdas and comprehensions in modules
+  vm = run_lib("import m as k\ng = k.f\nx = g(3)\ny = k.sq\n", { m = "def f(n):\n    return [i * i for i in range(n)]\n"
+    .. "sq = list(map_(lambda v: v + 1, f(3)))\n".. "def map_(fn, xs):\n    return [fn(x) for x in xs]\n" })
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "x"), "[0, 1, 4]")
+  eq(gshow(vm, "y"), "[1, 2, 5]")
+end)
+
+test("imports: module code runs once, where it is first imported", function()
+  local lib = {
+    a = "print('a')\nimport c\nn = c.n\n",
+    b = "print('b')\nimport c\n",
+    c = "print('c')\nn = 7\n",
+  }
+  local vm = run_lib("print('start')\nimport a\nimport b, c\nfrom a import n\nprint(n)\n", lib)
+  eq(vm.status, "halted", vm.error)
+  local out = {}
+  for _, l in ipairs(vm.log) do out[#out + 1] = l:match("%] (.*)$") end
+  eq(table.concat(out, ","), "start,a,c,b,7")
+  -- nested access: a.c.n
+  vm = run_lib("import a\nx = a.c.n\n", lib)
+  eq(gshow(vm, "x"), "7")
+end)
+
+test("imports: modules can't see the program's names, or each other's", function()
+  -- x is the program's, so m's x is a different (never assigned) name
+  local e = lib_err("x = 1\nimport m\n", { m = "y = x\n" })
+  assert(e:find("^2:1: in m, line 1:5: name 'm.x' is never assigned"), e)
+  -- builtins, math, random and ref still work in a module
+  local vm = run_lib("import m\nx = m.f()\n", { m = "def f():\n    return [abs(-1), math.floor(2.5), random.randint(3, 3), len('ab')]\n" })
+  eq(gshow(vm, "x"), "[1, 2, 3, 2]")
+  -- outputs and inputs are shared: they are the processor's wires
+  vm = run_lib("import m\nm.go()\n", { m = "def go():\n    output.A = input.B + 1\n" }, { inputs = { red = { ["virtual:signal-B"] = 4 } } })
+  eq(vm.status, "halted", vm.error)
+  eq(vm.outputs.red["virtual:signal-A@normal"], 5)
+end)
+
+test("imports: errors", function()
+  local lib = { h = HYST, bad = "x = (\n", cyc1 = "import cyc2\n", cyc2 = "import cyc1\n", self = "import self\n",
+    rt = "def f():\n    return 1 // 0\n" }
+  assert(lib_err("import nope\n", lib):find("^1:8: no program called 'nope' in the library"))
+  assert(lib_err("x = 1\nimport bad\n", lib):find("^2:1: in bad, line 1:1: unclosed bracket"))
+  assert(lib_err("import cyc1\n", lib):find("import cycle: cyc1 %-> cyc2 %-> cyc1"))
+  assert(lib_err("import self\n", lib):find("import cycle: self %-> self"))
+  assert(lib_err("import h\nh.nope()\n", lib):find("^2:%d+: 'h' has no 'nope'"))
+  assert(lib_err("from h import nope\n", lib):find("'h' has no 'nope'"))
+  assert(lib_err("import h\nprint(h)\n", lib):find("'h' is a module"))
+  assert(lib_err("import h\nh = 1\n", lib):find("imported and also assigned"))
+  assert(lib_err("from h import setup\nsetup = 1\n", lib):find("imported and also assigned"))
+  assert(lib_err("from h import setup\nfor setup in range(2): pass\n", lib):find("imported and also assigned"))
+  assert(lib_err("from h import setup\ndef f():\n    global setup\n    setup = 1\n", lib):find("imported and also assigned"))
+  -- a local of the same name hides the import, like Python
+  eq(gshow(run_lib("from h import setup\ndef f():\n    setup = 2\n    return setup\nx = f()\n", lib), "x"), "2")
+  assert(lib_err("import h as print\n", lib):find("built%-in name"))
+  assert(lib_err("if True:\n    import h\n", lib):find("top level"))
+  assert(lib_err("def f():\n    import h\n", lib):find("top level"))
+  assert(lib_err("from h import *\n", lib):find("not supported"))
+  assert(lib_err("from math import floor\n", lib):find("not supported"))
+  assert(compile_err("import h\n"):find("only works in a program")) -- no library (console of a test)
+  -- the size limits count imported code
+  local big = string.rep("x = 1\n", 6000)
+  assert(lib_err("import big\n", { big = big }):find("too long with its imports"))
+  -- a runtime error in a module names it
+  local vm = run_lib("import rt\nrt.f()\n", lib)
+  eq(vm.status, "error")
+  assert(vm.error:find("^line 2 of rt in rt%.f%(%)"), vm.error)
+end)
+
+test("imports: help", function()
+  local vm = run("help(import)\nhelp(from)\nhelp('import')\n")
+  eq(vm.status, "halted", vm.error)
+  local _, n = table.concat(vm.log, "\n"):gsub("Uses another program", "")
+  eq(n, 3)
+  local help = require("script.help")
+  for line in help.raw("import"):gmatch("[^\n]+") do assert(#line <= 80, line) end
+  assert(help.raw(nil):find("help%(import%)"))
+end)
+
+test("imports: the snapshot and unchanged bytecode", function()
+  local prog = assert(compiler.compile("from h import update\nx = update(1)\n", resolve, { modules = lib_of({ h = HYST }) }))
+  eq(prog.imports.h, HYST)
+  eq(prog.modules[1], "h")
+  -- compiling again from the snapshot gives the same program
+  local again = assert(compiler.compile("from h import update\nx = update(1)\n", resolve, { modules = lib_of(prog.imports) }))
+  local function same(a, b)
+    if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+    for k, v in pairs(a) do if not same(v, b[k]) then return false end end
+    for k in pairs(b) do if a[k] == nil then return false end end
+    return true
+  end
+  assert(same(prog.code, again.code) and same(prog.consts, again.consts))
+  -- a program without imports compiles exactly as before: no modules, no snapshot
+  local plain = assert(compiler.compile("x = 1\n", resolve, { modules = lib_of({}) }))
+  assert(plain.modules == nil and plain.imports == nil)
+  -- a comment-only change to the module changes line numbers but not the bytecode
+  local edited = assert(compiler.compile("from h import update\nx = update(1)\n", resolve,
+    { modules = lib_of({ h = "# hysteresis\n" .. HYST }) }))
+  assert(same(prog.code, edited.code))
+  assert(not same(prog.lines, edited.lines))
+  eq(compiler.LINE_BASE, vm_mod.LINE_BASE)
 end)
 
 print(string.format("%d passed, %d failed", passed, failed))

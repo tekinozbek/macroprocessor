@@ -18,6 +18,8 @@
 --   {k="return", value|nil} {k="global", names} {k="del", targets}
 --   {k="if", branches={{cond, body}...}, orelse} {k="while", cond, body}
 --   {k="for", target, iter, body} {k="def", name, params={{name, default}...}, body}
+--   {k="import", items={{module, alias|nil, line, col}...}}
+--   {k="from", module, names={{name, alias|nil, line, col}...}}    (see compiler.lua, link)
 
 local lexer = require("script.lexer")
 local text = require("script.text")
@@ -36,7 +38,7 @@ local CMP_OPS = { ["<"] = true, ["<="] = true, [">"] = true, [">="] = true, ["==
 
 local UNSUPPORTED = {
   class = "classes", try = "try/except", except = "try/except", finally = "try/finally",
-  import = "import (math and random are always available)", from = "import", with = "with", yield = "generators",
+  with = "with", yield = "generators",
   nonlocal = "nonlocal", raise = "raise", assert = "assert", as = "as", async = "async", await = "await",
 }
 
@@ -689,6 +691,47 @@ function M.parse(tokens, expr_only)
       end
       expect_newline()
       return node("global", t, { names = names })
+    end
+    if is_kw("import", t) then
+      -- import a [as b], c ...
+      advance()
+      local items = {}
+      repeat
+        local mt = expect_name()
+        local item = { module = mt.value, line = mt.line, col = mt.col }
+        if is_kw("as") then
+          advance()
+          item.alias = expect_name().value
+        end
+        items[#items + 1] = item
+      until not is_op(",") or not advance()
+      expect_newline()
+      return node("import", t, { items = items })
+    end
+    if is_kw("from", t) then
+      -- from a import x [as y], z ...   (the names may be in parentheses)
+      advance()
+      local module = expect_name().value
+      if not is_kw("import") then fail(tokens[p], "expected 'import', got " .. describe(tokens[p])) end
+      advance()
+      if is_op("*") then fail(tokens[p], "from " .. module .. " import * is not supported; name what you need") end
+      local paren = is_op("(")
+      if paren then advance() end
+      local names = {}
+      repeat
+        if paren and is_op(")") then break end
+        local nt = expect_name()
+        local item = { name = nt.value, line = nt.line, col = nt.col }
+        if is_kw("as") then
+          advance()
+          item.alias = expect_name().value
+        end
+        names[#names + 1] = item
+      until not is_op(",") or not advance()
+      if paren then expect_op(")") end
+      if #names == 0 then fail(tokens[p], "expected a name, got " .. describe(tokens[p])) end
+      expect_newline()
+      return node("from", t, { module = module, names = names })
     end
     if is_kw("del", t) then
       advance()

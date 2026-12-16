@@ -19,6 +19,7 @@ help(list), help(f), help(for) ...
 ## Control flow
   if elif else   while   for x in ...   break  continue  pass
   def  return  global  del  lambda
+  import m   from m import f       library programs, see help(import)
 
 ## Types
   int (32-bit, wraps)  float  bool  str  None
@@ -453,6 +454,28 @@ Defines a function. Only allowed at the top level.
 
 Defaults are evaluated at each call. Recursion works (up to 200 deep).
 Functions are values too: see help(lambda).]],
+  import = [[
+## import
+Uses another program from your force's library as a module.
+
+  import hysteresis              hysteresis.setup(10, 20)
+  import hysteresis as h         h.setup(10, 20)
+  from hysteresis import setup   setup(10, 20)
+  from hysteresis import update as upd, low
+
+A module keeps its own names: its variables and functions are m.name to
+you, and it can't see yours. Its top-level code runs once, where it is
+first imported. from m import x copies a variable's value at the import;
+read m.x to see it change.
+
+The code is copied in when you press Run, so blueprints work anywhere.
+Saving a library program recompiles every processor of your force that
+imports it, and restarts the ones whose code changed (Save asks first).
+One that no longer compiles keeps running its old version.
+
+Only names that are valid identifiers can be imported, and only at the
+top level. import math and import random do nothing: both are always
+there.]],
   help = "help() lists everything; help(name) explains one builtin or type.",
   ["while"] = "while cond:  repeats the block while cond is true.\n"
     .. "  'break' leaves the loop, 'continue' starts the next round.",
@@ -470,6 +493,8 @@ TOPICS["break"] = TOPICS["while"]
 TOPICS["continue"] = TOPICS["while"]
 TOPICS["return"] = TOPICS["def"]
 TOPICS["global"] = TOPICS["def"]
+TOPICS["from"] = TOPICS["import"]
+TOPICS["as"] = TOPICS["import"]
 TOPICS["all"] = TOPICS["any"]
 TOPICS["in"] = TOPICS["for"]
 TOPICS["fstring"] = TOPICS["f"]
@@ -481,7 +506,7 @@ TOPICS["reset"] = TOPICS["control"]
 TOPICS["run"] = TOPICS["control"]
 TOPICS["EVERY_SIGNAL"] = TOPICS["events"]
 
-local LATER = { class = true, import = true, try = true, map = true, filter = true,
+local LATER = { class = true, try = true, map = true, filter = true,
   open = true, input_ = true }
 
 M.WIDTH = 80

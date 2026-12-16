@@ -314,8 +314,12 @@ function M.current_line(proc, text)
   end
   local vm = proc.vm
   if not vm then return nil end
-  if vm.status == "error" then return vm.lines[vm.pc], "error" end
-  if vm.paused then return vm.lines[vm.cur or vm.pc], "paused" end
+  -- (a line of an imported program has no line in the editor: compiler.LINE_BASE)
+  local line
+  if vm.status == "error" then line = vm.lines[vm.pc]
+  elseif vm.paused then line = vm.lines[vm.cur or vm.pc] end
+  if line and line >= vm_mod.LINE_BASE then return nil end
+  if line then return line, vm.status == "error" and "error" or "paused" end
 end
 
 -- Show the current line: mark its number in the gutter and scroll to it, once
@@ -358,7 +362,17 @@ end
 
 -- Returns the state as rich text, and the detail as plain text (or nil): an error
 -- message can quote the program's own strings, which mustn't be drawn as rich text.
+local status_text
 function M.status_text(proc)
+  local text, detail = status_text(proc)
+  if not detail and proc.import_error and not proc.compile_error then
+    -- a library program it imports was saved with code it doesn't compile with
+    text, detail = text .. " [color=yellow](old version of an import)[/color]", proc.import_error
+  end
+  return text, detail
+end
+
+status_text = function(proc)
   if proc.compile_error then
     return "[color=red]Compile error:[/color]", proc.compile_error
   end
@@ -810,7 +824,7 @@ end
 -- State in element tags: mp_lib_list.tags = { current = name loaded/saved
 -- last, armed = name whose load awaits a second click }, mp_lib_name.tags =
 -- { mode = "new" | "rename", armed = name to overwrite }, mp_lib_delete.tags
--- = { armed = name }.
+-- = { armed = name }, mp_lib_save.tags = { armed = name .. "\n" .. restarts }.
 ---------------------------------------------------------------------------
 
 local SIDEBAR_WIDTH = 200
@@ -892,6 +906,8 @@ function M.disarm_library(player)
   local sure = el(player, "mp_lib_delete_sure")
   if sure then sure.visible = false end
   if name then set_tag(name, "armed", nil) end
+  local save = el(player, "mp_lib_save")
+  if save then set_tag(save, "armed", nil) end
   M.clear_note(player, true)
 end
 
@@ -1029,6 +1045,18 @@ function M.library_name_field(player)
   local f = el(player, "mp_lib_name")
   if not (f and f.visible) then return nil end
   return f.tags.mode, f.text, f.tags.armed
+end
+
+-- Saving restarts processors that import the program: a second Save (or
+-- Enter) with the same key confirms it.
+function M.library_restart_armed(player)
+  local b = el(player, "mp_lib_save")
+  return b and b.tags.armed
+end
+
+function M.arm_library_restart(player, key)
+  local b = el(player, "mp_lib_save")
+  if b then set_tag(b, "armed", key) end
 end
 
 function M.arm_library_name(player, name)

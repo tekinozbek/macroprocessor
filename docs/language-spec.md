@@ -76,9 +76,9 @@ Printing a wire (`print(input.red)`) shows it like a dict, sorted by type and th
 - f-strings `f"..."` / `F'...'`: `{expr}`, `{expr!r}` / `{expr!s}`, `{expr:spec}` (the spec may contain
   nested `{expr}`), `{expr=}` (shows `expr=` followed by the repr), and `{{` / `}}` for braces.
   No triple-quoted or raw strings.
-- Keywords: `if elif else while for in break continue pass def return global del lambda and or
-  not is True False None`. These are reserved and give an error message if used: `class try except finally
-  import from with yield nonlocal raise assert as async await`.
+- Keywords: `if elif else while for in break continue pass def return global del lambda import
+  from as and or not is True False None`. These are reserved and give an error message if used:
+  `class try except finally with yield nonlocal raise assert async await`.
 
 ## 3. Statements and expressions
 
@@ -551,6 +551,63 @@ libraries merge too. If a name clashes and the text differs, the incoming progra
 `name (2)`, shortened if needed to stay within 40 characters. A merge keeps every program, even
 past 500, and saving new ones then waits until some are deleted.
 
+### 6.5 Imports
+
+A program can use another program from the force's library by its name:
+
+```python
+import hysteresis                  # hysteresis.setup(10, 20), hysteresis.update(v)
+import hysteresis as h             # h.setup(10, 20)
+from hysteresis import setup, update as upd
+from hysteresis import (low,       # parentheses let the list run over several lines
+                        high)
+```
+
+- The name must be a library program whose name is a valid identifier (`hysteresis`, `my_lib`),
+  and is matched exactly, capitals included. Programs with spaces in their names can't be imported.
+- Imports are resolved when the program is compiled (Run, Step, Reset, or a library save; see
+  below). The imported code is copied into the program, so a processor never reads the library
+  while it runs, and blueprints and copies carry everything they need.
+- Each imported program is a module with its own names. Its top-level variables and functions are
+  `hysteresis.name` to the importer, and they never clash with the importer's names or other
+  modules' names. Code in a module sees its own names, its own imports and the builtins, never the
+  importer's variables. `input` and `output` are the processor's wires in every module.
+- A module's top-level code runs once, at the place where the program first imports it, directly
+  or through another module. Later imports of the same module only bind names.
+- `from m import f` makes `f` another name for `m`'s function `f` (keyword arguments and defaults
+  work). For a variable, `from m import x` copies its value at the import, as Python does. To
+  share a variable that changes, read it as `m.x`. `m.x = v` assigns to the module's variable.
+- `import math` and `import random` are allowed and do nothing, since both are always available.
+  `from m import *` isn't supported.
+- `import` and `from` must be at the top level of the program, not inside a block or a `def`.
+- Errors: a missing program, a name the module doesn't have, assigning to an imported module or
+  function at the top level, and import cycles (`a -> b -> a`) are compile errors. An error inside a
+  module is reported at the importing line, e.g. `2:1: in hysteresis, line 5:9: ...`. Runtime
+  errors in module code say `line 5 of hysteresis`. Breakpoints and the current-line mark only
+  apply to the program's own lines.
+- The program and everything it imports count together toward the limits of 65,536 characters
+  and 5,000 lines.
+
+The processor keeps the text of every program it imported. It is compiled again from that copy
+after a mod update. When built from a blueprint, copy-paste, undo or a clone, it uses the force's
+current library version of each module, or the copy it carries when the library doesn't have it
+(another map, say).
+
+Saving a library program updates every processor of the same force that imports it, directly or
+through another module. Players on other forces have their own library, so their processors
+aren't affected. Each importing processor is compiled again with the new text:
+
+- If its bytecode is unchanged (only comments or spacing changed), it carries on undisturbed.
+- Otherwise it restarts from the top with the new code: running if it was running, paused at the
+  top if it was paused, and stopped if it was stopped. Variables, waits and handlers start over.
+  Before saving, Save asks for a second click when this would restart running or paused processors
+  ("Saving 'hysteresis' restarts 3 running processors that import it").
+- If it no longer compiles, it keeps running the previous version. Its console and status say why,
+  until it is compiled again.
+
+Editing a library program doesn't affect a processor that loaded that program's text into its
+editor. Only imports are linked.
+
 ## 7. Compilation and VM
 
 The pipeline is all Lua 5.2, runs in the control stage, and is deterministic: lexer (INDENT/DEDENT)
@@ -580,4 +637,8 @@ booleans, or tables tagged with `t` (see `script/values.lua`).
 
 - Mod updates: `on_configuration_changed` recompiles every processor from its `source`. If the
   bytecode changed, the program restarts (or shows the compile error).
-- Blueprints, copy-paste and clones carry the source, never the VM state.
+- Blueprints, copy-paste and clones carry the source and the imported programs' text (6.5), never
+  the VM state.
+- Imports are linked before compiling: each module's names are prefixed with its name
+  (`hysteresis.setup`), and its lines are numbered `i * 100000 + line` for the i-th module, so
+  errors and the VM can name the module. A program without imports compiles exactly as before.
