@@ -1,6 +1,6 @@
 ---------------------------------------------------------------------------------------------------
 Version: 1.2.1
-Date: 2026-12-15
+Date: 2026-12-16
   Features:
     - New per-player setting "Console time stamps": console lines show the elapsed game time as
       [HH:MM:SS] (the default) or the game tick as [1234].
