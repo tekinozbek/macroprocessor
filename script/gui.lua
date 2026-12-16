@@ -77,16 +77,22 @@ function M.open(player, unit, proc)
   body.style.horizontal_spacing = 8
   M.build_sidebar(body, player)
   local inner = body.add({ type = "frame", style = "inside_shallow_frame_with_padding", direction = "vertical" })
+  -- as wide as the editor: a long note or name is cut short (full text in its tooltip)
+  -- instead of widening the column
   local phead = inner.add({ type = "flow", direction = "horizontal" })
   phead.style.vertical_align = "center"
   phead.style.bottom_margin = 4
-  phead.add({ type = "label", name = "mp_prog_title", caption = { "macroprocessor.program-untitled" },
+  phead.style.width = M.VIEW_W
+  local ptitle = phead.add({ type = "label", name = "mp_prog_title", caption = { "macroprocessor.program-untitled" },
     style = "caption_label" })
+  ptitle.style.horizontally_squashable = true
   local pgap = phead.add({ type = "empty-widget" })
   pgap.style.horizontally_stretchable = true
   -- short notes from the Library (saved, loaded, ...) that fade after a few seconds
   local note = phead.add({ type = "label", name = "mp_note", caption = "" })
   note.style.maximal_width = 440
+  note.style.minimal_width = 0
+  note.style.horizontally_squashable = true
   note.style.right_margin = 8
   local save = phead.add({ type = "button", name = "mp_lib_save", caption = { "macroprocessor.lib-save" },
     tags = { mp_action = "lib_save" }, tooltip = { "macroprocessor.lib-save-tooltip" } })
@@ -968,6 +974,7 @@ function M.library_message(player, text, sticky)
   local note = el(player, "mp_note")
   if not note then return end
   note.caption = text or ""
+  note.tooltip = text or "" -- the whole note when it is cut short
   note.style.font_color = NOTE_COLOR
   note.tags = { ends = not sticky and game.tick + NOTE_TICKS or nil, sticky = sticky or nil }
 end
@@ -977,6 +984,7 @@ function M.clear_note(player, sticky_only)
   local note = el(player, "mp_note")
   if not note or (sticky_only and not note.tags.sticky) then return end
   note.caption = ""
+  note.tooltip = ""
   note.tags = {}
 end
 
