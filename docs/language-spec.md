@@ -512,7 +512,8 @@ The Debug pane on the right of the editor shows the live input and output signal
 their wire's colour, with the value in the corner and the name as the tooltip. While the program is paused or stopped on an error it also shows its variables
 (globals, plus the locals of each function call in progress), read-only. Its Cost section shows the
 program steps the processor runs per tick (out of the Instructions per tick setting) and the script
-time it takes per tick, averaged over the last second while the editor is open.
+time it takes per tick, averaged over the last second while the editor is open. Last, Owner names
+the player whose My programs the program's plain imports come from (6.5), or says "(none yet)".
 
 The `/macroprocessor-stats [ticks]` chat command times every processor for 300 ticks (or the given
 number, up to 18000) and lists the ten that run the most steps, with their time per tick and a map
@@ -580,10 +581,10 @@ from shared.hysteresis import (low,  # parentheses let the list run over several
 ```
 
 - A plain name is one of My programs of the processor's owner: the player who first compiled a
-  program with plain imports on it (pressed Run, Step or Reset, or built it from a blueprint).
+  program on it (pressed Run, Step or Reset, or built it from a blueprint).
   Ownership doesn't change after that. When a teammate edits the program and presses Run, its plain
   imports still come from the owner's programs, never the teammate's. Copy-paste and clones keep
-  the original's owner. The processor's tooltip (hover over it) names the owner. When the owner is
+  the original's owner. The Debug pane names the owner, at the bottom. When the owner is
   removed from the map, the processor has no owner and keeps running the copies it carries; the
   next player to compile it becomes its owner. `shared.name` is always the force's Shared
   library. A program of each kind with the same name are two different modules, and one never

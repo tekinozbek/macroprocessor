@@ -17,7 +17,7 @@
       when the program is compiled and kept with the processor: Reset, circuit resets, blueprints,
       copy-paste and undo use that copy, so a processor moves to a newer version only on Run with
       edited text or a deploy. Plain names come from the processor owner's programs, whoever
-      presses Run, and the processor's tooltip names its owner. Blueprints carry the text of a
+      presses Run, and the Debug pane names the owner. Blueprints carry the text of a
       player's own programs too. See help(import).
     - Save and deploy saves a library program and recompiles every processor on the force that
       imports it, restarting those whose code changed. Code that doesn't compile isn't deployed.

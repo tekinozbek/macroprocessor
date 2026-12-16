@@ -2826,7 +2826,7 @@ test("library: imported texts are kept once per map", function()
   end)
 end)
 
-test("library: the owner shows in the tooltip, and a removed owner leaves the carried copies", function()
+test("library: every processor has an owner, and a removed owner leaves the carried copies", function()
   with_control(function(h)
     local lib, api = h.lib, h.api()
     local a, b = h.player(1), h.player(2)
@@ -2834,32 +2834,62 @@ test("library: the owner shows in the tooltip, and a removed owner leaves the ca
     lib.save(lib.private(2), "helper", "def f():\n    return 'B'\n", "P2", 0)
     local prog = "import helper\nprint(helper.f())\nwait(100)\n"
     local p1 = h.build({ player_index = 1 })
-    eq(p1.entity.combinator_description, "")
+    eq(p1.import_owner, nil)
     api.set_source(p1.entity.unit_number, prog, 1)
-    eq(p1.entity.combinator_description, "Owner: P1\nPlain imports come from P1's My programs")
+    eq(p1.import_owner, 1)
     -- a teammate's Run doesn't change it
     b.text = prog .. "\n"
     h.click(b, "reset", p1)
-    eq(p1.entity.combinator_description, "Owner: P1\nPlain imports come from P1's My programs")
-    -- a program without plain imports has no owner, and a blueprint's old text is replaced
+    eq(p1.import_owner, 1)
+    -- a program without imports has an owner too
     local p2 = h.build({ player_index = 2, tags = { macroprocessor_source = "print(1)\n" } })
-    eq(p2.entity.combinator_description, "")
+    eq(p2.import_owner, 2)
     -- the owner leaves the map: no owner, and it keeps running A's copy
     h.remove_player(1)
     eq(p1.import_owner, nil)
-    eq(p1.entity.combinator_description, "")
     b.text = p1.source
     h.click(b, "reset", p1)
     eq(p1.vm.status, "running", p1.compile_error)
     eq(h.imported(p1, "helper"), "def f():\n    return 'A'\n")
     -- whoever compiles it next owns it
     eq(p1.import_owner, 2)
-    eq(p1.entity.combinator_description, "Owner: P2\nPlain imports come from P2's My programs")
-    -- and a mod update rewrites it from the stored owner
-    p1.entity.combinator_description = "stale"
-    h.configuration_changed()
-    eq(p1.entity.combinator_description, "Owner: P2\nPlain imports come from P2's My programs")
   end)
+end)
+
+test("debug pane: the owner comes last", function()
+  local gui = require("script.gui")
+  local saved = { game = _G.game, settings = _G.settings, defines = _G.defines, storage = _G.storage }
+  local ok, e = pcall(function()
+    _G.storage = {}
+    _G.game = { tick = 0, get_player = function(i) return i == 1 and { name = "Tekin" } or nil end }
+    _G.settings = { global = { ["macroprocessor-instructions-per-tick"] = { value = 1000 } } }
+    _G.defines = { wire_connector_id = { combinator_input_red = 1, combinator_input_green = 2 } }
+    local function pane()
+      local p = { children = {}, tags = {} }
+      function p.add(spec)
+        local el = { caption = spec.caption, style = {} }
+        p.children[#p.children + 1] = el
+        return el
+      end
+      function p.clear() p.children = {} end
+      return p
+    end
+    local entity = { valid = true, unit_number = 1, get_signals = function() return {} end }
+    local proc = { entity = entity, import_owner = 1 }
+    local p = pane()
+    gui.render_debug({ index = 1 }, p, proc)
+    eq(p.children[#p.children - 1].caption, "Owner")
+    eq(p.children[#p.children].caption, "Tekin")
+    proc.import_owner = nil
+    gui.render_debug({ index = 1 }, p, proc)
+    eq(p.children[#p.children].caption, "(none yet)")
+    proc.import_owner = 7 -- removed from the map
+    p.tags = {}
+    gui.render_debug({ index = 1 }, p, proc)
+    eq(p.children[#p.children].caption, "(none yet)")
+  end)
+  for k, v in pairs(saved) do _G[k] = v end
+  if not ok then error(e, 0) end
 end)
 
 print(string.format("%d passed, %d failed", passed, failed))

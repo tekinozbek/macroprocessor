@@ -10,7 +10,8 @@
 --   import_ids = { [name] = id }|nil, -- library programs the program imported (compiled in), their
 --                               texts in storage.import_texts[id] (once per map; see imports_of):
 --                               "name" from import_owner's own programs, "shared.name" from the force's
---   import_owner = player index|nil, -- whose own programs its plain imports are (set when it has any)
+--   import_owner = player index|nil, -- the owner: whose own programs its plain imports are (the first
+--                               player to compile a program on it; shown in the Debug pane)
 --   lib_private = true|nil, lib_owner = player index|nil, -- lib_name is that player's own program
 --                               (else the force's Shared library)
 --   import_error = string|nil,  -- a library save its program didn't compile with (still runs the old code)
@@ -232,18 +233,6 @@ local function carried(proc_or_imports, force_index, owner)
   return from_saved(imports, from_library(force_index, owner))
 end
 
--- The owner (whose My programs its plain imports come from) in the processor's
--- hover tooltip: the combinator description, which the mod's own editor replaces,
--- so players never write it. Empty for a processor without an owner.
-local function show_owner(proc)
-  local entity = proc.entity
-  if not (entity and entity.valid) then return end
-  local player = proc.import_owner and game.get_player(proc.import_owner)
-  local text = player and ("Owner: " .. player.name .. "\nPlain imports come from " .. player.name
-    .. "'s My programs") or ""
-  if entity.combinator_description ~= text then entity.combinator_description = text end
-end
-
 -- The console is kept across Run / Stop / compile errors; only cls() or the
 -- Clear output button empties it.
 -- run = false loads the program stopped (restoring a stopped processor).
@@ -259,11 +248,8 @@ local function start_program(proc, source, run, owner, modules)
   local prog, err = compile(source, { modules = modules or from_library(force_of(proc), owner) })
   if prog then -- (a failed compile keeps the texts it carried, for the next try)
     set_imports(proc, prog.imports)
-    proc.import_owner = nil
-    for key in pairs(prog.imports or {}) do
-      if not shared_name(key) then proc.import_owner = owner end
-    end
-    show_owner(proc)
+    -- every processor has an owner once someone compiles a program on it, imports or not
+    proc.import_owner = owner or proc.import_owner
   end
   if not prog then
     proc.vm = nil
@@ -524,7 +510,6 @@ local function on_built(event)
     start_program(proc, source, not stopped, owner, carried(imports, entity.force.index, owner))
   end
   if type(lib) == "string" then proc.lib_name = lib end -- checked against the library when opened
-  show_owner(proc) -- (a blueprint copies the description: replace it)
 end
 
 local function on_destroyed(event)
@@ -607,10 +592,7 @@ local function on_player_removed(event)
   library.forget_player(i)
   for _, proc in pairs(storage.processors) do
     -- no owner now: the carried copies are used, and the next player to compile it owns it
-    if proc.import_owner == i then
-      proc.import_owner = nil
-      show_owner(proc)
-    end
+    if proc.import_owner == i then proc.import_owner = nil end
     if proc.lib_private and proc.lib_owner == i then proc.lib_name, proc.lib_private, proc.lib_owner = nil, nil, nil end
   end
   for _, key in ipairs({ "editor_prev", "console_follow", "pending_scroll", "pending_editor_scroll" }) do
@@ -885,6 +867,11 @@ local function on_gui_opened(event)
   if not (entity and entity.valid and entity.name == MAIN) then return end
   local player = game.get_player(event.player_index)
   local proc = storage.processors[entity.unit_number] or register(entity)
+  -- a development build wrote the owner into the description: drop that text
+  local desc = entity.combinator_description
+  if type(desc) == "string" and desc:find("^Owner: .*\nPlain imports come from ") then
+    entity.combinator_description = ""
+  end
   gui.open(player, entity.unit_number, proc)
   -- the library program it is linked to: header and highlight (dropped if it is gone). Another
   -- player's own program isn't shown to this player, but the link stays.
@@ -1361,7 +1348,6 @@ script.on_configuration_changed(function()
     local lines = not storage.stamps_marked and gui.console_lines(proc)
     if lines then vm_mod.mark_old_stamps(lines) end
     recompile_after_update(proc)
-    show_owner(proc)
   end
   sweep_import_texts()
   storage.stamps_marked = true -- once: later "[5] ..." lines are printed text

@@ -571,6 +571,10 @@ function M.render_debug(player, pane, proc)
     out[#out + 1] = { "line", string.format("memory: %d of %d items", math.min(vm.mem, vm_mod.MAX_MEMORY + 1),
       vm_mod.MAX_MEMORY) }
   end
+  -- whose My programs its plain imports come from (control.lua, proc.import_owner)
+  out[#out + 1] = { "h", "Owner" }
+  local owner = proc.import_owner and game.get_player(proc.import_owner)
+  out[#out + 1] = { "line", owner and owner.name or "(none yet)" }
   -- redraw only when something changed
   local parts = {}
   for _, e in ipairs(out) do
