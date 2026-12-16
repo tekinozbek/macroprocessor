@@ -2892,5 +2892,23 @@ test("debug pane: the owner comes last", function()
   if not ok then error(e, 0) end
 end)
 
+test("locale: plurals use Factorio's __plural_for_parameter__N__{...}__ form", function()
+  local n = 0
+  for line in io.lines("locale/en/locale.cfg") do
+    local rest = line
+    while true do
+      local s = rest:find("__plural", 1, true)
+      if not s then break end
+      local num, body, e = rest:match("^__plural_for_parameter__(%d+)__(%b{})__()", s)
+      assert(num, "malformed plural: " .. line)
+      assert(body:find("rest=", 1, true), "plural without rest=: " .. line)
+      assert(line:find("__" .. num .. "__", 1, true), "plural for a parameter the line doesn't use: " .. line)
+      n = n + 1
+      rest = rest:sub(e)
+    end
+  end
+  assert(n > 0)
+end)
+
 print(string.format("%d passed, %d failed", passed, failed))
 if failed > 0 then os.exit(1) end
