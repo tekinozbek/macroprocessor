@@ -20,6 +20,7 @@
 --   {k="for", target, iter, body} {k="def", name, params={{name, default}...}, body}
 
 local lexer = require("script.lexer")
+local text = require("script.text")
 local err = lexer.err
 
 local M = {}
@@ -48,7 +49,7 @@ local function relocate(n, t, seen)
 end
 
 local function parse_sub(src, t)
-  src = src:match("^%s*(.-)%s*$")
+  src = text.trim(src)
   local ok, res = pcall(function() return M.parse(lexer.tokenize(src), true) end)
   if not ok then
     if type(res) == "table" and res.compile_error then
@@ -105,12 +106,14 @@ function M.fstring_parts(s, t)
       if not stop then err(t.line, t.col, "f-string: expecting '}'") end
       local src = s:sub(i + 1, j - 1)
       local self_doc
-      local before = src:match("^(.-)=%s*$")
+      -- f"{x=}": the expression, then "=" and optional spaces (a linear scan, see script/text.lua)
+      local trimmed = text.rtrim(src)
+      local before = trimmed:sub(-1) == "=" and trimmed:sub(1, -2) or nil
       if before and not before:match("[=!<>]$") then
         self_doc = src
         src = before
       end
-      if src:match("^%s*$") then err(t.line, t.col, "f-string: empty expression not allowed") end
+      if not src:find("%S") then err(t.line, t.col, "f-string: empty expression not allowed") end
       local part = { e = parse_sub(src, t) }
       i = j
       if stop == "!" then

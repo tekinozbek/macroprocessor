@@ -6,6 +6,8 @@
 
 local V = require("script.values")
 local int32 = require("script.int32")
+local text = require("script.text")
+local help = require("script.help")
 
 local M = {}
 
@@ -63,10 +65,66 @@ end
 
 -- sort helper: stable merge sort with a comparison that can fail
 -- With keys, arr holds indices into keys and those are compared.
+--
+-- Every comparison in the merge sort is charged as work (V.touch), so one sort can't
+-- run past MAX_OPS. Sorts of plain ints or strings, and sorts by int keys, use
+-- table.sort instead: it compares in C, about ten times faster, and needs no Lua
+-- comparison function.
+local TIE = 131072 -- 2^17 > MAX_LEN: an int key and a position packed into one exact number
+local SORT_COMPARE = 4 -- work units per comparison in the merge sort (about 1 microsecond)
+
+local function sort_fast(arr, n, reverse, keys)
+  local t = {}
+  if keys then
+    -- int keys: sort key * TIE + position, which keeps equal keys in their order (stable)
+    for i = 1, n do
+      local k = keys[arr[i]]
+      if type(k) ~= "number" or k ~= floor(k) or k >= 2147483648 or k < -2147483648 then return false end
+      t[i] = k * TIE + (reverse and (n - i) or (i - 1))
+    end
+    table.sort(t)
+    local items = {}
+    for i = 1, n do items[i] = arr[i] end
+    for i = 1, n do
+      local e = reverse and t[n - i + 1] or t[i]
+      local pos = e % TIE
+      arr[i] = items[reverse and (n - pos) or (pos + 1)]
+    end
+    return true
+  end
+  -- plain values: all ints, all floats (no NaN) or all strings. Equal ones can't be told
+  -- apart, so stability doesn't matter.
+  local first = arr[1]
+  local ty = type(first)
+  local floats = ty == "table" and first.t == "float"
+  if ty ~= "number" and ty ~= "string" and not floats then return false end
+  for i = 1, n do
+    local v = arr[i]
+    if floats then
+      -- NaN breaks table.sort; -0.0 and 0.0 compare equal but print differently
+      if type(v) ~= "table" or v.t ~= "float" or v.v ~= v.v or (v.v == 0 and 1 / v.v < 0) then return false end
+      t[i] = v.v
+    elseif type(v) ~= ty then
+      return false
+    else
+      t[i] = v
+    end
+  end
+  table.sort(t)
+  for i = 1, n do
+    local v = reverse and t[n - i + 1] or t[i]
+    arr[i] = floats and { t = "float", v = v } or v
+  end
+  return true
+end
+
 local function sort_values(arr, n, reverse, keys)
+  if n < 2 then return nil end
+  if sort_fast(arr, n, reverse, keys) then return nil end
   local err
   local function lt(a, b)
     if err then return false end
+    V.touch(SORT_COMPARE)
     if keys then a, b = keys[a], keys[b] end
     local r, e = V.compare("<", a, b)
     if r == nil then err = e return false end
@@ -401,7 +459,7 @@ FUNCS.dict = function(ctx, args, nargs, kw)
   if x ~= nil then
     local t = typename(x)
     if t == "dict" then
-      for _, en in ipairs(x.order) do V.dict_set(d, x.keys[en], x.vals[en]) end
+      d = V.copy_keyed(x)
       ctx.cost = ctx.cost + floor(x.n / 4)
     elseif t == "signals" then
       for _, k in ipairs(V.sorted_keys(x.v)) do V.dict_set(d, ctx.name_of(k, x.s[k]), x.v[k]) end
@@ -636,9 +694,12 @@ FUNCS._repl = function(ctx, args, nargs)
   return V.none()
 end
 
--- prints without the [tick] prefix (help text)
-FUNCS._print_raw = function(ctx, args, nargs)
-  for line in (V.str(args[1]) .. "\n"):gmatch("([^\n]*)\n") do ctx.print_raw(line) end
+-- help(topic): prints the help text without the time stamp. The compiler pushes the
+-- topic (None for help()); the text is looked up here, so it isn't part of the bytecode.
+FUNCS._help = function(ctx, args, nargs)
+  local topic = args[1]
+  if type(topic) ~= "string" then topic = nil end
+  for line in (help.get(topic) .. "\n"):gmatch("([^\n]*)\n") do ctx.print_raw(line) end
   return V.none()
 end
 
@@ -1181,8 +1242,7 @@ METHODS.dict.clear = function(ctx, self)
 end
 
 METHODS.dict.copy = function(ctx, self)
-  local r = V.new_dict()
-  for _, en in ipairs(self.order) do V.dict_set(r, self.keys[en], self.vals[en]) end
+  local r = V.copy_keyed(self)
   ctx.cost = ctx.cost + floor(self.n / 4)
   return r
 end
@@ -1227,8 +1287,7 @@ METHODS.set.clear = function(ctx, self)
 end
 
 METHODS.set.copy = function(ctx, self)
-  local r = V.new_set()
-  for _, en in ipairs(self.order) do V.set_add(r, self.keys[en]) end
+  local r = V.copy_keyed(self)
   ctx.cost = ctx.cost + floor(self.n / 4)
   return r
 end
@@ -1259,7 +1318,10 @@ end
 
 METHODS.str.upper = function(ctx, self) return self:upper() end
 METHODS.str.lower = function(ctx, self) return self:lower() end
-METHODS.str.strip = function(ctx, self) return (self:gsub("^%s+", ""):gsub("%s+$", "")) end
+METHODS.str.strip = function(ctx, self)
+  V.touch(floor(#self / 16))
+  return text.trim(self)
+end
 
 METHODS.str.split = function(ctx, self, args, nargs)
   local e = argn("split", nargs, 0, 1)

@@ -58,9 +58,11 @@ local function write_wire(proc, output, values, out_signals)
     } end
   end
   local ok, e = pcall(function() section.filters = filters end)
-  if not ok and proc.vm then
-    proc.vm.status = "error"
-    proc.vm.error = "could not set outputs: " .. tostring(e)
+  local vm = proc.vm
+  if not ok and vm and vm.status ~= "error" then
+    vm.status = "error"
+    vm.error = "could not set outputs: " .. tostring(e)
+    vm_mod.log(vm, vm_mod.stamp(game.tick) .. " error: " .. vm.error)
   end
   return #filters
 end
@@ -94,8 +96,8 @@ end
 -- Program control
 ---------------------------------------------------------------------------
 
-local function compile(source)
-  return compiler.compile(source or "", signals.resolve)
+local function compile(source, opts)
+  return compiler.compile(source or "", signals.resolve, opts)
 end
 
 -- The console is kept across Run / Stop / compile errors; only cls() or the
@@ -202,6 +204,9 @@ local function recompile_after_update(proc)
   proc.compile_error = nil
   local vm = proc.vm
   if vm and vm.version == prog.version and deep_equal(vm.code, prog.code) and deep_equal(vm.consts, prog.consts) then
+    -- same bytecode: keep running, but take the new line numbers and names (errors and the
+    -- Debug pane use them)
+    vm.lines, vm.functions, vm.var_names, vm.main_end = prog.lines, prog.functions, prog.var_names, prog.main_end
     return
   end
   local was_running = vm and not vm.paused and (vm.status == "running" or vm.status == "waiting")
@@ -404,7 +409,7 @@ end
 local function on_player_removed(event)
   local i = event.player_index
   storage.open_guis[i] = nil
-  for _, key in ipairs({ "editor_prev", "console_follow", "pending_scroll" }) do
+  for _, key in ipairs({ "editor_prev", "console_follow", "pending_scroll", "pending_editor_scroll" }) do
     if storage[key] then storage[key][i] = nil end
   end
 end
@@ -516,7 +521,18 @@ end
 
 local function restart_by_circuit(proc, what)
   local draft = proc.draft -- keep unsaved editor text
-  start_program(proc, proc.source, false)
+  local vm = proc.vm
+  if vm then
+    -- proc.vm was compiled from proc.source: a fresh VM of it, without compiling again
+    -- (a pulsing reset signal would otherwise recompile on every pulse)
+    local fresh = vm_mod.new(program_of(vm))
+    fresh.log = vm.log
+    fresh.status, fresh.stopped = "halted", true
+    proc.vm = fresh
+    clear_outputs(proc)
+  else
+    start_program(proc, proc.source, false)
+  end
   proc.draft = draft
   if proc.vm then
     proc.vm.status = "running"
@@ -640,7 +656,11 @@ local function on_tick(event)
     for player_index, unit in pairs(storage.open_guis) do
       local player = game.get_player(player_index)
       local proc = storage.processors[unit]
-      if player and proc then gui.refresh(player, proc) end
+      if player and proc then
+        -- a GUI problem must not stop the game: log it and carry on
+        local ok, e = pcall(gui.refresh, player, proc)
+        if not ok then log("macroprocessor: editor refresh failed: " .. tostring(e)) end
+      end
     end
   end
 end
@@ -687,7 +707,7 @@ local function run_console(proc, line)
   local first = line:match("^%s*([%a_][%w_]*)")
   local prog, err
   if not (first and NO_WRAP[first]) then
-    prog = compile("_repl(" .. line .. ")")
+    prog = compile("_repl(" .. line .. ")", { repl = true })
   end
   if not prog then prog, err = compile(line) end
   if not prog then
@@ -971,8 +991,12 @@ script.on_init(function()
 end)
 script.on_configuration_changed(function()
   init_storage()
-  -- editors saved open were built by the old version: close them so they reopen with the new layout
-  for _, player in pairs(game.players) do gui.close(player) end
+  -- editors saved open were built by the old version: close them so they reopen with the new
+  -- layout, keeping text that was neither run nor saved
+  for _, player in pairs(game.players) do
+    pcall(save_draft, player)
+    gui.close(player)
+  end
   for _, proc in pairs(storage.processors) do
     ensure_outputs(proc)
     local lines = not storage.stamps_marked and gui.console_lines(proc)
@@ -997,6 +1021,15 @@ script.on_event(defines.events.on_player_mined_entity, on_mined, filter)
 script.on_event(defines.events.on_robot_mined_entity, on_mined, filter)
 script.on_event(defines.events.on_space_platform_mined_entity, on_mined)
 script.on_event(defines.events.on_player_removed, on_player_removed)
+-- A player who leaves with an editor open: close it (keeping the text), so the editor isn't
+-- refreshed and its processor timed while nobody looks.
+script.on_event(defines.events.on_player_left_game, function(event)
+  local player = game.get_player(event.player_index)
+  if player and storage.open_guis[player.index] then
+    save_draft(player)
+    gui.close(player)
+  end
+end)
 script.on_event(defines.events.on_undo_applied, on_undo_applied)
 script.on_event(defines.events.on_object_destroyed, on_destroyed)
 script.on_event(defines.events.on_entity_settings_pasted, on_settings_pasted)
@@ -1051,6 +1084,7 @@ remote.add_interface("macroprocessor", {
   set_source = function(unit, source)
     local proc = storage.processors[unit]
     if not proc then return "no macroprocessor " .. tostring(unit) end
+    if type(source) ~= "string" then return "source must be a string, got " .. type(source) end
     start_program(proc, source)
     for player_index, u in pairs(storage.open_guis) do -- open editors show the new text
       local player = u == unit and game.get_player(player_index)
@@ -1086,7 +1120,7 @@ remote.add_interface("macroprocessor", {
   end,
   console = function(unit, line)
     local proc = storage.processors[unit]
-    if not proc then return end
+    if not proc or type(line) ~= "string" then return end
     local ok, e = pcall(run_console, proc, line)
     if not ok then vm_mod.append(gui.console_lines(proc), "internal error: " .. tostring(e)) end
   end,

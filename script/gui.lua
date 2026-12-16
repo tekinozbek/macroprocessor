@@ -3,10 +3,12 @@
 -- Open editors: storage.open_guis[player_index] = unit_number
 
 local vm_mod = require("script.vm")
+local compiler = require("script.compiler")
 local signals = require("script.signals")
 local library = require("script.library")
 local V = require("script.values")
 local cost = require("script.cost")
+local text_util = require("script.text")
 local M = {}
 
 local FRAME = "macroprocessor_editor"
@@ -119,10 +121,16 @@ function M.open(player, unit, proc)
     btn.style.size = 32
     btn.style.padding = 3
   end
-  local status = row.add({ type = "label", name = "mp_status" })
-  status.style.left_margin = 8
+  -- the state (coloured, rich text) and its detail (an error message, plain text)
+  local sbox = row.add({ type = "flow", direction = "vertical" })
+  sbox.style.left_margin = 8
+  sbox.style.vertical_spacing = 0
+  local status = sbox.add({ type = "label", name = "mp_status" })
   status.style.single_line = false
   status.style.maximal_width = 540
+  local detail = sbox.add({ type = "label", name = "mp_status_detail", style = "macroprocessor_status_detail" })
+  detail.style.maximal_width = 540
+  detail.visible = false
 
   local head = inner.add({ type = "flow", direction = "horizontal" })
   head.style.vertical_align = "center"
@@ -230,6 +238,7 @@ function M.fit_code(code, gutter, proc)
   code.style.width = w
   local labels = gutter.children
   local bps = proc and proc.breakpoints or {}
+  n = math.min(n, compiler.MAX_LINES) -- longer text doesn't compile; no numbers for it either
   for i = #labels + 1, n do
     local l = gutter.add({ type = "label", style = "macroprocessor_gutter_label" })
     l.style.width = GUTTER_WIDTH - 6
@@ -347,9 +356,11 @@ function M.refresh_buttons(player, proc)
   end
 end
 
+-- Returns the state as rich text, and the detail as plain text (or nil): an error
+-- message can quote the program's own strings, which mustn't be drawn as rich text.
 function M.status_text(proc)
   if proc.compile_error then
-    return "[color=red]Compile error: " .. proc.compile_error .. "[/color]"
+    return "[color=red]Compile error:[/color]", proc.compile_error
   end
   local vm = proc.vm
   if not vm then return "No program yet. Write some code and press Run." end
@@ -381,7 +392,7 @@ function M.status_text(proc)
   elseif s == "halted" then
     text = vm.stopped and "Stopped" or "[color=green]Finished[/color]"
   elseif s == "error" then
-    text = "[color=red]Error: " .. tostring(vm.error) .. "[/color]"
+    return "[color=red]Error:[/color]", tostring(vm.error)
   else
     text = s
   end
@@ -394,8 +405,13 @@ end
 function M.refresh(player, proc)
   local frame = M.get_frame(player)
   if not frame then return end
-  local status = find(frame, "mp_status")
-  if status then status.caption = M.status_text(proc) end
+  local status, detail = find(frame, "mp_status"), find(frame, "mp_status_detail")
+  local text, more = M.status_text(proc)
+  if status then status.caption = text end
+  if detail then
+    detail.caption = more or ""
+    detail.visible = more ~= nil
+  end
   M.refresh_buttons(player, proc)
   M.refresh_title(player)
   M.fade_note(player)
@@ -532,6 +548,10 @@ function M.render_debug(player, pane, proc)
     out[#out + 1] = { "time", "" }
   else
     out[#out + 1] = { "line", "measuring..." }
+  end
+  if vm and vm.mem then -- last counted at a memory check (script/vm.lua)
+    out[#out + 1] = { "line", string.format("memory: %d of %d items", math.min(vm.mem, vm_mod.MAX_MEMORY + 1),
+      vm_mod.MAX_MEMORY) }
   end
   -- redraw only when something changed
   local parts = {}
@@ -724,7 +744,7 @@ function M.edit_assist(old, new)
     while line_start > 0 and new:byte(line_start) ~= 10 do line_start = line_start - 1 end
     local prev_line = new:sub(line_start + 1, pre)
     local indent = prev_line:match("^ *")
-    local code = prev_line:gsub("#.*$", ""):gsub("%s+$", "")
+    local code = text_util.rtrim((prev_line:gsub("#.*$", "")))
     if code:sub(-1) == ":" then indent = indent .. INDENT end
     if indent == "" then return nil end
     return new:sub(1, pre + 1) .. indent .. new:sub(pre + 2), pre + 1 + #indent
@@ -749,6 +769,12 @@ function M.on_text_changed(player, element)
   storage.editor_prev = storage.editor_prev or {}
   local old = storage.editor_prev[player.index] or ""
   local new = element.text
+  if #new > compiler.MAX_SOURCE then
+    -- a program can't be longer than this, and every edit below scans the whole text
+    new = new:sub(1, compiler.MAX_SOURCE)
+    element.text = new
+    M.library_message(player, { "macroprocessor.editor-too-long", compiler.MAX_SOURCE })
+  end
   local text, caret
   local assist = player.mod_settings["macroprocessor-editor-assist"]
   if not assist or assist.value then text, caret = M.edit_assist(old, new) end

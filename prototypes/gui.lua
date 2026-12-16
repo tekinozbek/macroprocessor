@@ -96,13 +96,24 @@ styles.macroprocessor_debug_pane = {
   vertical_flow_style = { type = "vertical_flow_style", vertical_spacing = 0 },
 }
 
--- Debug pane lines: like console lines, with signal icons
+-- Debug pane lines. They show the program's own values, so rich text is off: a string
+-- such as "[img=...]" in a variable is shown as typed.
 styles.macroprocessor_debug_line = {
   type = "label_style",
   parent = "label",
-  rich_text_setting = "enabled",
+  rich_text_setting = "disabled",
   single_line = false,
   width = 200 - 16 - 8 - 12, -- the Debug pane's width, less its padding and scroll bar
+}
+
+-- The status line's detail: an error message, which can quote the program's text, so
+-- rich text is off (the coloured state before it is a separate label).
+styles.macroprocessor_status_detail = {
+  type = "label_style",
+  parent = "label",
+  rich_text_setting = "disabled",
+  single_line = false,
+  font_color = { 255, 90, 80 },
 }
 
 styles.macroprocessor_console_textfield = {

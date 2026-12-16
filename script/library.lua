@@ -4,6 +4,8 @@
 --
 -- storage.library[force_index] = { [name] = { source = string, by = string, tick = int } }
 
+local text = require("script.text")
+
 local M = {}
 
 M.MAX_NAME = 40
@@ -27,9 +29,11 @@ end
 
 -- Trimmed, length-checked name, or nil, error.
 function M.clean_name(name)
-  name = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("[\r\n\t]", " ")
+  name = text.trim(tostring(name or "")):gsub("[\r\n\t]", " ")
   if name == "" then return nil, { "macroprocessor.lib-err-no-name" } end
   if #name > M.MAX_NAME then return nil, { "macroprocessor.lib-err-too-long", M.MAX_NAME } end
+  -- names are shown in labels, where [img=...] and the like would be drawn as rich text
+  if name:find("[%[%]]") then return nil, { "macroprocessor.lib-err-brackets" } end
   return name
 end
 

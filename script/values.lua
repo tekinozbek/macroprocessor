@@ -15,6 +15,7 @@
 --   iterator { t = "iter", ... }
 
 local int32 = require("script.int32")
+local text = require("script.text")
 
 local M = {}
 
@@ -29,6 +30,7 @@ M.MAX_OPS = 250000
 M.MAX_STR = 100000   -- longest string a program can build
 M.MAX_LEN = 100000   -- most items in a list / tuple
 M.MAX_DEPTH = 100    -- nesting depth for comparing / printing / hashing
+M.TUPLE_KEY_WORK = 8 -- work per element of a tuple used as a dict key or set item (see enc)
 
 local function throw(msg) error({ vm_error = msg }, 0) end
 M.throw = throw
@@ -343,15 +345,21 @@ local function enc(k, depth)
   if t == "tuple" then
     depth = (depth or 0) + 1
     if depth > M.MAX_DEPTH then return nil, "tuple nested too deeply to use as a key" end
-    touch(k.n)
-    local parts = {}
+    -- building and interning the key string costs about ten times a plain element's
+    -- work (a 2-tuple takes about 3 microseconds), so it is charged as 8 per element
+    touch(M.TUPLE_KEY_WORK * k.n)
+    local parts, m = { "t" }, 1
     for i = 1, k.n do
-      local e, err = enc(k[i], depth)
+      local x = k[i]
+      local e, err
+      if type(x) == "number" then e = x else e, err = enc(x, depth) end
       if e == nil then return nil, err end
-      e = type(e) == "number" and ("i" .. string.format("%d", e)) or e
-      parts[i] = #e .. ":" .. e
+      -- (+ 0 turns -0.0 into 0, so (0,) and (-0.0,) are the same key, as in Python)
+      if type(e) == "number" then e = "i" .. (e + 0) end
+      parts[m + 1], parts[m + 2], parts[m + 3] = #e, ":", e
+      m = m + 3
     end
-    return "t" .. table.concat(parts)
+    return table.concat(parts)
   end
   return nil, "unhashable type: '" .. typename(k) .. "'"
 end
@@ -364,6 +372,7 @@ function M.new_set() return { t = "set", n = 0, keys = {}, order = {} } end
 function M.dict_set(d, k, v)
   local e, err = enc(k)
   if e == nil then return nil, err end
+  touch(1)
   if d.keys[e] == nil then
     d.n = d.n + 1
     d.order[#d.order + 1] = e
@@ -371,6 +380,20 @@ function M.dict_set(d, k, v)
   end
   d.vals[e] = v
   return true
+end
+
+-- A copy of a dict or set, reusing its encoded keys (no hashing again).
+function M.copy_keyed(x)
+  touch(x.n)
+  local keys, order = {}, {}
+  for i, e in ipairs(x.order) do order[i] = e; keys[e] = x.keys[e] end
+  local r = { t = x.t, n = x.n, keys = keys, order = order }
+  if x.vals then
+    local vals = {}
+    for _, e in ipairs(x.order) do vals[e] = x.vals[e] end
+    r.vals = vals
+  end
+  return r
 end
 
 -- Returns value, or nil (missing) / nil, error.
@@ -402,6 +425,7 @@ end
 function M.set_add(s, k)
   local e, err = enc(k)
   if e == nil then return nil, err end
+  touch(1)
   if s.keys[e] == nil then
     s.keys[e] = k
     s.n = s.n + 1
@@ -462,7 +486,7 @@ function M.to_int(x)
   if intlike(x) then return num(x) end
   if is_float(x) then return trunc(x.v) end
   if type(x) == "string" then
-    local s = x:gsub("_", ""):match("^%s*(.-)%s*$")
+    local s = text.trim((x:gsub("_", "")))
     local v = tonumber(s, 10)
     if s:match("^[+-]?%d+$") and v then return wrap(v) end
     return nil, "invalid literal for int(): " .. repr(x)
@@ -473,7 +497,7 @@ end
 function M.to_float(x)
   if is_numeric(x) then return F(num(x)) end
   if type(x) == "string" then
-    local s = x:match("^%s*(.-)%s*$"):lower()
+    local s = text.trim(x):lower()
     if s == "inf" or s == "+inf" then return F(math.huge) end
     if s == "-inf" then return F(-math.huge) end
     if s == "nan" then return F(0 / 0) end

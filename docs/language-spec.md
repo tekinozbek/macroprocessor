@@ -47,10 +47,19 @@ Size limits:
 - Call depth is 200.
 - Nesting depth is 100 for comparing, printing and hashing. Cycles print as `[...]`.
 - `str()`/`repr()` output is cut at 100 000 characters, and console lines at 2 000.
+- A program's source is at most 65 536 characters and 5 000 lines.
+- All the values a program holds together (its variables, call frames and handlers) come to at most
+  1 000 000 items: one per list or tuple item, dict entry, set item or wire signal, one per float,
+  and one per 16 characters of a string. An object that several names refer to counts once. The
+  processor counts every so often, and past the limit the program stops with "out of memory".
 
-Work on big values (copying, comparing, printing, joining, whole-wire operations) costs extra steps,
-about one per 4 elements or 64 characters. If a single step would do more than 250 000 elements of
-work, the program stops with "operation too large".
+Work on big values (copying, comparing, printing, joining, sorting, whole-wire operations) costs
+extra steps, about one per 4 elements or 64 characters. A tuple used as a dict key or set item
+costs 2 steps per element, and a sort by comparison (of lists, tuples, mixed types, or by string
+or float keys) 1 step per comparison. Sorting plain ints, floats or strings, or by int keys, is
+cheaper. If a single step would do more than 250 000 elements of work, the program stops with
+"operation too large": for example `sorted()` of tens of thousands of lists, or `set()` of more
+than about 15 000 pairs in one call (adding them one by one works).
 
 Printing a wire (`print(input.red)`) shows it like a dict, sorted by type and then name:
 `{'iron-plate': 50, 'signal-A': 7}`.

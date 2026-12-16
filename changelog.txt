@@ -9,8 +9,31 @@ Date: 2026-12-15
   Changes:
     - The editor and console are a little wider, so 80 columns of code fit even with the scroll bar.
     - Every help() page fits in 80 columns.
+    - Programs are limited to 65,536 characters and 5,000 lines. The editor cuts longer pasted text.
+    - A program whose values come to more than 1,000,000 items (list items, dict entries, floats,
+      16 characters of text each) stops with "out of memory", so it can't grow the save without end.
+      The Debug pane's Cost section shows the last count.
+    - Sorting by comparison costs 1 step per comparison, and a tuple used as a dict key or set item
+      2 steps per element, as they take that much time. Sorting plain ints, floats or strings, or by
+      int keys, is much faster.
+    - An error message is shown under the status as plain text, and the Debug pane shows values as
+      plain text, so a string such as "[img=item/coal]" is no longer drawn as an icon.
+    - Library program names can't contain [ or ].
+    - help() looks up its text when it runs, so programs that call it no longer restart when the help
+      text changes in a mod update.
+    - A Macroprocessor reset or started by circuit no longer compiles its program again.
+    - An editor is closed when its player leaves a multiplayer game, keeping its unsaved text.
   Bugfixes:
     - A program that no longer compiles after a mod update keeps its console history.
+    - strip(), int() and float() on a long string with many spaces, and compiling an f-string with
+      many spaces, could freeze the game for seconds or minutes.
+    - A printed line made to look like a console time stamp with a huge tick could stop the game with
+      a script error while the editor was open.
+    - sorted() and set() of up to 100,000 items could stall the game for up to a second in one tick.
+    - Editors open when the game or a mod was updated lost the text that was neither run nor saved.
+    - A failure to write the outputs now says why in the console.
+    - Internal functions (_join, _repl, _help) could be called from programs.
+    - After a mod update that kept a program running, errors could show old line numbers.
 ---------------------------------------------------------------------------------------------------
 Version: 1.2.0
 Date: 2026-12-15

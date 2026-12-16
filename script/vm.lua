@@ -82,8 +82,15 @@ function M.stamp(tick)
   return M.STAMP .. "[" .. tick .. "]"
 end
 
+-- The marker bytes start only the lines the mod writes: help() headings ("\1",
+-- see script/help.lua) and stamps. Text a program prints can't start with one.
+function M.plain(text)
+  return (text:gsub("^[\1\2]+", ""))
+end
+
 -- Elapsed game time at 60 ticks per second: "[HH:MM:SS]", hours unbounded.
 function M.game_time(tick)
+  if not (tick >= 0 and tick < 2 ^ 53) then tick = 0 end -- string.format("%d") refuses huge numbers
   local s = math.floor(tick / 60)
   return string.format("[%02d:%02d:%02d]", math.floor(s / 3600), math.floor(s / 60) % 60, s % 60)
 end
@@ -100,7 +107,7 @@ function M.show_line(line, mode)
   if line:sub(1, 1) ~= M.STAMP then return line end
   if mode == "ticks" then return line:sub(2) end
   local tick, rest = line:match("^\2%[(%d+)%](.*)$")
-  if not tick then return line:sub(2) end
+  if not tick or #tick > 15 then return line:sub(2) end
   return M.game_time(tonumber(tick)) .. rest
 end
 
@@ -433,13 +440,21 @@ build_ctx = function(vm, host)
     if host.signal_name then return host.signal_name(key, sig) end
     return V.short_signal(key)
   end
+  -- Adds text to the last console line. A line that doesn't start with a marker
+  -- byte is the program's own text, and stays without one (see M.plain).
+  local function continue_line(log, text)
+    local last = log[#log]
+    local line = last .. text
+    if not last:find("^[\1\2]") then line = M.plain(line) end
+    if #line > M.MAX_LINE then line = line:sub(1, M.MAX_LINE) .. "..." end
+    log[#log] = line
+    log.edits = (log.edits or 0) + 1 -- changed in place: the GUI redraws
+  end
   ctx.print = function(text, ending)
     -- print(..., end=""): the next print continues the same console line
     local log = vm.log
     if log.open and #log > 0 then
-      log[#log] = log[#log] .. text
-      if #log[#log] > M.MAX_LINE then log[#log] = log[#log]:sub(1, M.MAX_LINE) .. "..." end
-      log.edits = (log.edits or 0) + 1 -- changed in place: the GUI redraws
+      continue_line(log, text)
     else
       M.log(vm, M.stamp(host.tick()) .. " " .. text)
     end
@@ -448,11 +463,11 @@ build_ctx = function(vm, host)
       local lines = {}
       for l in (ending .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = l end
       -- text after the last newline in `end` starts the next line; no newline keeps it open
-      log[#log] = log[#log] .. lines[1]
-      log.edits = (log.edits or 0) + 1
-      for i = 2, #lines - 1 do M.append(log, lines[i]) end
+      continue_line(log, lines[1])
+      -- the lines after a newline in `end` are the program's text: no marker bytes at their start
+      for i = 2, #lines - 1 do M.append(log, M.plain(lines[i])) end
       if #lines == 1 then log.open = true
-      elseif lines[#lines] ~= "" then M.append(log, lines[#lines]); log.open = true end
+      elseif lines[#lines] ~= "" then M.append(log, M.plain(lines[#lines])); log.open = true end
     end
   end
   ctx.print_raw = function(text)
@@ -656,6 +671,80 @@ local expire_untils, wake_main -- below
 
 local run_inner
 
+-- Memory ----------------------------------------------------------------------
+--
+-- Each list, string and dict is capped, but a program could keep making more of them
+-- and grow the save without limit. Every so often (see check_memory) the VM counts the
+-- values its variables, stack, call frames and handlers hold, in "items": one per list
+-- or tuple item, dict entry, set item or wire signal, one per float, and one per 16
+-- characters of a string. Each object is counted once, however many names refer to it.
+-- Past MAX_MEMORY the program stops with an error. The count stops as soon as it passes
+-- the limit, and runs after at least max(MEMORY_CHECK_STEPS, last count) steps, so it
+-- costs at most about one item visited per step.
+M.MAX_MEMORY = 1000000
+M.MEMORY_CHECK_STEPS = 20000
+
+function M.memory(vm, limit)
+  limit = limit or M.MAX_MEMORY
+  local seen = {}
+  local todo, n = {}, 0
+  local units = 0
+  local function add(x)
+    local ty = type(x)
+    if ty == "table" then
+      if not seen[x] then seen[x] = true; n = n + 1; todo[n] = x end
+    elseif ty == "string" then
+      if #x >= 16 and not seen[x] then seen[x] = true; units = units + floor(#x / 16) end
+    end
+  end
+  add(vm.vars)
+  for i = 1, vm.sp do add(vm.stack[i]) end
+  for _, f in ipairs(vm.frames) do add(f.locals) end
+  add(vm.handlers)
+  add(vm.hq)
+  add(vm.hmain)
+  while n > 0 do
+    local t = todo[n]
+    todo[n] = nil
+    n = n - 1
+    local kind = t.t
+    if kind == "list" or kind == "tuple" then
+      units = units + t.n
+      for i = 1, t.n do add(t[i]) end
+    elseif kind == "dict" or kind == "set" then
+      units = units + t.n
+      for _, e in ipairs(t.order) do
+        add(t.keys[e])
+        if t.vals then add(t.vals[e]) end
+      end
+    elseif kind == "float" or kind == "none" or kind == "range" then
+      units = units + 1
+    elseif kind == "func" then
+      units = units + 1
+      if t.caps then add(t.caps) end
+    else -- wires ("vec"), iterators and the VM's own tables: every slot
+      for k, v in pairs(t) do
+        units = units + 1
+        add(k)
+        add(v)
+      end
+    end
+    if units > limit then return units end
+  end
+  return units
+end
+
+local function check_memory(vm, steps, host)
+  vm.mem_steps = (vm.mem_steps or 0) + steps
+  if vm.mem_steps < math.max(M.MEMORY_CHECK_STEPS, vm.mem or 0) then return end
+  vm.mem_steps = 0
+  vm.mem = M.memory(vm)
+  if vm.mem > M.MAX_MEMORY and vm.status ~= "error" then
+    fail(vm, vm.cur or vm.pc, "out of memory: the program's variables hold more than "
+      .. M.MAX_MEMORY .. " items (a list item, a dict entry, a float or 16 characters of text each)", host)
+  end
+end
+
 -- Runs up to `budget` instruction steps. Returns the number executed.
 -- Errors raised deep inside an operation (too much work, too deep nesting,
 -- or a Lua error) stop the program with a message instead of escaping.
@@ -680,6 +769,8 @@ function M.run(vm, host, budget)
       return budget
     end
     total = total + r
+    check_memory(vm, r, host)
+    if vm.status == "error" then break end
     -- the handler calls are done: the main program's wait is checked now and,
     -- if it fires, the program goes on with the steps that are left
     if not vm.resume_main then break end

@@ -1,16 +1,16 @@
 -- AST -> flat stack-machine code. See docs/language-spec.md section 7.
 --
--- compile(source, resolve_signal) returns a program table:
+-- compile(source, resolve_signal[, opts]) returns a program table:
 --   { version, code = {{op, a, b, c}, ...}, lines = {...}, consts = {...},
 --     var_names = {...}, functions = {{name, entry, nparams, nlocals, local_names}...} }
 -- or nil, "line:col: message".
 --
 -- resolve_signal(str) -> key, SignalID   or   nil, error message
 -- consts[i] = { key = "item:iron-plate@normal", signal = SignalID }
+-- opts.repl: the console's line, which may call the internal _repl().
 
 local lexer = require("script.lexer")
 local parser = require("script.parser")
-local help = require("script.help")
 local builtins = require("script.builtins")
 local err = lexer.err
 
@@ -19,6 +19,9 @@ local M = {}
 M.VERSION = 4
 
 M.MAX_ARGS = 32
+-- Longest program: compiling, blueprints and the editor all scale with its size.
+M.MAX_SOURCE = 65536
+M.MAX_LINES = 5000
 
 -- compile-time handled builtins
 local SPECIAL = { wait = true, halt = true, help = true, clear = true }
@@ -43,8 +46,10 @@ for name in pairs(ON_EVENTS) do SOFT[name] = true end
 
 local RESERVED = { input = true, output = true, math = true }
 
+-- Builtins whose names start with "_" (_join, _repl, _help) are internal: the
+-- compiler emits them, and programs can't call them or see them as builtins.
 local function is_builtin(name)
-  if SOFT[name] then return false end
+  if SOFT[name] or name:find("^_") then return false end
   return SPECIAL[name] or builtins.FUNCS[name] ~= nil
 end
 
@@ -94,7 +99,8 @@ end
 -- Compiler
 ---------------------------------------------------------------------------
 
-local function compile_ast(ast, resolve_signal)
+local function compile_ast(ast, resolve_signal, opts)
+  opts = opts or {}
   local code, lines, consts = {}, {}, {}
   local const_index = {}
   local gslots, gnames = {}, {}
@@ -447,8 +453,9 @@ local function compile_ast(ast, resolve_signal)
           else err_at(a, "help() takes a name, e.g. help(wait) or help(\"for\")") end
         end
         cur_line = n.line
-        emit("PUSH", help.get(topic))
-        emit("CALL", "_print_raw", 1)
+        -- the text is looked up when it runs, so a help wording change doesn't change the bytecode
+        if topic then emit("PUSH", topic) else emit("PUSH_NONE") end
+        emit("CALL", "_help", 1)
         return
       elseif name == "clear" then
         if #args ~= 1 or #kwargs > 0 then err_at(n, "clear() takes 1 argument, e.g. clear(output)") end
@@ -465,6 +472,7 @@ local function compile_ast(ast, resolve_signal)
         return
       end
       local spec = builtins.FUNCS[name]
+      if name:find("^_") and not (opts.repl and name == "_repl") then spec = nil end
       if not spec then err_at(f, "unknown function '" .. name .. "'") end
       for _, a in ipairs(args) do expr(a) end
       for _, kw in ipairs(kwargs) do expr(kw.value) end
@@ -1015,11 +1023,18 @@ local function format_error(e)
   return "internal compiler error: " .. tostring(e)
 end
 
-function M.compile(source, resolve_signal)
+function M.compile(source, resolve_signal, opts)
+  if #source > M.MAX_SOURCE then
+    return nil, "1:1: program too long (over " .. M.MAX_SOURCE .. " characters)"
+  end
+  local _, newlines = source:gsub("\n", "")
+  if newlines >= M.MAX_LINES then
+    return nil, "1:1: program too long (over " .. M.MAX_LINES .. " lines)"
+  end
   local ok, result = pcall(function()
     local tokens = lexer.tokenize(source)
     local ast = parser.parse(tokens)
-    return compile_ast(ast, resolve_signal)
+    return compile_ast(ast, resolve_signal, opts)
   end)
   if not ok then return nil, format_error(result) end
   return result

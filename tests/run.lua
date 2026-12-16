@@ -814,7 +814,8 @@ test("review: hangs, recursion and size limits", function()
   _, host = run('a = list(range(50000))\ns = str(a)\nhalt()\n', { budget = 64, ticks = 100000 })
   assert(host.now > 100, "str() of a big list should cost steps, took " .. host.now .. " ticks")
   -- one step can't do unbounded work
-  vm = run('a = [[0] * 1000 for i in range(3000)]\nb = [[0] * 1000 for i in range(3000)]\nc = a == b\n', { ticks = 200000 })
+  -- (rows shared, so the lists hold little memory but compare 300,000 elements)
+  vm = run('r = [0] * 1000\ns = [0] * 1000\na = [r] * 300\nb = [s] * 300\nc = a == b\n', { ticks = 200000 })
   assert(vm.error and vm.error:find("operation too large"), tostring(vm.error))
   -- str() output is capped
   vm = run('s = str(list(range(50000)))\nn = len(s)\n', { ticks = 100000 })
@@ -1987,6 +1988,126 @@ test("example: train loader", function()
   eq(loaded, 2 * 260) -- both trains got 210 plates and 50 coal
   eq(next(outs.red), nil) -- loader off, nothing requested once the second train has left
   eq(next(outs.green), nil)
+end)
+
+test("1.2.1 review: no quadratic text patterns", function()
+  local text = require("script.text")
+  eq(text.trim("  a b \t\n"), "a b")
+  eq(text.trim(" \t "), "")
+  eq(text.rtrim("a  \n"), "a")
+  eq(text.rtrim(""), "")
+  -- a long run of spaces inside the string used to take quadratic time (seconds at 20,000)
+  local t0 = os.clock()
+  local vm = run('s = "x" + " " * 99996 + "x"\nn = len(s.strip())\nm = len((" " + s + " ").strip())\n',
+    { ticks = 100000 })
+  eq(var(vm, "n"), 99998, vm.error)
+  eq(var(vm, "m"), 99998)
+  vm = run('s = "x" + " " * 99998 + "x"\ni = int(" 7 ")\nf = float(" 2.5\\n")\nint(s)\n', { ticks = 100000 })
+  eq(var(vm, "i"), 7)
+  eq(var(vm, "f").v, 2.5)
+  assert(vm.error:find("invalid literal"), vm.error)
+  vm = run('s = "x" + " " * 99998 + "x"\nfloat(s)\n', { ticks = 100000 })
+  assert(vm.error:find("could not convert"), vm.error)
+  -- f-strings with long runs of spaces compile quickly too, and f"{x=}" still works
+  local p = compiler.compile('x = 1\ny = f"{x' .. string.rep(" ", 50000) .. '+ 1}"\n', resolve)
+  assert(p, "f-string with spaces should compile")
+  vm = run('x = 1\ny = f"{x = }"\n')
+  eq(var(vm, "y"), "x = 1")
+  assert(os.clock() - t0 < 2, "trimming took " .. (os.clock() - t0) .. " s")
+end)
+
+test("1.2.1 review: program size limits", function()
+  local _, e = compiler.compile(string.rep("x = 1\n", 12000), resolve)
+  assert(e and e:find("program too long"), tostring(e))
+  _, e = compiler.compile(string.rep("\n", 5000) .. "x = 1", resolve)
+  assert(e and e:find("5000 lines"), tostring(e))
+  assert(compiler.compile(string.rep("\n", 4998) .. "x = 1", resolve), "4999 lines compile")
+end)
+
+test("1.2.1 review: console stamps can't be forged", function()
+  -- the lines after a newline in end= are the program's text: no stamp marker at their start
+  local vm = run('print("a", end="\\n\\x02[999999999999999999999999999999] x\\n\\x01head")\n'
+    .. 'print("", end="")\nprint("\\x02[5] y")\n')
+  for i = 2, #vm.log do
+    assert(not vm.log[i]:find("^[\1\2]") or vm.log[i]:find("^\2%[%d+%] "), "forged marker: " .. vm.log[i])
+  end
+  eq(vm.log[2], "[999999999999999999999999999999] x")
+  -- a stamp the mod didn't write, or a huge tick, shows without crashing
+  eq(vm_mod.show_line("\2[999999999999999999999999999999] x", "game-time"), "[999999999999999999999999999999] x")
+  eq(vm_mod.show_line("\2[216000] x", "game-time"), "[01:00:00] x")
+  eq(vm_mod.game_time(1e300), "[00:00:00]")
+  -- help() text is looked up when it runs, not stored in the bytecode
+  local p = assert(compiler.compile("help(wait)\n", resolve))
+  for _, ins in ipairs(p.code) do
+    assert(not (type(ins[2]) == "string" and #ins[2] > 40), "help text in the bytecode")
+  end
+  vm = run("help(wait)\n")
+  assert(#vm.log > 3 and vm.log[1]:find("^\1"), "help() prints its heading")
+  -- internal builtins can't be called or shadow-checked by programs
+  local _, e = compiler.compile('_help("x")\n', resolve)
+  assert(e and e:find("unknown function '_help'"), tostring(e))
+  _, e = compiler.compile('_repl(1)\n', resolve)
+  assert(e and e:find("unknown function"), tostring(e))
+  assert(compiler.compile('_repl(1)\n', resolve, { repl = true }), "the console may use _repl")
+  assert(compiler.compile('def _join(a):\n    return a\nprint(_join(1))\n', resolve), "_join is an ordinary name")
+end)
+
+test("1.2.1 review: sorting is correct and its work is counted", function()
+  -- the C fast paths give the same result as the merge sort
+  local items = {}
+  local seed = 12345
+  for i = 1, 300 do
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    items[i] = tostring(seed % 50 - 25)
+  end
+  local list = table.concat(items, ", ")
+  local vm = run("a = [" .. list .. "]\n"
+    .. "b = sorted(a)\nc = sorted(a, reverse=True)\n"
+    .. "d = sorted([(v, i) for i, v in enumerate(a)], key=lambda p: p[0])\n"
+    .. "e = sorted([(v, i) for i, v in enumerate(a)], key=lambda p: p[0], reverse=True)\n"
+    .. "f = sorted([str(v) for v in a])\ng = sorted([v + 0.5 for v in a])\n"
+    .. "ok = all([b[i] <= b[i + 1] for i in range(len(b) - 1)])\n"
+    .. "okr = all([c[i] >= c[i + 1] for i in range(len(c) - 1)])\n"
+    .. "stable = all([d[i][0] < d[i + 1][0] or (d[i][0] == d[i + 1][0] and d[i][1] < d[i + 1][1]) for i in range(len(d) - 1)])\n"
+    .. "stabler = all([e[i][0] > e[i + 1][0] or (e[i][0] == e[i + 1][0] and e[i][1] < e[i + 1][1]) for i in range(len(e) - 1)])\n"
+    .. "oks = all([f[i] <= f[i + 1] for i in range(len(f) - 1)])\n"
+    .. "okf = all([g[i] <= g[i + 1] for i in range(len(g) - 1)]) and str(g[0])[-2:] == \".5\"\n"
+    .. "mixed = sorted([2, 1.5, True, 0])\nz = sorted([0.0, -0.0])\n", { ticks = 100000 })
+  assert(vm.status == "halted", tostring(vm.error))
+  for _, name in ipairs({ "ok", "okr", "stable", "stabler", "oks", "okf" }) do eq(var(vm, name), true, name) end
+  eq(gshow(vm, "mixed"), "[0, True, 1.5, 2]")
+  eq(gshow(vm, "z"), "[0.0, -0.0]")
+  -- a merge sort is charged per comparison: one too big for a step stops with an error
+  vm = run("a = [[i % 7, i] for i in range(60000)]\nb = sorted(a)\n", { ticks = 100000 })
+  assert(vm.error and vm.error:find("operation too large"), tostring(vm.error))
+  -- building a set of many tuples in one step does too, one by one is fine
+  vm = run("a = [(i, i) for i in range(20000)]\nb = set(a)\n", { ticks = 100000 })
+  assert(vm.error and vm.error:find("operation too large"), tostring(vm.error))
+  vm = run("b = set()\nfor i in range(20000):\n    b.add((i, i))\nn = len(b)\n", { ticks = 100000 })
+  eq(var(vm, "n"), 20000)
+  -- (0,) and (-0.0,) are the same key
+  vm = run("d = {(0,): 1}\nx = d[(-0.0,)]\nc = dict(d)\nc[(1,)] = 2\nn = len(d)\nm = len(c)\n")
+  eq(var(vm, "x"), 1)
+  eq(var(vm, "n"), 1)
+  eq(var(vm, "m"), 2)
+end)
+
+test("1.2.1 review: memory limit", function()
+  local vm = run("a = []\nwhile True:\n    a.append([0] * 99999)\n", { ticks = 100000, budget = 1000 })
+  assert(vm.error and vm.error:find("out of memory"), tostring(vm.error))
+  -- shared objects are counted once
+  vm = run("r = [0] * 99999\na = [r] * 99999\nb = [a] * 99999\nn = 0\nwhile n < 30000:\n    n += 1\n",
+    { ticks = 100000, budget = 1000 })
+  eq(vm.status, "halted", vm.error)
+  assert(vm.mem and vm.mem < vm_mod.MAX_MEMORY, tostring(vm.mem))
+end)
+
+test("1.2.1 review: library names can't hold rich text", function()
+  local lib = require("script.library")
+  local name, e = lib.clean_name("loader [img=item/coal]")
+  eq(name, nil)
+  eq(e[1], "macroprocessor.lib-err-brackets")
+  eq(lib.clean_name("  " .. string.rep(" ", 50000) .. "x  "), "x")
 end)
 
 print(string.format("%d passed, %d failed", passed, failed))
