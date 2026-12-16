@@ -1951,8 +1951,9 @@ test("example: backup power", function()
     e[#e + 1] = vm.outputs.red["virtual:signal-E@normal"] or 0
   end
   eq(vm.status, "waiting", vm.error) -- listening for events after the end
-  -- on at once (cold start below 10), off above 90, stays off at 50, on again below 10
-  eq(table.concat(e, ""), "111111000000111000")
+  -- on at the first check (cold start below 10, the handler fires because the condition
+  -- already holds), off above 90, stays off at 50, on again below 10
+  eq(table.concat(e, ""), "011111000000111000")
 end)
 
 test("example: train loader", function()
