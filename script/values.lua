@@ -354,8 +354,8 @@ local function enc(k, depth)
       local e, err
       if type(x) == "number" then e = x else e, err = enc(x, depth) end
       if e == nil then return nil, err end
-      -- (+ 0 turns -0.0 into 0, so (0,) and (-0.0,) are the same key, as in Python)
-      if type(e) == "number" then e = "i" .. (e + 0) end
+      -- %d writes 1, 1.0 and True's 1 alike, and -0.0 as 0, so they are the same key, as in Python
+      if type(e) == "number" then e = "i" .. string.format("%d", e) end
       parts[m + 1], parts[m + 2], parts[m + 3] = #e, ":", e
       m = m + 3
     end
