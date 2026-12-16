@@ -2723,28 +2723,36 @@ test("library: a processor keeps the imported text it carries", function()
     a.text = prog
     h.click(a, "reset", p1)
     eq(p1.vm.status, "running", p1.compile_error)
-    -- edited text takes the player's library, then what it carried
+    -- edited text takes the owner's library (whoever presses Run), then what it carried
     lib.save(lib.private(1), "helper", "def f():\n    return 'A2'\n", "P1", 0)
     a.text = prog .. "\n"
     h.click(a, "reset", p1)
     eq(h.imported(p1, "helper"), "def f():\n    return 'A2'\n")
+    -- a teammate editing it still gets A's helper, not their own, and A stays the owner
+    lib.save(lib.private(1), "helper", "def f():\n    return 'A3'\n", "P1", 0)
     b.text = prog .. "\n\n"
-    lib.delete(lib.private(2), "helper")
     h.click(b, "reset", p1)
     eq(p1.vm.status, "running", p1.compile_error)
-    eq(h.imported(p1, "helper"), "def f():\n    return 'A2'\n")
+    eq(h.imported(p1, "helper"), "def f():\n    return 'A3'\n")
+    eq(p1.import_owner, 1)
+    lib.delete(lib.private(1), "helper")
+    b.text = prog .. "\n\n\n"
+    h.click(b, "reset", p1)
+    eq(p1.vm.status, "running", p1.compile_error)
+    eq(h.imported(p1, "helper"), "def f():\n    return 'A3'\n")
+    eq(p1.import_owner, 1)
     -- a blueprint built by B, and a paste by B, run A's texts, not B's own or the library's
     lib.save(lib.private(2), "helper", "def f():\n    return 'B'\n", "P2", 0)
     lib.save(lib.shared(1), "util", "def g():\n    return 'saved, not deployed'\n", "P1", 0)
     local tags = { macroprocessor_source = p1.source, macroprocessor_imports = {
       helper = h.imported(p1, "helper"), ["shared.util"] = h.imported(p1, "shared.util") } }
     local p2 = h.build({ player_index = 2, tags = tags })
-    eq(h.imported(p2, "helper"), "def f():\n    return 'A2'\n")
+    eq(h.imported(p2, "helper"), "def f():\n    return 'A3'\n")
     eq(h.imported(p2, "shared.util"), "def g():\n    return 'one'\n")
     local p3 = h.build({ player_index = 2 })
     h.paste(2, p1.entity, p3.entity)
-    eq(h.imported(p3, "helper"), "def f():\n    return 'A2'\n")
-    eq(p3.import_owner, p1.import_owner) -- owned like the original
+    eq(h.imported(p3, "helper"), "def f():\n    return 'A3'\n")
+    eq(p3.import_owner, 1) -- owned like the original
     -- another force's blueprint keeps its texts too
     local p4 = h.build({ tags = tags }, 2)
     eq(h.imported(p4, "shared.util"), "def g():\n    return 'one'\n")

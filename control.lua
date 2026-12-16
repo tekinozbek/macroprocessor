@@ -271,15 +271,17 @@ local function start_program(proc, source, run, owner, modules)
   clear_outputs(proc)
 end
 
--- Run / Step / Reset by a player: the program it has keeps the imported texts it
--- carries (whoever presses the button); edited text takes the player's library,
--- then what it carried. Returns owner, modules for start_program.
+-- Run / Step / Reset by a player. Plain imports always belong to the processor's
+-- owner (proc.import_owner), whoever presses the button; the player becomes the
+-- owner only of a processor that has none yet. The program it has keeps the
+-- imported texts it carries; edited text takes the owner's library, then what it
+-- carried. Returns owner, modules for start_program.
 local function rerun_imports(proc, text, player_index)
+  local owner = proc.import_owner or player_index
   if text == proc.source then
-    local owner = proc.import_owner or player_index
     return owner, carried(proc, force_of(proc), owner)
   end
-  return player_index, library_then(force_of(proc), player_index, imports_of(proc))
+  return owner, library_then(force_of(proc), owner, imports_of(proc))
 end
 
 local function start_from_editor(proc, text, player_index)
@@ -906,8 +908,8 @@ local function run_console(proc, line, owner)
     prog = compile("_repl(" .. line .. ")", { repl = true })
   end
   if not prog then
-    -- the console's imports: the player's library, then what the program carries
-    local who = owner or proc.import_owner
+    -- the console's imports: the processor owner's library, then what the program carries
+    local who = proc.import_owner or owner
     prog, err = compile(line, { modules = library_then(force_of(proc), who, imports_of(proc)) })
   end
   if not prog then

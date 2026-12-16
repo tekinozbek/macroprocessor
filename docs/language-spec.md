@@ -579,9 +579,11 @@ from shared.hysteresis import (low,  # parentheses let the list run over several
                                high)
 ```
 
-- A plain name is one of My programs of the player who first compiles the program text (presses
-  Run, Step or Reset on new text, or builds it from a blueprint), and stays theirs: Run, Step or
-  Reset of the same text by a teammate, a copy-paste or a clone keep the original's owner. `shared.name` is always the force's Shared
+- A plain name is one of My programs of the processor's owner: the player who first compiled a
+  program with plain imports on it (pressed Run, Step or Reset, or built it from a blueprint).
+  Ownership doesn't change after that. When a teammate edits the program and presses Run, its plain
+  imports still come from the owner's programs, never the teammate's. Copy-paste and clones keep
+  the original's owner. `shared.name` is always the force's Shared
   library. A program of each kind with the same name are two different modules, and one never
   stands in for the other. A program in the Shared library can only import shared programs, so it
   means the same to everyone.
@@ -617,9 +619,10 @@ imports came from. Whenever it compiles the same program again, it uses those co
 or Reset with unchanged text (by anyone), a circuit reset, a mod update, and a build from a
 blueprint, copy-paste, undo or a clone, which carry the copies. So a processor moves to a newer
 version of a module only when you press Run on edited text, or when the module is deployed. The
-library is used only for an import the processor doesn't carry (plain names from the builder's
-programs, or from whoever placed the ghost for a robot). Edited text takes each module from the
-library of the player who pressed Run, and falls back to the copy the processor had.
+library is used only for an import the processor doesn't carry (plain names from the owner's
+programs; for a new processor built from a blueprint, the builder's, or whoever placed the ghost
+for a robot). Edited text takes each module from the library (plain names from the owner's
+programs, whoever pressed Run), and falls back to the copy the processor had.
 
 The copies travel with the program: blueprints, copy-paste and undo carry the full text of every
 imported program, My programs included. My programs is your own list, not a secret one: anyone
