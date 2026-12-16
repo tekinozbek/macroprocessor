@@ -473,8 +473,10 @@ you, and it can't see yours. Its top-level code runs once, where it is
 first imported. from m import x copies a variable's value at the import;
 read m.x to see it change.
 
-The code is copied in when you press Run, so blueprints work anywhere.
-Save keeps processors on the version they have. Save and deploy also
+The code is copied in when you press Run on new text, and the processor
+keeps that copy: Reset, blueprints and copies use it, anywhere. Blueprints
+carry the text of your own programs too. Save keeps processors on the
+version they have. Save and deploy (only for code that compiles) also
 recompiles every processor that imports the program, and restarts those
 whose code changed. One that doesn't compile keeps its old version.
 

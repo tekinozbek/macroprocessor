@@ -2480,7 +2480,7 @@ end)
 test("imports: modules can't see the program's names, or each other's", function()
   -- x is the program's, so m's x is a different (never assigned) name
   local e = lib_err("x = 1\nimport m\n", { m = "y = x\n" })
-  assert(e:find("^2:1: in m, line 1:5: name 'm.x' is never assigned"), e)
+  assert(e:find("^2:1: in m, line 1:5: name 'x' is never assigned"), e)
   -- builtins, math, random and ref still work in a module
   local vm = run_lib("import m\nx = m.f()\n", { m = "def f():\n    return [abs(-1), math.floor(2.5), random.randint(3, 3), len('ab')]\n" })
   eq(gshow(vm, "x"), "[1, 2, 3, 2]")
@@ -2583,6 +2583,235 @@ test("imports: the snapshot and unchanged bytecode", function()
   assert(same(prog.code, edited.code))
   assert(not same(prog.lines, edited.lines))
   eq(compiler.LINE_BASE, vm_mod.LINE_BASE)
+end)
+
+
+test("imports: breakpoint(), ref in, and errors in a module's own names", function()
+  -- breakpoint() is a builtin in a module too
+  local prog = assert(compiler.compile("import m\nm.f()\n", resolve,
+    { modules = lib_of({ m = "def f():\n    breakpoint()\n" }) }))
+  local has_break = false
+  for _, ins in ipairs(prog.code) do if ins[1] == "BREAK" then has_break = true end end
+  assert(has_break)
+  -- errors name a module's names as its author wrote them
+  local e = lib_err("import m\n", { m = "a = 1\nb = nope\n" })
+  assert(e:find("name 'nope' is never assigned", 1, true), e)
+  e = lib_err("import shared.m\n", { ["shared.m"] = "def f():\n    return nope\n" })
+  assert(e:find("in shared.m, line 2:12: name 'nope'", 1, true), e)
+  -- a module's function can't be replaced from outside, where it is written; variables can
+  e = lib_err("import m\nm.f = 3\n", { m = "def f():\n    return 1\n" })
+  eq(e, "2:3: can't assign to 'f', it is a function of m")
+  local vm = run_lib("import m\nm.x = 3\ny = m.get()\n", { m = "x = 1\ndef get():\n    return x\n" })
+  eq(gshow(vm, "y"), "3")
+  -- a function that is also assigned is reported at its def, not at 1:1
+  local _, e2 = compiler.compile("x = 1\ndef f():\n    pass\nf = 2\n", resolve)
+  eq(e2, "2:1: 'f' is both a function and a variable")
+  -- a signal reference on the left of `in` is its value
+  vm = run("x = ref(input.A) in {1, 2}\ny = ref(input.A) in [5]\n",
+    { inputs = { red = { ["virtual:signal-A"] = 2 } } })
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "x"), "True")
+  eq(gshow(vm, "y"), "False")
+end)
+
+-- control.lua with stand-ins for the game, for the library and processor paths.
+local function with_control(fn)
+  local saved = {}
+  for _, k in ipairs({ "defines", "script", "remote", "commands", "storage", "game", "prototypes", "settings" }) do
+    saved[k] = _G[k]
+  end
+  local saved_gui = package.loaded["script.gui"]
+  local function anything()
+    local p
+    p = setmetatable({}, { __index = function() return p end, __call = function() return p end })
+    return p
+  end
+  local handlers, api = {}, nil
+  _G.defines = setmetatable({}, { __index = function(_, k)
+    return setmetatable({}, { __index = function(_, k2) return k .. "." .. k2 end })
+  end })
+  local reg = 0
+  _G.script = { on_event = function(e, f) handlers[e] = f end, on_init = function(f) handlers.init = f end,
+    on_configuration_changed = function(f) handlers.conf = f end, on_load = function() end,
+    on_nth_tick = function() end, register_on_object_destroyed = function() reg = reg + 1 return reg end }
+  _G.remote = { add_interface = function(_, t) api = t end }
+  _G.commands = { add_command = function() end }
+  _G.storage = {}
+  local players = {}
+  _G.game = { tick = 0, get_player = function(i) return players[i] end, players = players }
+  _G.prototypes = anything()
+  local forces = { { index = 1 }, { index = 2 } }
+  local gui_stub = setmetatable({}, { __index = function() return function() end end })
+  gui_stub.console_lines = function(proc)
+    if proc.vm then return proc.vm.log end
+    proc.console = proc.console or {}
+    return proc.console
+  end
+  gui_stub.source_text = function(p) return p.text end
+  gui_stub.library_current = function(p) return p.cur, p.cur_shared or false end
+  gui_stub.set_library_current = function(p, n, sh) p.cur, p.cur_shared = n, sh end
+  gui_stub.library_message = function(p, m) p.msg = m end
+  gui_stub.library_name_field = function() return nil end
+  package.loaded["script.gui"] = gui_stub
+  local ok, e = pcall(function()
+    assert(loadfile("control.lua"))()
+    handlers.init()
+    local unit = 100
+    local h = { lib = require("script.library"), forces = forces, api = function() return api end }
+    function h.player(i, force)
+      players[i] = setmetatable({ index = i, name = "P" .. i, force = forces[force or 1], mod_settings = {} },
+        { __index = anything() })
+      return players[i]
+    end
+    function h.build(ev, force)
+      unit = unit + 1
+      local entity = setmetatable({ valid = true, unit_number = unit, name = "macroprocessor",
+        force = forces[force or 1], position = { x = unit, y = 0 }, surface_index = 1 }, { __index = anything() })
+      ev.entity = entity
+      handlers[defines.events.on_built_entity](ev)
+      return storage.processors[unit], entity
+    end
+    function h.click(player, action, proc)
+      storage.open_guis[player.index] = proc.entity.unit_number
+      handlers[defines.events.on_gui_click]({ player_index = player.index,
+        element = { valid = true, tags = { mp_action = action } } })
+    end
+    function h.paste(player_index, src, dst)
+      handlers[defines.events.on_entity_settings_pasted]({ player_index = player_index, source = src, destination = dst })
+    end
+    function h.imported(proc, name)
+      local id = proc.import_ids and proc.import_ids[name]
+      return id and storage.import_texts[id]
+    end
+    function h.tick(t) game.tick = t end
+    function h.configuration_changed() handlers.conf() end
+    fn(h)
+  end)
+  for k, v in pairs(saved) do _G[k] = v end
+  package.loaded["script.gui"] = saved_gui
+  if not ok then error(e, 0) end
+end
+
+local function says(proc, text)
+  for _, line in ipairs(proc.vm and proc.vm.log or {}) do
+    local s = type(line) == "table" and (line.text or line[1]) or line
+    if tostring(s):find(text, 1, true) then return true end
+  end
+  return false
+end
+
+test("library: a processor keeps the imported text it carries", function()
+  with_control(function(h)
+    local lib, api = h.lib, h.api()
+    local a, b = h.player(1), h.player(2)
+    lib.save(lib.private(1), "helper", "def f():\n    return 'A'\n", "P1", 0)
+    lib.save(lib.private(2), "helper", "def f():\n    return 'B'\n", "P2", 0)
+    lib.save(lib.shared(1), "util", "def g():\n    return 'one'\n", "P1", 0)
+    lib.save(lib.shared(2), "util", "def g():\n    return 'two'\n", "P1", 0)
+    local prog = "import helper\nimport shared.util\nprint(helper.f(), shared.util.g())\n"
+    local p1 = h.build({ player_index = 1 })
+    eq(api.set_source(p1.entity.unit_number, prog, 1), nil)
+    eq(p1.import_owner, 1)
+    -- a teammate's Reset with the same text keeps A's texts, even with a helper of their own
+    b.text = prog
+    h.click(b, "reset", p1)
+    eq(p1.vm.status, "running", p1.compile_error)
+    eq(h.imported(p1, "helper"), "def f():\n    return 'A'\n")
+    eq(p1.import_owner, 1)
+    -- so does the owner's Reset after deleting it from My programs
+    lib.delete(lib.private(1), "helper")
+    a.text = prog
+    h.click(a, "reset", p1)
+    eq(p1.vm.status, "running", p1.compile_error)
+    -- edited text takes the player's library, then what it carried
+    lib.save(lib.private(1), "helper", "def f():\n    return 'A2'\n", "P1", 0)
+    a.text = prog .. "\n"
+    h.click(a, "reset", p1)
+    eq(h.imported(p1, "helper"), "def f():\n    return 'A2'\n")
+    b.text = prog .. "\n\n"
+    lib.delete(lib.private(2), "helper")
+    h.click(b, "reset", p1)
+    eq(p1.vm.status, "running", p1.compile_error)
+    eq(h.imported(p1, "helper"), "def f():\n    return 'A2'\n")
+    -- a blueprint built by B, and a paste by B, run A's texts, not B's own or the library's
+    lib.save(lib.private(2), "helper", "def f():\n    return 'B'\n", "P2", 0)
+    lib.save(lib.shared(1), "util", "def g():\n    return 'saved, not deployed'\n", "P1", 0)
+    local tags = { macroprocessor_source = p1.source, macroprocessor_imports = {
+      helper = h.imported(p1, "helper"), ["shared.util"] = h.imported(p1, "shared.util") } }
+    local p2 = h.build({ player_index = 2, tags = tags })
+    eq(h.imported(p2, "helper"), "def f():\n    return 'A2'\n")
+    eq(h.imported(p2, "shared.util"), "def g():\n    return 'one'\n")
+    local p3 = h.build({ player_index = 2 })
+    h.paste(2, p1.entity, p3.entity)
+    eq(h.imported(p3, "helper"), "def f():\n    return 'A2'\n")
+    eq(p3.import_owner, p1.import_owner) -- owned like the original
+    -- another force's blueprint keeps its texts too
+    local p4 = h.build({ tags = tags }, 2)
+    eq(h.imported(p4, "shared.util"), "def g():\n    return 'one'\n")
+    -- a blueprint without a text it needs still takes it from the library
+    local p5 = h.build({ player_index = 2, tags = { macroprocessor_source = "import shared.util\n" } })
+    eq(h.imported(p5, "shared.util"), "def g():\n    return 'saved, not deployed'\n")
+  end)
+end)
+
+test("library: Save and deploy checks the code and stays on the player's force", function()
+  with_control(function(h)
+    local lib, api = h.lib, h.api()
+    local a, b = h.player(1), h.player(2)
+    lib.save(lib.shared(1), "u", "x = 1\n", "P1", 0)
+    lib.save(lib.private(1), "helper", "def f():\n    return 1\n", "P1", 0)
+    local p1 = h.build({ player_index = 1 })
+    api.set_source(p1.entity.unit_number, "import shared.u\nimport helper\nprint(shared.u.x, helper.f())\nwait(100)\n", 1)
+    eq(p1.vm.status, "running", p1.compile_error)
+    -- code that doesn't compile is neither saved nor deployed
+    b.text, b.cur, b.cur_shared = "x = (\n", "u", true
+    local vm = p1.vm
+    h.click(b, "lib_deploy", p1)
+    eq(b.msg[1], "macroprocessor.lib-deploy-error")
+    eq(lib.get(lib.shared(1), "u").source, "x = 1\n")
+    assert(p1.vm == vm)
+    -- a good one is deployed
+    b.text = "x = 2\n"
+    h.click(b, "lib_deploy", p1)
+    eq(b.msg[1], "macroprocessor.lib-deployed")
+    eq(b.msg[3], 1)
+    eq(h.imported(p1, "shared.u"), "x = 2\n")
+    -- a player who moved to another force no longer deploys to the old one's processors
+    a.force = h.forces[2]
+    a.text, a.cur, a.cur_shared = "def f():\n    return 2\n", "helper", false
+    vm = p1.vm
+    h.click(a, "lib_deploy", p1)
+    eq(a.msg[3], 0)
+    assert(p1.vm == vm)
+    eq(h.imported(p1, "helper"), "def f():\n    return 1\n")
+  end)
+end)
+
+test("library: imported texts are kept once per map", function()
+  with_control(function(h)
+    local lib, api = h.lib, h.api()
+    h.player(1)
+    lib.save(lib.shared(1), "big", "x = 1\n" .. string.rep("# padding\n", 100), "P1", 0)
+    local procs = {}
+    for i = 1, 5 do
+      procs[i] = h.build({ player_index = 1 })
+      api.set_source(procs[i].entity.unit_number, "import shared.big\nprint(" .. i .. ")\n", 1)
+    end
+    local n = 0
+    for _ in pairs(storage.import_texts) do n = n + 1 end
+    eq(n, 1)
+    eq(procs[1].import_ids["shared.big"], procs[5].import_ids["shared.big"])
+    -- texts no processor uses any more go at the next sweep (here: a mod update)
+    for i = 1, 5 do api.set_source(procs[i].entity.unit_number, "print(1)\n", 1) end
+    h.configuration_changed()
+    eq(next(storage.import_texts), nil)
+    -- processors from development builds that kept the texts on the processor move over
+    procs[1].import_ids, procs[1].imports = nil, { ["shared.big"] = "x = 5\n" }
+    procs[1].source = "import shared.big\nprint(shared.big.x)\n"
+    h.configuration_changed()
+    eq(procs[1].imports, nil)
+    eq(h.imported(procs[1], "shared.big"), "x = 5\n")
+  end)
 end)
 
 print(string.format("%d passed, %d failed", passed, failed))

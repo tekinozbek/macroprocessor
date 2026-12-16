@@ -887,6 +887,7 @@ end
 -- Membership. `resolve(name)` -> key for signal names (wires).
 function M.contains(container, x, resolve)
   if is_ref(container) then container = deref(container) end
+  if is_ref(x) then x = deref(x) end
   local t = typename(container)
   if t == "str" then
     if type(x) ~= "string" then return nil, "'in <string>' requires a string" end

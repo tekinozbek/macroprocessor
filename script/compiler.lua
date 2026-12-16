@@ -45,6 +45,9 @@ local SOFT = { unhook = true }
 for name in pairs(ON_EVENTS) do SOFT[name] = true end
 
 local RESERVED = { input = true, output = true, math = true }
+-- Calls the compiler handles itself that are neither SPECIAL nor builtins.FUNCS (a
+-- program may still use these names for its own variables and functions).
+local CALL_FORMS = { ref = true, breakpoint = true }
 
 -- Builtins whose names start with "_" (_join, _repl, _help) are internal: the
 -- compiler emits them, and programs can't call them or see them as builtins.
@@ -130,7 +133,7 @@ local function compile_ast(ast, resolve_signal, opts)
   end
   for name in pairs(assigned_global) do
     if func_index[name] then
-      err(1, 1, "'" .. name .. "' is both a function and a variable")
+      err_at(funcs[func_index[name]].node, "'" .. name .. "' is both a function and a variable")
     end
   end
 
@@ -1125,7 +1128,7 @@ M.LINE_BASE = 100000 -- more than MAX_LINES; also in script/vm.lua
 
 -- Names that always mean the builtin in a module that doesn't assign them itself.
 local function is_global_builtin(name)
-  return is_builtin(name) or SPECIAL[name] or SOFT[name] or RESERVED[name] or name == "ref" or name == "random"
+  return is_builtin(name) or SPECIAL[name] or SOFT[name] or RESERVED[name] or CALL_FORMS[name] or name == "random"
     or name == "ANY_SIGNAL" or name == "EVERY_SIGNAL"
 end
 
@@ -1386,6 +1389,15 @@ local function link(main_ast, main_source, opts, info)
       if u.fns[t.name] and not (locals and locals[t.name]) then
         err_at(t, "can't assign to '" .. t.name .. "', it is an imported function")
       end
+    elseif t.k == "attr" then
+      -- h.x = v sets a module's variable; its functions and modules can't be replaced
+      local m = module_of(u, t.obj, locals)
+      local mu = m and by_name[m]
+      if mu and (mu.funcs[t.name] or mu.fns[t.name]) then
+        err_at(t, "can't assign to '" .. t.name .. "', it is a function of " .. m)
+      elseif mu and mu.mods[t.name] then
+        err_at(t, "can't assign to '" .. t.name .. "', it is a module")
+      end
     elseif t.k == "tuple" or t.k == "list" then
       for _, item in ipairs(t.items) do check_target(u, item, locals) end
     end
@@ -1504,8 +1516,10 @@ local function format_error(e, info)
     if e.line >= M.LINE_BASE and info then
       local m = info.at[math.floor(e.line / M.LINE_BASE)]
       if m then
+        -- the module's own names are "m.name" inside; say them as the module's author wrote them
+        local msg = e.msg:gsub("'" .. m.name:gsub("%p", "%%%0") .. "%.", "'")
         return m.at.line .. ":" .. m.at.col .. ": in " .. m.name .. ", line " .. (e.line % M.LINE_BASE) .. ":"
-          .. e.col .. ": " .. e.msg
+          .. e.col .. ": " .. msg
       end
     end
     return e.line .. ":" .. e.col .. ": " .. e.msg

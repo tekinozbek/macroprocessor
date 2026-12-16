@@ -7,7 +7,8 @@
 --   source = string,            -- program text (see docs/language-spec.md)
 --   vm     = table|nil,         -- compiled program + VM state (script/vm.lua)
 --   compile_error = string|nil,
---   imports = { [name] = source }|nil, -- library programs the program imported (compiled in):
+--   import_ids = { [name] = id }|nil, -- library programs the program imported (compiled in), their
+--                               texts in storage.import_texts[id] (once per map; see imports_of):
 --                               "name" from import_owner's own programs, "shared.name" from the force's
 --   import_owner = player index|nil, -- whose own programs its plain imports are (set when it has any)
 --   lib_private = true|nil, lib_owner = player index|nil, -- lib_name is that player's own program
@@ -43,6 +44,7 @@ local function init_storage()
   storage.processors = storage.processors or {}
   storage.by_registration = storage.by_registration or {}
   storage.open_guis = storage.open_guis or {}
+  storage.import_texts = storage.import_texts or {}
   library.init()
   cost.init()
 end
@@ -110,8 +112,8 @@ end
 -- Where `import` finds programs (compiler opts.modules): "shared.name" in the
 -- force's Shared library, a plain name in the owner's own programs (the player
 -- who compiled it). A processor keeps the imported text it was compiled with
--- (proc.imports), so it never needs the library to run, to be rebuilt from a
--- blueprint, or after a mod update.
+-- (proc.import_ids, texts in storage.import_texts), so it never needs the
+-- library to run, to be rebuilt from a blueprint, or after a mod update.
 local function shared_name(key)
   return key:match("^shared%.(.+)$")
 end
@@ -138,8 +140,8 @@ local function from_saved(imports, fallback)
   end
 end
 
--- The library first, then a saved set: for programs built from a blueprint or copied,
--- so they use the force's current version and still work where the library lacks it.
+-- The library first, then a saved set: for new text typed into a processor, so
+-- an import it already had still works where the library lacks it.
 local function library_then(force_index, owner, imports)
   local lib, saved = from_library(force_index, owner), from_saved(imports)
   return function(name) return lib(name) or saved(name) end
@@ -147,6 +149,87 @@ end
 
 local function force_of(proc)
   return proc.entity and proc.entity.valid and proc.entity.force.index or nil
+end
+
+-- Imported texts are kept once per map, not once per processor:
+-- storage.import_texts[id] = source, and proc.import_ids = { [name] = id }.
+-- Texts no processor uses any more are dropped by sweep_import_texts.
+local function import_texts()
+  storage.import_texts = storage.import_texts or {} -- (a save from a build without it)
+  return storage.import_texts
+end
+
+local function text_id(s)
+  local h = 5381
+  for i = 1, #s, 64 do
+    local bytes = { s:byte(i, math.min(i + 63, #s)) }
+    for j = 1, #bytes do h = (h * 33 + bytes[j]) % 4294967296 end
+  end
+  local base = string.format("%08x:%d", h, #s)
+  local id, n = base, 1
+  local texts = import_texts()
+  while texts[id] ~= nil and texts[id] ~= s do
+    n = n + 1
+    id = base .. ":" .. n
+  end
+  return id
+end
+
+-- { [name] = source } of a processor's imports (a fresh table), or nil.
+local function imports_of(proc)
+  if not proc then return nil end
+  if proc.imports then -- development builds kept the texts on the processor
+    local texts = proc.imports
+    proc.imports = nil
+    proc.import_ids = nil
+    for name, s in pairs(texts) do
+      local id = text_id(s)
+      import_texts()[id] = s
+      proc.import_ids = proc.import_ids or {}
+      proc.import_ids[name] = id
+    end
+  end
+  if not proc.import_ids then return nil end
+  local out = {}
+  for name, id in pairs(proc.import_ids) do out[name] = import_texts()[id] end
+  return out
+end
+
+local function set_imports(proc, texts)
+  proc.imports = nil
+  proc.import_ids = nil
+  for name, s in pairs(texts or {}) do
+    local id = text_id(s)
+    import_texts()[id] = s
+    proc.import_ids = proc.import_ids or {}
+    proc.import_ids[name] = id
+  end
+end
+
+local function imports_name(proc, name)
+  imports_of(proc) -- (moves old-style texts over)
+  return proc.import_ids ~= nil and proc.import_ids[name] ~= nil
+end
+
+local function sweep_import_texts()
+  local used = {}
+  for _, proc in pairs(storage.processors) do
+    imports_of(proc)
+    for _, id in pairs(proc.import_ids or {}) do used[id] = true end
+  end
+  for id in pairs(import_texts()) do
+    if not used[id] then import_texts()[id] = nil end
+  end
+end
+
+-- Where a processor's imports come from when it compiles its own program again
+-- (Run / Reset with unchanged text, a copy, a rebuild): the texts it carries,
+-- so only Save and deploy moves it to a newer library version. The library
+-- only for an import it doesn't carry.
+local function carried(proc_or_imports, force_index, owner)
+  local imports = proc_or_imports
+  if type(imports) == "table" and imports.entity then imports = imports_of(imports) end
+  return from_saved(imports, from_library(force_index, owner))
 end
 
 -- The console is kept across Run / Stop / compile errors; only cls() or the
@@ -162,10 +245,12 @@ local function start_program(proc, source, run, owner, modules)
   proc.import_error = nil
   local lines = gui.console_lines(proc)
   local prog, err = compile(source, { modules = modules or from_library(force_of(proc), owner) })
-  proc.imports = prog and prog.imports or nil
-  proc.import_owner = nil
-  for key in pairs(proc.imports or {}) do
-    if not shared_name(key) then proc.import_owner = owner end
+  if prog then -- (a failed compile keeps the texts it carried, for the next try)
+    set_imports(proc, prog.imports)
+    proc.import_owner = nil
+    for key in pairs(prog.imports or {}) do
+      if not shared_name(key) then proc.import_owner = owner end
+    end
   end
   if not prog then
     proc.vm = nil
@@ -184,6 +269,22 @@ local function start_program(proc, source, run, owner, modules)
     vm_mod.log(proc.vm, vm_mod.stamp(game.tick) .. " started")
   end
   clear_outputs(proc)
+end
+
+-- Run / Step / Reset by a player: the program it has keeps the imported texts it
+-- carries (whoever presses the button); edited text takes the player's library,
+-- then what it carried. Returns owner, modules for start_program.
+local function rerun_imports(proc, text, player_index)
+  if text == proc.source then
+    local owner = proc.import_owner or player_index
+    return owner, carried(proc, force_of(proc), owner)
+  end
+  return player_index, library_then(force_of(proc), player_index, imports_of(proc))
+end
+
+local function start_from_editor(proc, text, player_index)
+  local owner, modules = rerun_imports(proc, text, player_index)
+  start_program(proc, text, nil, owner, modules)
 end
 
 -- Running or waiting, and not paused.
@@ -253,8 +354,7 @@ end
 -- otherwise restart it.
 local function recompile_after_update(proc)
   if not proc.vm and not proc.compile_error then return end
-  local prog, err = compile(proc.source,
-    { modules = from_saved(proc.imports, from_library(force_of(proc), proc.import_owner)) })
+  local prog, err = compile(proc.source, { modules = carried(proc, force_of(proc), proc.import_owner) })
   if not prog then
     proc.console = gui.console_lines(proc) -- keep the console
     proc.vm = nil
@@ -263,7 +363,7 @@ local function recompile_after_update(proc)
     return
   end
   proc.compile_error = nil
-  proc.imports = prog.imports
+  set_imports(proc, prog.imports)
   local vm = proc.vm
   if vm and vm.version == prog.version and deep_equal(vm.code, prog.code) and deep_equal(vm.consts, prog.consts) then
     -- same bytecode: keep running, but take the new line numbers and names (errors and the
@@ -334,9 +434,10 @@ local function remember_removed(entity)
   end
   local stopped = not is_running(proc)
   local lib = not proc.lib_private and proc.lib_name or nil -- a player's own program isn't carried
+  local imports = imports_of(proc)
   storage.removed[pos_key(entity.surface_index, entity.position)] = { source = proc.source, stopped = stopped,
-    lib = lib, imports = proc.imports, tick = game.tick }
-  return proc.source, stopped, lib, proc.imports
+    lib = lib, imports = imports, tick = game.tick }
+  return proc.source, stopped, lib, imports
 end
 
 local function remembered(surface_index, position)
@@ -393,16 +494,19 @@ local function on_built(event)
     source = src_proc and src_proc.source
     stopped = not is_running(src_proc)
     lib = src_proc and not src_proc.lib_private and src_proc.lib_name or nil
-    imports = src_proc and src_proc.imports
+    imports = imports_of(src_proc)
   end
   if type(source) == "string" and source ~= "" then
-    -- plain imports come from the builder's own programs (for robots: whoever placed the ghost)
-    local owner = event.player_index or (entity.last_user and entity.last_user.index)
-    if not owner and event.source and event.source.valid then
+    -- It runs the imported text it carries (a copy runs what the original ran); the
+    -- library is only asked for an import it doesn't carry. Plain imports belong to the
+    -- original's owner for a copy, else the builder (for robots: whoever placed the ghost).
+    local owner
+    if event.source and event.source.valid then
       local src_proc = storage.processors[event.source.unit_number]
       owner = src_proc and src_proc.import_owner
     end
-    start_program(proc, source, not stopped, owner, library_then(entity.force.index, owner, imports))
+    owner = owner or event.player_index or (entity.last_user and entity.last_user.index)
+    start_program(proc, source, not stopped, owner, carried(imports, entity.force.index, owner))
   end
   if type(lib) == "string" then proc.lib_name = lib end -- checked against the library when opened
 end
@@ -509,8 +613,9 @@ local function on_settings_pasted(event)
   if not (src.valid and dst.valid and src.name == MAIN and dst.name == MAIN) then return end
   local sp, dp = storage.processors[src.unit_number], storage.processors[dst.unit_number]
   if sp and dp then
-    local owner = event.player_index or sp.import_owner
-    start_program(dp, sp.source, is_running(sp), owner, library_then(dst.force.index, owner, sp.imports))
+    -- the copy runs what the original runs (its imported texts), owned like the original
+    local owner = sp.import_owner or event.player_index
+    start_program(dp, sp.source, is_running(sp), owner, carried(sp, dst.force.index, owner))
     dp.lib_name, dp.lib_private, dp.lib_owner = sp.lib_name, sp.lib_private, sp.lib_owner
   end
 end
@@ -535,7 +640,8 @@ local function on_setup_blueprint(event)
         pcall(bp.set_blueprint_entity_tag, index, TAG, proc.source)
         if not is_running(proc) then pcall(bp.set_blueprint_entity_tag, index, TAG_STOPPED, true) end
         if proc.lib_name and not proc.lib_private then pcall(bp.set_blueprint_entity_tag, index, TAG_LIB, proc.lib_name) end
-        if proc.imports then pcall(bp.set_blueprint_entity_tag, index, TAG_IMPORTS, proc.imports) end
+        local imports = imports_of(proc)
+        if imports then pcall(bp.set_blueprint_entity_tag, index, TAG_IMPORTS, imports) end
       end
     end
   end
@@ -613,8 +719,7 @@ local function restart_by_circuit(proc, what)
     proc.vm = fresh
     clear_outputs(proc)
   else
-    start_program(proc, proc.source, false, proc.import_owner,
-      from_saved(proc.imports, from_library(force_of(proc), proc.import_owner)))
+    start_program(proc, proc.source, false, proc.import_owner, carried(proc, force_of(proc), proc.import_owner))
   end
   proc.draft = draft
   if proc.vm then
@@ -711,9 +816,12 @@ local function describe(unit, proc)
   return string.format("[gps=%s,%s,%s] #%d %s", e.position.x, e.position.y, e.surface.name, unit, name)
 end
 
+local SWEEP_TICKS = 60 * 60 * 5 -- imported texts no processor uses are dropped this often
+
 local function on_tick(event)
   local budget = settings.global["macroprocessor-instructions-per-tick"].value
   local now = event.tick
+  if now % SWEEP_TICKS == 0 then sweep_import_texts() end
   local watched, sampling = cost.watched(now)
   for unit, proc in pairs(storage.processors) do
     local entity = proc.entity
@@ -797,7 +905,11 @@ local function run_console(proc, line, owner)
   if not (first and NO_WRAP[first]) then
     prog = compile("_repl(" .. line .. ")", { repl = true })
   end
-  if not prog then prog, err = compile(line, { modules = from_library(force_of(proc), owner) }) end
+  if not prog then
+    -- the console's imports: the player's library, then what the program carries
+    local who = owner or proc.import_owner
+    prog, err = compile(line, { modules = library_then(force_of(proc), who, imports_of(proc)) })
+  end
   if not prog then
     console_log(proc, (err:gsub("^1:", "col ")))
     return
@@ -915,25 +1027,22 @@ end
 -- that no longer compiles keeps running its old code and is flagged
 -- (proc.import_error, shown in its editor).
 -- Returns updated (processors whose program changed), failed.
-local function update_importers(shelf, name, source)
+local function update_importers(shelf, name, source, force_index)
   local key = shelf.shared and ("shared." .. name) or name
   local units = {}
   for unit, proc in pairs(storage.processors) do
-    if proc.imports and proc.imports[key] and proc.vm then
-      local mine
-      if shelf.shared then mine = force_of(proc) == shelf.index else mine = proc.import_owner == shelf.index end
-      if mine then units[#units + 1] = unit end
+    if proc.vm and imports_name(proc, key) and force_of(proc) == force_index then
+      if shelf.shared or proc.import_owner == shelf.index then units[#units + 1] = unit end
     end
   end
   table.sort(units)
   local updated, failed = 0, 0
   for _, unit in ipairs(units) do
     local proc = storage.processors[unit]
-    local saved = proc.imports
-    local lib = from_library(force_of(proc), proc.import_owner)
+    local others = carried(proc, force_of(proc), proc.import_owner)
     local prog, err = compile(proc.source, { modules = function(n)
       if n == key then return source end
-      return saved[n] or lib(n)
+      return others(n)
     end })
     local vm = proc.vm
     local live = vm.paused or vm.status == "running" or vm.status == "waiting"
@@ -944,7 +1053,8 @@ local function update_importers(shelf, name, source)
       vm_mod.log(vm, vm_mod.stamp(game.tick) .. " library program '" .. key .. "' was deployed but doesn't "
         .. "compile here; still running the previous version: " .. err)
     elseif vm.version == prog.version and deep_equal(vm.code, prog.code) and deep_equal(vm.consts, prog.consts) then
-      proc.imports, proc.import_error = prog.imports, nil
+      set_imports(proc, prog.imports)
+      proc.import_error = nil
       vm.lines, vm.functions, vm.var_names, vm.main_end = prog.lines, prog.functions, prog.var_names, prog.main_end
       vm.modules = prog.modules
     else
@@ -952,7 +1062,8 @@ local function update_importers(shelf, name, source)
       local paused = vm.paused
       local fresh = vm_mod.new(prog)
       fresh.log = vm.log -- keep the console
-      proc.vm, proc.imports, proc.import_error = fresh, prog.imports, nil
+      proc.vm, proc.import_error = fresh, nil
+      set_imports(proc, prog.imports)
       clear_outputs(proc)
       if live then
         vm_mod.log(fresh, vm_mod.stamp(game.tick) .. " restarted: library program '" .. key .. "' was deployed")
@@ -999,13 +1110,28 @@ end
 -- processor that imports it (update_importers).
 local function save_as(player, shelf, name, deploy)
   local text = gui.source_text(player) or ""
+  if deploy then
+    -- deploy only code that compiles: the library copy is what processors get when they
+    -- are next reset, built or copied without one they carry
+    local key = shelf.shared and ("shared." .. name) or name
+    local lib = from_library(player.force.index, not shelf.shared and player.index or nil)
+    local prog, err = compile(text, { modules = function(n)
+      if n == key then return text end
+      return lib(n)
+    end })
+    if not prog then
+      -- (the note is rich text: brackets the program quotes mustn't become tags)
+      local shown = err:gsub("%[", "("):gsub("%]", ")")
+      return gui.library_message(player, { "macroprocessor.lib-deploy-error", name, shown }, true)
+    end
+  end
   local ok, e = library.save(shelf, name, text, player.name, game.tick)
   if not ok then return gui.library_message(player, e) end
   gui.show_library_name(player, nil)
   refresh_libraries(shelf)
   set_current(player, name, shelf.shared)
   if not deploy then return gui.library_message(player, { "macroprocessor.lib-saved", name }) end
-  local updated, failed = update_importers(shelf, name, text)
+  local updated, failed = update_importers(shelf, name, text, player.force.index)
   if failed > 0 then
     gui.library_message(player, { "macroprocessor.lib-deployed-failed", name, updated, failed }, true)
   else
@@ -1166,7 +1292,7 @@ local function on_gui_click(event)
       proc.draft = nil
       resume_program(proc)
     elseif not (same and is_running(proc)) then
-      start_program(proc, text, nil, player.index)
+      start_from_editor(proc, text, player.index)
     end
   elseif action == "pause" then
     save_draft(player)
@@ -1182,14 +1308,14 @@ local function on_gui_click(event)
     elseif same and is_running(proc) then
       pause_program(proc)
     else
-      start_program(proc, text, nil, player.index)
+      start_from_editor(proc, text, player.index)
       if proc.vm then pause_program(proc) end
     end
   elseif action == "stop" then
     save_draft(player)
     stop_program(proc)
   elseif action == "reset" then
-    start_program(proc, text, nil, player.index) -- stop, then run from the top
+    start_from_editor(proc, text, player.index) -- stop, then run from the top
   end
   gui.refresh(player, proc)
 end
@@ -1216,6 +1342,7 @@ script.on_configuration_changed(function()
     if lines then vm_mod.mark_old_stamps(lines) end
     recompile_after_update(proc)
   end
+  sweep_import_texts()
   storage.stamps_marked = true -- once: later "[5] ..." lines are printed text
 end)
 
@@ -1299,7 +1426,7 @@ remote.add_interface("macroprocessor", {
     local proc = storage.processors[unit]
     if not proc then return "no macroprocessor " .. tostring(unit) end
     if type(source) ~= "string" then return "source must be a string, got " .. type(source) end
-    start_program(proc, source, nil, player_index)
+    start_from_editor(proc, source, player_index)
     for player_index, u in pairs(storage.open_guis) do -- open editors show the new text
       local player = u == unit and game.get_player(player_index)
       if player then gui.set_source_text(player, source) end

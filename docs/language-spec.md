@@ -579,8 +579,9 @@ from shared.hysteresis import (low,  # parentheses let the list run over several
                                high)
 ```
 
-- A plain name is one of My programs of the player who compiles the program (presses Run, Step or
-  Reset, builds it, or deploys a program it imports). `shared.name` is always the force's Shared
+- A plain name is one of My programs of the player who first compiles the program text (presses
+  Run, Step or Reset on new text, or builds it from a blueprint), and stays theirs: Run, Step or
+  Reset of the same text by a teammate, a copy-paste or a clone keep the original's owner. `shared.name` is always the force's Shared
   library. A program of each kind with the same name are two different modules, and one never
   stands in for the other. A program in the Shared library can only import shared programs, so it
   means the same to everyone.
@@ -612,16 +613,25 @@ from shared.hysteresis import (low,  # parentheses let the list run over several
   and 5,000 lines.
 
 The processor keeps the text of every program it imported, and which player's programs its plain
-imports came from. It is compiled again from that copy after a mod update. When built from a
-blueprint, copy-paste, undo or a clone, it uses the current library version of each module (plain
-names from the builder's programs, or from whoever placed the ghost for a robot), or the copy it
-carries when the library doesn't have it (another map, say).
+imports came from. Whenever it compiles the same program again, it uses those copies: Run, Step
+or Reset with unchanged text (by anyone), a circuit reset, a mod update, and a build from a
+blueprint, copy-paste, undo or a clone, which carry the copies. So a processor moves to a newer
+version of a module only when you press Run on edited text, or when the module is deployed. The
+library is used only for an import the processor doesn't carry (plain names from the builder's
+programs, or from whoever placed the ghost for a robot). Edited text takes each module from the
+library of the player who pressed Run, and falls back to the copy the processor had.
+
+The copies travel with the program: blueprints, copy-paste and undo carry the full text of every
+imported program, My programs included. My programs is your own list, not a secret one: anyone
+who gets a blueprint of your processor, or opens a processor that imports your programs, can read
+what it imports. Each text is kept once per map however many processors import it.
 
 Save only saves: processors that import the program keep running the version they were compiled
-with. Save and deploy also compiles again every processor that imports it, directly or through
+with. Save and deploy first checks that the program compiles (with your library), and refuses,
+saving nothing, if it doesn't. It then compiles again every processor that imports it, directly or through
 another module. For a shared program that is every such processor of the force. For one of My
-programs it is the processors whose plain imports came from your programs. Other players' and
-other forces' processors aren't affected. For each processor:
+programs it is the processors on your force whose plain imports came from your programs. Other
+players' and other forces' processors aren't affected. For each processor:
 
 - If its bytecode is unchanged (only comments or spacing changed), it carries on undisturbed.
 - Otherwise it restarts from the top with the new code: running if it was running, paused at the
