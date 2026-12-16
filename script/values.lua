@@ -13,6 +13,11 @@
 --   range    { t = "range", start, stop, step }
 --   signals  { t = "vec",   v = {sigkey -> int}, s = {sigkey -> SignalID} }   (a wire's signal set)
 --   iterator { t = "iter", ... }
+--   wire ref { t = "wireref", side = "input"|"output", chan = "both"|"red"|"green" }   (ref(input.red))
+--   sig ref  { t = "sigref", side, chan, key = sigkey, sig = SignalID }                (ref(input.red.A))
+--
+-- A reference reads its wire or signal live each time it is used (see M.deref). It acts
+-- as its value in arithmetic, comparisons and truth tests, and as a watch in the waits.
 
 local int32 = require("script.int32")
 local text = require("script.text")
@@ -45,6 +50,24 @@ M.touch = touch
 -- Names signals in str()/repr() of a wire; the VM points this at the host's namer.
 M.name_of = nil
 
+-- `deref(ref)` -> the live value of a wire or signal reference: a "vec" for a wire, an int
+-- for a signal. The VM sets it while it runs (like name_of). Values that are not references
+-- never reach it, so code without references doesn't pay for it.
+M.deref = nil
+
+local function is_ref(x)
+  if type(x) ~= "table" then return false end
+  local t = x.t
+  return t == "sigref" or t == "wireref"
+end
+M.is_ref = is_ref
+
+local function deref(x)
+  local d = M.deref
+  if not d then throw("a reference can't be read here") end
+  return d(x)
+end
+
 M.NONE = { t = "none" }
 local function none() return { t = "none" } end
 M.none = none
@@ -66,6 +89,8 @@ function M.typename(x)
     if t == "vec" then return "signals" end
     if t == "iter" then return "iterator" end
     if t == "func" then return x.builtin and "builtin_function" or "function" end
+    if t == "sigref" then return "signal_ref" end
+    if t == "wireref" then return "wire_ref" end
     return t
   end
   return ty
@@ -140,6 +165,16 @@ function M.short_signal(key)
   return s
 end
 
+-- "ref(input.red.A)", "ref(output['iron-plate'])", "ref(input.green)"
+function M.ref_label(r)
+  local w = r.side .. (r.chan ~= "both" and ("." .. r.chan) or "")
+  if r.t == "wireref" then return "ref(" .. w .. ")" end
+  local name = (M.name_of or function(k) return M.short_signal(k) end)(r.key, r.sig)
+  local letter = name:match("^signal%-([A-Z0-9])$")
+  if letter then return "ref(" .. w .. "." .. letter .. ")" end
+  return "ref(" .. w .. "[" .. repr(name) .. "])"
+end
+
 local function sorted_keys(t)
   local ks = {}
   for k in pairs(t) do ks[#ks + 1] = k end
@@ -193,6 +228,12 @@ local function render(x, top_str)
     if t == "func" then
       if v.builtin then put("<built-in function " .. v.builtin .. ">")
       else put("<function " .. tostring(v.name) .. ">") end
+      return
+    end
+    if t == "sigref" or t == "wireref" then
+      -- str() of a reference is its value; repr() shows what it refers to
+      if as_str and M.deref then walk(M.deref(v), depth, true) return end
+      put(M.ref_label(v))
       return
     end
     local open, close
@@ -271,6 +312,7 @@ function M.truthy(x)
   if t == "list" or t == "tuple" or t == "dict" or t == "set" then return x.n > 0 end
   if t == "vec" then return next(x.v) ~= nil end
   if t == "range" then return M.range_len(x) > 0 end
+  if t == "sigref" or t == "wireref" then return M.truthy(deref(x)) end
   return true
 end
 local truthy = M.truthy
@@ -279,6 +321,12 @@ local eq
 local function eq_deep(a, b, depth)
   if is_numeric(a) and is_numeric(b) then return num(a) == num(b) end
   local ta, tb = type(a), type(b)
+  if (ta == "table" and (a.t == "sigref" or a.t == "wireref"))
+      or (tb == "table" and (b.t == "sigref" or b.t == "wireref")) then
+    -- two wire refs are equal when they name the same wire; otherwise compare the values
+    if ta == tb and a.t == "wireref" and b.t == "wireref" then return a.side == b.side and a.chan == b.chan end
+    return eq_deep(is_ref(a) and deref(a) or a, is_ref(b) and deref(b) or b, depth)
+  end
   if ta ~= "table" or tb ~= "table" then return a == b end
   if a.t ~= b.t then return false end
   local t = a.t
@@ -342,6 +390,9 @@ local function enc(k, depth)
     return "f" .. fmt_float(v)
   end
   if t == "none" then return "n" end
+  if t == "sigref" or t == "wireref" then
+    return nil, "a reference can't be a dict key or set item (its value changes); use int(x)"
+  end
   if t == "tuple" then
     depth = (depth or 0) + 1
     if depth > M.MAX_DEPTH then return nil, "tuple nested too deeply to use as a key" end
@@ -478,6 +529,7 @@ function M.to_signal_int(x)
   if ty == "number" then return x end
   if ty == "boolean" then return x and 1 or 0 end
   if is_float(x) then return trunc(x.v) end
+  if is_ref(x) then return M.to_signal_int(deref(x)) end
   return nil, "signal values must be numbers, got " .. typename(x)
 end
 
@@ -689,6 +741,9 @@ function M.binop(op, a, b)
     end
     return float_op(op, num(a), num(b))
   end
+  if is_ref(a) or is_ref(b) then
+    return M.binop(op, is_ref(a) and deref(a) or a, is_ref(b) and deref(b) or b)
+  end
   local ta, tb = typename(a), typename(b)
   if ta == "signals" then return vec_op(op, a, b, false) end
   if tb == "signals" then return vec_op(op, b, a, true) end
@@ -763,8 +818,14 @@ function M.inplace(op, a, b)
   return M.binop(op, a, b)
 end
 
+local unop
 function M.unop(op, a)
   if op == "not" then return not truthy(a) end
+  if is_ref(a) then return unop(op, deref(a)) end
+  return unop(op, a)
+end
+
+unop = function(op, a)
   if op == "neg" then
     if intlike(a) then return int32.neg(num(a)) end
     if is_float(a) then return F(-a.v) end
@@ -794,6 +855,9 @@ end
 
 local function less(op, a, b, depth)
   if is_numeric(a) and is_numeric(b) then return ordered(op, num(a), num(b)) end
+  if is_ref(a) or is_ref(b) then
+    return less(op, is_ref(a) and deref(a) or a, is_ref(b) and deref(b) or b, depth)
+  end
   local ta, tb = typename(a), typename(b)
   if ta == "str" and tb == "str" then
     touch(floor(math.min(#a, #b) / 16))
@@ -822,6 +886,7 @@ end
 
 -- Membership. `resolve(name)` -> key for signal names (wires).
 function M.contains(container, x, resolve)
+  if is_ref(container) then container = deref(container) end
   local t = typename(container)
   if t == "str" then
     if type(x) ~= "string" then return nil, "'in <string>' requires a string" end

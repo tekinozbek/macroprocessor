@@ -1,4 +1,13 @@
 ---------------------------------------------------------------------------------------------------
+  Features:
+    - ref() makes a live reference to a wire or a signal: ref(input.red), ref(output),
+      ref(input.red.A), ref(input.red[name]). References can be stored and passed to functions, and
+      read their wire or signal each time they are used. On a wire reference w, w.A and w["name"]
+      give a signal reference, which acts as its value in arithmetic, comparisons and builtins.
+      Output references can be written: w.A = 1, w["A"] = 1, w.set(name, v), s.set(v), clear(w).
+      The waits and handlers watch signal references and take a wire reference as the wire, so a
+      function can install on_lt(s, 10, f) for any signal it is given. See help(ref).
+---------------------------------------------------------------------------------------------------
 Version: 1.2.1
 Date: 2026-12-16
   Features:

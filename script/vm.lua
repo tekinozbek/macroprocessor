@@ -37,6 +37,7 @@ function M.new(program)
     var_names = program.var_names,
     functions = program.functions or {},
     main_end = program.main_end, -- pc of the HALT that ends the main program
+    refs = program.uses_refs, -- the program uses ref(): builtins get references' values
     pc = 1,
     stack = {},
     sp = 0,
@@ -208,6 +209,7 @@ end
 -- index helpers -----------------------------------------------------------
 
 local function seq_index(obj, idx, n)
+  if V.is_ref(idx) then idx = V.deref(idx) end
   if not V.intlike(idx) then
     return nil, typename(obj) .. " indices must be integers, not " .. typename(idx)
   end
@@ -253,7 +255,84 @@ local function slice_indices(n, lo, hi, step)
   return idx
 end
 
-local function get_item(ctx, obj, idx)
+local get_item
+
+-- References (ref(), spec 5.3) ------------------------------------------------
+
+-- A reference to the signal `name` (checked now) on a wire.
+local function sig_ref(ctx, side, chan, name)
+  if type(name) ~= "string" then
+    return nil, "signal names are strings, e.g. \"iron-plate\", got " .. typename(name)
+  end
+  local key, sig = ctx.resolve(name)
+  if not key then return nil, sig end
+  return { t = "sigref", side = side, chan = chan, key = key, sig = sig }
+end
+
+-- w.A / w.red on a wire reference, like input.A / input.red
+local function ref_attr(ctx, obj, name)
+  if type(obj) == "table" and obj.t == "wireref" then
+    if obj.chan == "both" and (name == "red" or name == "green") then
+      return { t = "wireref", side = obj.side, chan = name }
+    end
+    return sig_ref(ctx, obj.side, obj.chan, "virtual:signal-" .. name)
+  end
+  return nil, "'" .. typename(obj) .. "' object has no attribute '" .. name .. "'"
+end
+
+local function read_only(r)
+  return "can't write through " .. V.ref_label(r) .. ": input wires are read-only"
+end
+
+-- The live value of a reference: a signals value for a wire, an int for a signal.
+local function deref(vm, host, r)
+  if r.t == "sigref" then
+    if r.side == "output" then
+      return (r.chan == "green" and vm.outputs.green or vm.outputs.red)[r.key] or 0
+    end
+    return host.read(r.chan, r.sig) or 0
+  end
+  return vec_read(vm, host, r.side == "output" and ("out_" .. r.chan) or r.chan)
+end
+
+local function clear_out(vm, chan)
+  local outs = vm.outputs
+  if chan ~= "green" and next(outs.red) ~= nil then outs.red = {}; vm.dirty = true end
+  if chan ~= "red" and next(outs.green) ~= nil then outs.green = {}; vm.dirty = true end
+  rebuild_out_signals(vm)
+end
+
+-- Methods of references: w.set(name, v), w.clear(), s.set(v); the rest act on the value.
+local function ref_method(ctx, obj, name, args, nargs, kw)
+  local vm = ctx.vm
+  if name == "set" then
+    if kw and next(kw) then return nil, "set() takes no keyword arguments" end
+    if obj.side ~= "output" then return nil, read_only(obj) end
+    local r, value = obj, args[2]
+    if obj.t == "wireref" then
+      if nargs ~= 2 then return nil, "set() takes a signal name and a value, e.g. w.set(\"E\", 1)" end
+      local e
+      r, e = sig_ref(ctx, obj.side, obj.chan, args[1])
+      if not r then return nil, e end
+    else
+      if nargs ~= 1 then return nil, "set() takes a value, e.g. s.set(1)" end
+      value = args[1]
+    end
+    local v, e = V.to_signal_int(value)
+    if v == nil then return nil, e end
+    write_signal(vm, r.chan, r.key, r.sig, v)
+    return V.none()
+  end
+  if name == "clear" and obj.t == "wireref" then
+    if nargs > 0 or (kw and next(kw)) then return nil, "clear() takes no arguments" end
+    if obj.side ~= "output" then return nil, "only output can be cleared: clear(output), clear(output.red)" end
+    clear_out(vm, obj.chan)
+    return V.none()
+  end
+  return builtins.call_method(ctx, deref(vm, ctx.host, obj), name, args, nargs, kw)
+end
+
+get_item = function(ctx, obj, idx)
   local t = typename(obj)
   if t == "list" or t == "tuple" then
     local i, e = seq_index(obj, idx, obj.n)
@@ -278,11 +357,13 @@ local function get_item(ctx, obj, idx)
     local key, e = ctx.resolve(idx)
     if not key then return nil, e end
     return obj.v[key] or 0
+  elseif t == "wire_ref" then
+    return sig_ref(ctx, obj.side, obj.chan, idx)
   end
   return nil, "'" .. t .. "' object is not subscriptable"
 end
 
-local function set_item(obj, idx, value)
+local function set_item(obj, idx, value, ctx)
   local t = typename(obj)
   if t == "list" then
     local i, e = seq_index(obj, idx, obj.n)
@@ -291,6 +372,14 @@ local function set_item(obj, idx, value)
     return true
   elseif t == "dict" then
     return V.dict_set(obj, idx, value)
+  elseif t == "wire_ref" then
+    if obj.side ~= "output" then return nil, read_only(obj) end
+    local r, e = sig_ref(ctx, obj.side, obj.chan, idx)
+    if not r then return nil, e end
+    local v, e2 = V.to_signal_int(value)
+    if v == nil then return nil, e2 end
+    write_signal(ctx.vm, r.chan, r.key, r.sig, v)
+    return true
   end
   return nil, "'" .. t .. "' object does not support item assignment"
 end
@@ -360,6 +449,7 @@ local function set_slice(ctx, obj, lo, hi, value)
 end
 
 local function make_iter(ctx, x)
+  if V.is_ref(x) then x = V.deref(x) end
   local t = typename(x)
   if t == "list" or t == "tuple" then return { t = "iter", k = "list", src = x, i = 0 } end
   if t == "range" then return { t = "iter", k = "range", cur = x.start, stop = x.stop, step = x.step } end
@@ -370,6 +460,7 @@ end
 
 -- Signal value from a dict / signals value for VWRITE.
 local function to_output_table(ctx, value)
+  if V.is_ref(value) then value = V.deref(value) end
   local t = typename(value)
   if t == "signals" then
     V.touch(table_size(value.v))
@@ -393,11 +484,27 @@ local function to_output_table(ctx, value)
   return nil, "output needs a set of signals (e.g. input * 2) or a dict like {\"iron-plate\": 5}"
 end
 
+-- output = value, output.red = value: replaces every signal on the wire(s).
+local function write_wire(ctx, chan, value)
+  local v, s = to_output_table(ctx, value)
+  if not v then return nil, s end
+  local vm = ctx.vm
+  local outs = vm.outputs
+  if chan ~= "green" then outs.red = copy(v) end
+  if chan ~= "red" then outs.green = copy(v) end
+  rebuild_out_signals(vm, s)
+  vm.dirty = true
+  return true
+end
+
 ---------------------------------------------------------------------------
 -- Run
 ---------------------------------------------------------------------------
 
 local MAX_ERROR = 500
+
+-- Builtins that are given references as they are; the rest get their values.
+local SEES_REFS = { type = true, repr = true }
 
 local function fail(vm, pc, msg, host)
   msg = tostring(msg)
@@ -423,15 +530,18 @@ local function make_ctx(vm, host)
   local ctx = ctx_cache[vm]
   if ctx and ctx.host == host then
     ctx.cost = 0
+    V.deref = ctx.deref
     return ctx
   end
   ctx = build_ctx(vm, host)
   ctx_cache[vm] = ctx
+  V.deref = ctx.deref
   return ctx
 end
 
 build_ctx = function(vm, host)
   local ctx = { vm = vm, host = host, cost = 0 }
+  ctx.deref = function(r) return deref(vm, host, r) end
   ctx.resolve = function(name)
     if host.resolve then return host.resolve(name) end
     return nil, "signal names can't be resolved here"
@@ -490,17 +600,53 @@ end
 -- names (and the value to compare with), the last of them at stack[last].
 -- Returns the wait table and the stack index just below the first argument,
 -- or nil and an error message. prefix is "wait_" or "on_", for messages.
+-- chan "dyn": the wire is a value (a wire reference) at stack[last], below the arguments.
+-- Signal references among the names pick the wire too (spec 5.3).
 local function read_event(ctx, stack, last, kind, chan, count, prefix)
   local nnames = (kind == "any" and count) or ((kind == "change" or kind == "power" or kind == "empty" or kind == "nonempty") and 0) or 1
   local nvals = (kind == "lt" or kind == "gt" or kind == "eq" or kind == "neq") and 1 or 0
+  local fixed = chan ~= "both" -- the wire was given, so signal references must be on it
+  local wire_err = prefix .. kind .. "(): the wire must be input, input.red or input.green, or a ref() to one"
+  if chan == "dyn" then
+    local r = stack[last]
+    if type(r) ~= "table" or r.t ~= "wireref" or r.side ~= "input" then
+      return nil, wire_err .. ", got " .. (V.is_ref(r) and V.ref_label(r) or typename(r))
+    end
+    chan = r.chan
+    last = last - 1
+  end
   local first = last - nvals - nnames
-  local w = { kind = kind, chan = chan, sigs = {} }
+  local function set_chan(c)
+    if fixed and c ~= chan then return prefix .. kind .. "(): all signals must be on the same wire" end
+    chan, fixed = c, true
+  end
+  if kind == "any" and nnames > 1 then
+    -- wait_any(a, b, w): a wire reference as the last argument is the wire
+    local r = stack[first + nnames]
+    if type(r) == "table" and r.t == "wireref" then
+      if r.side ~= "input" then return nil, wire_err .. ", got " .. V.ref_label(r) end
+      local e = set_chan(r.chan)
+      if e then return nil, e end
+      nnames = nnames - 1
+    end
+  end
+  local w = { kind = kind, sigs = {} }
   for i = 1, nnames do
     local name = stack[first + i]
-    if type(name) ~= "string" then
+    if type(name) == "table" and name.t == "sigref" then
+      if name.side ~= "input" then
+        return nil, prefix .. kind .. (prefix == "on_" and "() watches" or "() waits on")
+          .. " input signals, not " .. V.ref_label(name)
+      end
+      local e = set_chan(name.chan)
+      if e then return nil, e end
+      w.sigs[#w.sigs + 1] = { key = name.key, sig = name.sig }
+      name = nil
+    elseif type(name) ~= "string" then
       return nil, "signal names are strings, e.g. \"iron-plate\", got " .. typename(name)
     end
-    if M.ANY_NAMES[name] then
+    if name == nil then -- a signal reference, done above
+    elseif M.ANY_NAMES[name] then
       w.any = true -- ANY_SIGNAL: some signal on the wire (see check_any)
     elseif M.EVERY_NAMES[name] then
       if nvals ~= 1 then
@@ -515,8 +661,10 @@ local function read_event(ctx, stack, last, kind, chan, count, prefix)
     end
   end
   if w.any or w.every then w.sigs = {} end
+  w.chan = chan
   if nvals == 1 then
     local v = stack[last]
+    if V.is_ref(v) then v = ctx.deref(v) end
     if not (V.intlike(v) or V.is_float(v)) then
       return nil, "the value to compare with must be a number, got " .. typename(v)
     end
@@ -717,7 +865,7 @@ function M.memory(vm, limit)
         add(t.keys[e])
         if t.vals then add(t.vals[e]) end
       end
-    elseif kind == "float" or kind == "none" or kind == "range" then
+    elseif kind == "float" or kind == "none" or kind == "range" or kind == "sigref" or kind == "wireref" then
       units = units + 1
     elseif kind == "func" then
       units = units + 1
@@ -755,7 +903,7 @@ function M.run(vm, host, budget)
     V.ops = 0
     local ok, r = pcall(run_inner, vm, host, budget - total)
     V.ops = 0
-    V.name_of = nil
+    V.name_of, V.deref = nil, nil
     if not ok then
       local msg
       if type(r) == "table" and r.vm_error then
@@ -799,6 +947,7 @@ run_inner = function(vm, host, budget)
   local frame = frames[#frames]
   local locals = frame and frame.locals
   local ctx = make_ctx(vm, host)
+  local refs = vm.refs
   local executed = 0
   -- Step and breakpoints: stop when the source line changes to a different line
   -- than vm.step_line (see M.step), or to a line in vm.breakpoints (a set of
@@ -1029,12 +1178,57 @@ run_inner = function(vm, host, budget)
       end
       stack[sp] = r
       pc = pc + 1
+    elseif op == "GETATTR" then
+      -- w.A, w.red on a wire reference (spec 5.3)
+      local r, e = ref_attr(ctx, stack[sp], ins[2])
+      if r == nil then
+        err_out(e)
+        return executed
+      end
+      stack[sp] = r
+      pc = pc + 1
+    elseif op == "SETATTR" then
+      -- value obj: w.A = value on an output wire reference
+      local obj, value = stack[sp], stack[sp - 1]
+      stack[sp], stack[sp - 1] = nil, nil
+      sp = sp - 2
+      local r, e = ref_attr(ctx, obj, ins[2])
+      if r and r.side ~= "output" then r, e = nil, read_only(r) end
+      if r and r.t == "wireref" then
+        r, e = write_wire(ctx, r.chan, value) -- w.red = ... on ref(output)
+      elseif r then
+        local v
+        v, e = V.to_signal_int(value)
+        if v == nil then r = nil else write_signal(vm, r.chan, r.key, r.sig, v) end
+      end
+      if r == nil then
+        err_out(e)
+        return executed
+      end
+      pc = pc + 1
+    elseif op == "SREF" then
+      -- ref(input.red[name]): name -> signal reference
+      local r, e = sig_ref(ctx, ins[2], ins[3], stack[sp])
+      if r == nil then
+        err_out(e)
+        return executed
+      end
+      stack[sp] = r
+      pc = pc + 1
+    elseif op == "REF" then
+      -- ref(x) of a value: only a reference passes
+      if not V.is_ref(stack[sp]) then
+        err_out("ref() takes a wire or a signal, e.g. ref(input.red) or ref(output.A), got "
+          .. typename(stack[sp]))
+        return executed
+      end
+      pc = pc + 1
     elseif op == "SETITEM" then
       -- value obj idx
       local idx, obj, value = stack[sp], stack[sp - 1], stack[sp - 2]
       stack[sp], stack[sp - 1], stack[sp - 2] = nil, nil, nil
       sp = sp - 3
-      local ok, e = set_item(obj, idx, value)
+      local ok, e = set_item(obj, idx, value, ctx)
       if not ok then
         err_out(e)
         return executed
@@ -1232,24 +1426,16 @@ run_inner = function(vm, host, budget)
       stack[sp] = vec_read(vm, host, ins[2])
       pc = pc + 1
     elseif op == "VWRITE" then
-      local v, s = to_output_table(ctx, stack[sp])
-      if not v then
-        err_out(s)
+      local ok, e = write_wire(ctx, ins[2], stack[sp])
+      if not ok then
+        err_out(e)
         return executed
       end
       stack[sp] = nil
       sp = sp - 1
-      local chan, outs = ins[2], vm.outputs
-      if chan ~= "green" then outs.red = copy(v) end
-      if chan ~= "red" then outs.green = copy(v) end
-      rebuild_out_signals(vm, s)
-      vm.dirty = true
       pc = pc + 1
     elseif op == "CLEAR_OUT" then
-      local chan, outs = ins[2], vm.outputs
-      if chan ~= "green" and next(outs.red) ~= nil then outs.red = {}; vm.dirty = true end
-      if chan ~= "red" and next(outs.green) ~= nil then outs.green = {}; vm.dirty = true end
-      rebuild_out_signals(vm)
+      clear_out(vm, ins[2])
       sp = sp + 1
       stack[sp] = V.none()
       pc = pc + 1
@@ -1263,9 +1449,23 @@ run_inner = function(vm, host, budget)
       local obj = op == "CALLM" and stack[first] or nil
       local r, e
       if op == "CALL" then
+        if refs and not SEES_REFS[name] then
+          -- a builtin gets the values of references (abs(w.A), len(w)), not the references
+          for i = 1, argc do
+            local a = args[i]
+            if type(a) == "table" and (a.t == "sigref" or a.t == "wireref") then args[i] = deref(vm, host, a) end
+          end
+          if kw then
+            for k, a in pairs(kw) do
+              if type(a) == "table" and (a.t == "sigref" or a.t == "wireref") then kw[k] = deref(vm, host, a) end
+            end
+          end
+        end
         ctx.kw_order = kwnames -- dict(a=1, b=2) keeps the order they were written in
         r, e = builtins.FUNCS[name](ctx, args, argc, kw)
         ctx.kw_order = nil
+      elseif refs and type(obj) == "table" and (obj.t == "sigref" or obj.t == "wireref") then
+        r, e = ref_method(ctx, obj, name, args, argc, kw)
       else
         r, e = builtins.call_method(ctx, obj, name, args, argc, kw)
       end
@@ -1312,6 +1512,12 @@ run_inner = function(vm, host, budget)
       if fv.builtin then
         local args = {}
         for i = 1, argc do args[i] = stack[first + i] end
+        if refs and not SEES_REFS[fv.builtin] then
+          for i = 1, argc do
+            local a = args[i]
+            if type(a) == "table" and (a.t == "sigref" or a.t == "wireref") then args[i] = deref(vm, host, a) end
+          end
+        end
         local r, e = builtins.FUNCS[fv.builtin](ctx, args, argc, nil)
         if r == nil then
           err_out(e or (fv.builtin .. "() failed"))
@@ -1411,6 +1617,7 @@ run_inner = function(vm, host, budget)
         return executed
       end
       local st = { t = "until", f = f }
+      if V.is_ref(timeout) then timeout = deref(vm, host, timeout) end
       if not V.is_none(timeout) then
         if not (V.intlike(timeout) or V.is_float(timeout)) then
           err_out("timeout must be a number of ticks")
@@ -1517,6 +1724,7 @@ run_inner = function(vm, host, budget)
         return executed
       end
       local n = stack[sp]
+      if V.is_ref(n) then n = deref(vm, host, n) end
       if not V.intlike(n) and not V.is_float(n) then
         err_out("wait() needs a number of ticks")
         return executed
@@ -1545,6 +1753,7 @@ run_inner = function(vm, host, budget)
         err_out(first)
         return executed
       end
+      if V.is_ref(timeout) then timeout = deref(vm, host, timeout) end
       if not V.is_none(timeout) then
         if not (V.intlike(timeout) or V.is_float(timeout)) then
           err_out("timeout must be a number of ticks")
@@ -1940,7 +2149,7 @@ function M.wake(vm, now, host, budget)
     local ok, entered, epc, e = pcall(enter_handlers, vm, ctx)
     local cost = ctx.cost + floor(V.ops / 4)
     V.ops = 0
-    V.name_of = nil
+    V.name_of, V.deref = nil, nil
     if budget then vm.debt = (vm.debt or 0) + cost end
     if not ok then
       epc, e = vm.pc, type(entered) == "table" and entered.vm_error or ("internal error: " .. tostring(entered))

@@ -14,6 +14,7 @@ help(list), help(f), help(for) ...
 ## Circuit
   input  input.red  input.green  output  output.red  output.green
   clear(output)                      see help(input), help(output)
+  ref(input.red)  ref(input.red.A)   live wire / signal, see help(ref)
 
 ## Control flow
   if elif else   while   for x in ...   break  continue  pass
@@ -93,6 +94,31 @@ change them.
   output.set("E", 1)          output.E = 1 as an expression, for lambdas:
                               on_lt("A", 25, lambda: output.set("E", 1))
   output.red.set(name, v)     one wire (or output.green.set)]],
+  ref = [[
+## ref(x)
+A live reference to a wire or one signal. input.red.A passes its value
+at that moment; ref(input.red.A) can be stored and passed to functions,
+and reads the signal each time it is used.
+
+  w = ref(input.red)          a wire: also ref(input), ref(output.green)
+  s = ref(input.red.A)        a signal: also ref(input.red[name])
+  w.A   w["iron-plate"]       a signal on w (w.red / w.green on ref(input))
+  s + 1   s > 5   abs(s)      a signal acts as its current value
+  for sig, v in w: ...        a wire acts as the whole wire (len, in, ...)
+  int(s)                      the value now (x = s keeps the reference)
+
+## Writing (output references only)
+  o = ref(output.red)
+  o.A = 5   o["iron-plate"] = 1   o.A += 1   o.set("A", 5)   clear(o)
+  ref(output.B).set(3)        one signal
+
+## In waits and handlers
+A signal ref is the signal to watch, and picks its wire. A wire ref is
+the wire:
+  def alarm(s):
+      on_gt(s, 100, lambda sig, v: print(sig, "is high"))
+  alarm(ref(input.red.A))
+  wait_change(ref(input.green))]],
   clear = [[
 ## clear
   clear(output)       remove every output signal
@@ -137,6 +163,8 @@ once a tick, before the program runs. See Cost below.
   timeout=n      give up after n ticks and return None (0: check once)
   wire=input     or input.red / input.green; a last argument works too:
                  wait_gt("A", 5, input.red)
+  ref()s         a ref(input.red.A) is a signal, a ref(input.red) a wire:
+                 wait_gt(s, 5), wait_change(w), see help(ref)
 
 sig is a name ("iron-plate", "A") or a reference like input.red.A.
 Thresholds, wait_any and wait_power return at once if they already hold.

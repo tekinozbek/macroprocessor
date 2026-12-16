@@ -659,7 +659,7 @@ function M.parse(tokens, expr_only)
       for _, item in ipairs(e.items) do check_target(item, t) end
       return e
     end
-    if k == "attr" then fail(t, "cannot assign to an attribute") end
+    if k == "attr" then return e end -- w.A = v through a wire reference (checked when it runs)
     if k == "call" then fail(t, "cannot assign to a function call") end
     fail(t, "cannot assign to this expression")
   end

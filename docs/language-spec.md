@@ -36,6 +36,7 @@ when you scroll.
 | `list`, `tuple`, `dict`, `set` | As in Python. Dicts keep insertion order. Keys can be int, float, bool, str, None, or tuples of those. |
 | `range` | `range(stop)`, `range(start, stop[, step])`. |
 | `signals` | A whole set of signals, such as the value of `input.red` (see 5.2). |
+| `wire_ref`, `signal_ref` | A live reference to a wire or one signal, made by `ref()` (see 5.3). |
 
 Writing a value to a signal converts it. Floats are truncated toward zero, bools become 1/0, and
 the result wraps to 32 bits. Strings, lists and other values can't be written (that's a runtime
@@ -189,6 +190,54 @@ again (`"iron-plate"`, `"signal-A"`, `"water"`, `"recipe:iron-plate"`, `"iron-pl
 `"iron-plate" in input.red`, `input.red.items()/keys()/values()/get(name, 0)`, `dict(input.red)`,
 and `x = input.red` (which takes a snapshot).
 
+### 5.3 References: ref()
+
+`input.red.A` and `input.red` are read where they are written: passing `input.red.A` to a function
+passes its value at that moment, and `x = input.red` takes a snapshot. `ref()` makes a reference
+instead, which can be stored and passed around and reads its wire or signal each time it is used.
+
+```python
+def watch(s, f):
+    on_lt(s, 10, f)                 # s is a live signal: the handler watches it
+
+watch(ref(input.red.A), low)
+watch(ref(input.green.B), low)
+
+def drive(src, dst):
+    dst.A = src.A * 2               # dst.A = ... writes the output
+    dst["iron-plate"] = src["iron-plate"]
+
+drive(ref(input.red), ref(output.green))
+```
+
+- `ref(input)`, `ref(input.red)`, `ref(input.green)` and the same for `output` make a wire
+  reference. `ref(input.red.A)`, `ref(input.red["iron-plate"])` and `ref(input.red[name])` make a
+  signal reference. The name is checked when the reference is made.
+- On a wire reference `w`, `w.A` and `w["iron-plate"]` give a signal reference, with the same
+  names as `input.A` and `input["iron-plate"]`. On a reference to both wires, `w.red` and `w.green`
+  give the one wire, so `ref(input).red.A` is `ref(input.red.A)`.
+- A signal reference acts as its current value in arithmetic, comparisons, `if` and `while`, as an
+  index, and as an argument of a builtin: `s + 1`, `s > 5`, `abs(s)`, `print(s)`, `f"{s}"`. On an
+  output it reads the value the program wrote (the red side for `output`). Storing it keeps the
+  reference: `x = s` and `return w.A` stay live, so use `int(s)` (or `+s`) for the value at that
+  moment. A reference can't be a dict key or set item.
+- A wire reference acts as the whole wire where a `signals` value is used: `for sig, v in w`,
+  `len(w)`, `"A" in w`, `dict(w)`, `w.items()`, `w * 2`, `print(w)`, `output = w`.
+- Writes work through output references only: `w.A = 1`, `w["A"] = 1`, `w.A += 1`,
+  `w.set("A", 1)`, `w.red = {...}` (on `ref(output)`), `clear(w)`, and `s.set(1)` on a signal
+  reference. On an input reference they stop the program with "input wires are read-only".
+- The waits and handlers take signal references as signals and wire references as the wire:
+  `on_lt(s, 10, f)`, `wait_change(w)`, `wait_gt("A", 5, w)`, `wait_any(w.A, w.B)`,
+  `on_change(w, f)`, or `wire=w`. A signal reference picks the wire, like `input.red.A`,
+  and every signal of one call must be on the same wire. They watch input references only. A
+  reference used as the value to compare with (`wait_gt(s, t)`) is read once, when the call is
+  made.
+- `type()` gives `'wire_ref'` or `'signal_ref'`, and `repr()` shows the reference, such as
+  `ref(input.red.A)`. Lists show the references they hold the same way.
+
+References are plain values, so they survive save/load. Reading one costs what reading the wire or
+signal directly costs, and programs that don't call `ref()` don't pay anything for them.
+
 ## 6. Timing and tick semantics
 
 - Each processor runs at most N steps per tick, set by the `macroprocessor-instructions-per-tick`
@@ -248,8 +297,9 @@ Each wait takes an optional `timeout=` in ticks and returns `None` when it runs 
 including `wait_until`, `timeout=0` checks once and, if nothing holds, returns `None` right away
 without yielding. `wire=` (or a trailing positional `input`, `input.red` or `input.green`) picks the
 wire. The default is `input` (red + green). A signal is either a name string (`"iron-plate"`, `"A"`,
-which can be computed at run time) or a signal reference such as `input.red.A`, which also picks
-the wire.
+which can be computed at run time) or a signal such as `input.red.A`, which also picks
+the wire. A `ref()` to a signal or a wire works there too, and is the way to pass one to a function
+(see 5.3).
 
 | Call | Fires when | Returns |
 |---|---|---|
@@ -353,7 +403,7 @@ on_change(input.red, print)         # log every change on the red wire
 - **`sig`** is the name `print(input)` shows, so a letter signal arrives as `"signal-A"`. Wherever
   a signal name is taken (`output.set`, `input[...]`, the waits and handlers), `"A"` and
   `"signal-A"` both work, but to compare `sig` with a name, use the long one: `sig == "signal-A"`.
-- **The wire** is picked as in the waits: `wire=`, a signal reference such as `input.red.A`, or
+- **The wire** is picked as in the waits: `wire=`, a signal such as `input.red.A` or a `ref()`, or
   `input`, `input.red` or `input.green` just before the handler (`on_change(input.red, f)`).
   `ANY_SIGNAL` and `EVERY_SIGNAL` work as in the waits. `on_gt(EVERY_SIGNAL, 0, f)` calls
   `f(signals)` with the whole wire, like `wait_gt(EVERY_SIGNAL, 0)` returns it.
@@ -518,6 +568,7 @@ GETITEM  SETITEM  DELITEM  SLICE  SETSLICE  UNPACK n  GETITER  FORITER exit
 CALL builtin,argc,kwnames  CALLM method,argc,kwnames  CALLF fn,argc  RET
 READ wire,sig  READ_DYN wire  OUT_READ sig,wire  OUT_READ_DYN wire  WRITE sig,wire  WRITE_DYN wire
 VREAD wire  VWRITE wire  CLEAR_OUT wire  WAIT  WAIT_EV kind wire n  ON_EV kind wire n  HALT
+SREF side,wire  REF  GETATTR name  SETATTR name   (references; WAIT_EV/ON_EV wire "dyn")
 MKFUNC fi ncap  PUSH_FN name  LOAD_LN slot  CALLV argc  JSET target slot
 KEYS_BEGIN  KEYS_NEXT target  KEYS_STORE  KEYS_END name kw  WU_BEGIN  WU_CALL  WU_TEST target
 ```

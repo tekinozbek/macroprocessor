@@ -167,6 +167,7 @@ local function compile_ast(ast, resolve_signal, opts)
 
   -- current scope: nil at top level, else { locals = {name -> slot}, names = {}, globals = {} }
   local scope = nil
+  local uses_refs = false -- the program calls ref()
 
   local function check_name_usable(name, n)
     if RESERVED[name] then err_at(n, "'" .. name .. "' is a reserved name") end
@@ -198,7 +199,7 @@ local function compile_ast(ast, resolve_signal, opts)
       emit("PUSH", name == "ANY_SIGNAL" and "signal-anything" or "signal-everything")
       return
     end
-    if SPECIAL[name] then err_at(n, "'" .. name .. "' can't be used as a value; call it with " .. name .. "(...)") end
+    if SPECIAL[name] or name == "ref" then err_at(n, "'" .. name .. "' can't be used as a value; call it with " .. name .. "(...)") end
     check_name_usable(name, n)
     err_at(n, "name '" .. name .. "' is never assigned")
   end
@@ -298,6 +299,31 @@ local function compile_ast(ast, resolve_signal, opts)
         callv(n)
         return
       end
+      if name == "ref" then
+        -- ref(input.red), ref(output.A), ref(input[name]): a reference to a wire or signal (spec 5.3)
+        if #args ~= 1 or #kwargs > 0 then
+          err_at(n, "ref() takes one wire or signal, e.g. ref(input.red) or ref(input.red.A)")
+        end
+        local a = args[1]
+        uses_refs = true -- references can only come from ref(), so the VM checks for them only then
+        if a.k == "port" then
+          cur_line = n.line
+          emit("PUSH", { t = "wireref", side = a.side, chan = a.chan })
+        elseif a.k == "sig" and a.signal then
+          local c = consts[const_of(a.signal, a)]
+          cur_line = n.line
+          emit("PUSH", { t = "sigref", side = a.side, chan = a.chan, key = c.key, sig = c.signal })
+        elseif a.k == "sig" then
+          expr(a.key)
+          cur_line = n.line
+          emit("SREF", a.side, a.chan)
+        else
+          expr(a)
+          cur_line = n.line
+          emit("REF")
+        end
+        return
+      end
       if name == "wait_until" then
         local timeout
         for _, kw in ipairs(kwargs) do
@@ -351,8 +377,10 @@ local function compile_ast(ast, resolve_signal, opts)
         local kind = WAIT_EVENTS[name] or ON_EVENTS[name]
         local is_on = ON_EVENTS[name] ~= nil
         local chan, timeout
+        local dyn -- a wire given as a value, such as a ref(input.red) in a variable
         local function set_chan(c, where)
           if chan and chan ~= c then err_at(where, name .. "(): all signals must be on the same wire") end
+          if dyn and c then err_at(where, name .. "(): the wire is given twice") end
           chan = c
         end
         local function wire_of(a)
@@ -361,8 +389,20 @@ local function compile_ast(ast, resolve_signal, opts)
           end
           return a.chan
         end
+        local function set_dyn(a)
+          if dyn or (chan and a) then err_at(a, name .. "(): the wire is given twice") end
+          dyn = a
+        end
+        local function wire_arg(a)
+          -- input.red as written, or any other expression: a wire reference when it runs
+          if a.k == "port" or a.k == "sig" or a.k == "str" or a.k == "int" or a.k == "float" or a.k == "lambda" then
+            set_chan(wire_of(a), a)
+          else
+            set_dyn(a)
+          end
+        end
         for _, kw in ipairs(kwargs) do
-          if kw.name == "wire" then set_chan(wire_of(kw.value), kw.value)
+          if kw.name == "wire" then wire_arg(kw.value)
           elseif kw.name == "timeout" and not is_on then timeout = kw.value
           else err_at(kw, name .. "() got an unexpected keyword argument '" .. kw.name .. "'") end
         end
@@ -378,27 +418,42 @@ local function compile_ast(ast, resolve_signal, opts)
           end
           pos[#pos] = nil
         end
-        -- a trailing input / input.red / input.green is the wire
+        local want = ({ change = 0, power = 0, empty = 0, nonempty = 0, signal = 1, lt = 2, gt = 2, eq = 2, neq = 2 })[kind]
+        -- a trailing input / input.red / input.green is the wire, and so is one argument
+        -- more than the call takes (a wire reference, checked when it runs)
         local last = pos[#pos]
         if last and last.k == "port" then
           set_chan(wire_of(last), last)
           pos[#pos] = nil
+        elseif last and want and #pos == want + 1 and kind ~= "power" then
+          wire_arg(last)
+          pos[#pos] = nil
         end
+        local sig_chan -- with a wire value, signals written as input.red.A are references to check
         local function signal_arg(a)
           if a.k == "sig" then
             if a.side ~= "input" then err_at(a, name .. (is_on and "() watches input signals" or "() waits on input signals")) end
-            set_chan(a.chan, a)
+            if dyn then
+              if sig_chan and sig_chan ~= a.chan then err_at(a, name .. "(): all signals must be on the same wire") end
+              sig_chan = a.chan
+            else
+              set_chan(a.chan, a)
+            end
             if a.signal then
-              const_of(a.signal, a) -- checks the name now
-              emit("PUSH", a.signal)
+              local c = consts[const_of(a.signal, a)] -- checks the name now
+              if dyn then
+                emit("PUSH", { t = "sigref", side = a.side, chan = a.chan, key = c.key, sig = c.signal })
+              else
+                emit("PUSH", a.signal)
+              end
             else
               expr(a.key)
+              if dyn then emit("SREF", a.side, a.chan) end
             end
           else
             expr(a)
           end
         end
-        local want = ({ change = 0, power = 0, empty = 0, nonempty = 0, signal = 1, lt = 2, gt = 2, eq = 2, neq = 2 })[kind]
         if kind == "any" then
           if #pos == 0 then err_at(n, name .. "() needs at least one signal name") end
           for _, a in ipairs(pos) do signal_arg(a) end
@@ -414,7 +469,12 @@ local function compile_ast(ast, resolve_signal, opts)
           if want >= 1 then signal_arg(pos[1]) end
           if want == 2 then expr(pos[2]) end
         end
-        if kind == "power" and chan then err_at(n, name .. "() takes no wire") end
+        if kind == "power" and (chan or dyn) then err_at(n, name .. "() takes no wire") end
+        if dyn then
+          uses_refs = true
+          expr(dyn)
+          chan = "dyn" -- the wire is on the stack, below the timeout or handler
+        end
         if is_on then
           expr(handler)
           cur_line = n.line
@@ -674,8 +734,14 @@ local function compile_ast(ast, resolve_signal, opts)
           err_at(n, "math has no attribute '" .. n.name .. "'")
         end
         emit("PUSH", { t = "float", v = v })
+      elseif n.obj.k == "name" and n.obj.name == "random" and not (scope and scope.locals.random)
+          and not assigned_global.random then
+        err_at(n, "random." .. n.name .. " is a function; call it, e.g. random.random()")
       else
-        err_at(n, "attributes are only used for method calls, e.g. items.append(x)")
+        -- w.A / w.red on a wire reference (spec 5.3); other values have no attributes
+        expr(n.obj)
+        cur_line = n.line
+        emit("GETATTR", n.name)
       end
     elseif k == "index" then
       expr(n.obj)
@@ -737,6 +803,10 @@ local function compile_ast(ast, resolve_signal, opts)
       end
     elseif k == "port" then
       emit("VWRITE", t.chan)
+    elseif k == "attr" then
+      expr(t.obj)
+      cur_line = t.line
+      emit("SETATTR", t.name)
     elseif k == "tuple" or k == "list" then
       emit("UNPACK", #t.items)
       for _, item in ipairs(t.items) do store_target(item) end
@@ -799,6 +869,17 @@ local function compile_ast(ast, resolve_signal, opts)
         cur_line = s.line
         emit("BIN", s.op)
         emit("VWRITE", t.chan)
+      elseif t.k == "attr" then
+        -- w.A += 1 through a wire reference
+        expr(t.obj)
+        emit("DUP")
+        cur_line = t.line
+        emit("GETATTR", t.name)
+        expr(s.value)
+        cur_line = s.line
+        emit("BIN", s.op)
+        emit("SWAP")
+        emit("SETATTR", t.name)
       else
         err_at(s, "augmented assignment needs a single target")
       end
@@ -1007,6 +1088,7 @@ local function compile_ast(ast, resolve_signal, opts)
 
   return {
     version = M.VERSION,
+    uses_refs = uses_refs or nil,
     code = code,
     lines = lines,
     consts = consts,

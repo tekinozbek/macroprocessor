@@ -2111,5 +2111,257 @@ test("1.2.1 review: library names can't hold rich text", function()
   eq(lib.clean_name("  " .. string.rep(" ", 50000) .. "x  "), "x")
 end)
 
+-- References (ref(), spec 5.3) -------------------------------------------------
+
+local function plain_log(vm)
+  local l = {}
+  for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^\2%[%d+%] ", "")) end
+  return table.concat(l, "|")
+end
+
+test("ref: signal references read live and act like numbers", function()
+  local vm = run(table.concat({
+    "s = ref(input.red.A)",
+    "w = ref(input.green)",
+    "a = []",
+    "for i in range(3):",
+    "    a.append(s + 0)",
+    "    wait()",
+    "b = s * 2 + w.B",
+    "c = s > 5 and w['B'] == 7",
+    "d = [abs(-s), int(s), str(s), f'{s}', type(s), type(w), repr(s), repr(w)]",
+    "e = sorted([w.B, s, 3])",
+    "f = -s + (not s) + (+s)",
+    "g = 'x' * w.B if s else 0",
+    "h = [10, 20, 30, 40, 50, 60, 70, 80][w.B]",
+    "print(s, w)",
+  }, "\n"), { on_tick = function(t, h)
+      h.red["virtual:signal-A"] = t
+      h.green["virtual:signal-B"] = 7
+    end })
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "a"), "[0, 1, 2]")
+  eq(var(vm, "b"), 3 * 2 + 7)
+  eq(var(vm, "c"), false)
+  eq(gshow(vm, "d"), "[3, 3, '3', '3', 'signal_ref', 'wire_ref', 'ref(input.red.A)', 'ref(input.green)']")
+  eq(gshow(vm, "e"), "[ref(input.red.A), 3, ref(input.green.B)]") -- sorted by value, refs kept
+  eq(var(vm, "f"), 0)
+  eq(var(vm, "g"), "xxxxxxx")
+  eq(var(vm, "h"), 80)
+  eq(plain_log(vm), "3 {'signal-B': 7}")
+end)
+
+test("ref: functions take wires and signals", function()
+  local vm = run(table.concat({
+    "def total(w):",
+    "    return w.A + w['iron-plate']",
+    "def pick(s):",
+    "    return s * 10",
+    "x = total(ref(input.red))",
+    "y = total(ref(input))",
+    "z = pick(ref(input.green.A)) + pick(ref(input).green.A)",
+    "n = 'iron-plate'",
+    "q = pick(ref(input.red[n]))",
+    "r = [v for k, v in ref(input.red)]",
+    "l = len(ref(input))",
+    "k = 'iron-plate' in ref(input.red)",
+    "i = ref(input.red).items()",
+    "red = ref(input).red",
+    "f = abs",
+    "m = [f(ref(input.red.A)), max([ref(input.red.A), 0]) + 0, '{}'.format(ref(input.green.A))]",
+  }, "\n"), { inputs = { red = { ["virtual:signal-A"] = 1, ["item:iron-plate"] = 2 },
+    green = { ["virtual:signal-A"] = 4 } } })
+  eq(vm.status, "halted", vm.error)
+  eq(var(vm, "x"), 3)
+  eq(var(vm, "y"), 7)
+  eq(var(vm, "z"), 80)
+  eq(var(vm, "q"), 20)
+  eq(gshow(vm, "r"), "[2, 1]")
+  eq(var(vm, "l"), 2)
+  eq(var(vm, "k"), true)
+  eq(gshow(vm, "i"), "[('iron-plate', 2), ('signal-A', 1)]")
+  eq(gshow(vm, "red"), "ref(input.red)")
+  eq(gshow(vm, "m"), "[1, 1, '4']")
+end)
+
+test("ref: writes through output references", function()
+  local vm = run(table.concat({
+    "def drive(w, n):",
+    "    w.A = n",
+    "    w['iron-plate'] = n * 2",
+    "    w.B += 5",
+    "    w.set('C', 1.9)",
+    "    return int(w.A)",
+    "x = drive(ref(output.red), 3)",
+    "s = ref(output.green.D)",
+    "s.set(9)",
+    "y = s + 1",
+    "o = ref(output)",
+    "o.green = {'E': 4}",
+    "o.red.F = 6",
+    "clear(ref(output.red)) if False else None",
+  }, "\n"))
+  eq(vm.status, "halted", vm.error)
+  eq(var(vm, "x"), 3)
+  eq(var(vm, "y"), 10)
+  local red, green = vm.outputs.red, vm.outputs.green
+  eq(red["virtual:signal-A@normal"], 3)
+  eq(red["item:iron-plate@normal"], 6)
+  eq(red["virtual:signal-B@normal"], 5)
+  eq(red["virtual:signal-C@normal"], 1)
+  eq(red["virtual:signal-F@normal"], 6)
+  eq(green["virtual:signal-E@normal"], 4)
+  eq(green["virtual:signal-D@normal"], nil) -- replaced by o.green = ...
+  vm = run("o = ref(output.red)\no.A = 1\no.B = 2\nclear(o)\no.C = 3\n")
+  eq(vm.status, "halted", vm.error)
+  eq(vm.outputs.red["virtual:signal-A@normal"], nil)
+  eq(vm.outputs.red["virtual:signal-C@normal"], 3)
+end)
+
+test("ref: input references can't be written, and errors are clear", function()
+  local function err(src)
+    local vm = run(src)
+    eq(vm.status, "error", "no error for " .. src)
+    return vm.error
+  end
+  assert(err("w = ref(input.red)\nw.A = 1"):find("can't write through ref%(input.red.A%): input wires are read%-only"))
+  assert(err("w = ref(input)\nw['A'] = 1"):find("read%-only"))
+  assert(err("s = ref(input.A)\ns.set(1)"):find("read%-only"))
+  assert(err("clear(ref(input))"):find("only output can be cleared"))
+  assert(err("x = [1]\ny = x.foo"):find("'list' object has no attribute 'foo'"))
+  assert(err("x = 5\nx.A = 1"):find("'int' object has no attribute 'A'"))
+  assert(err("x = ref(5)"):find("ref%(%) takes a wire or a signal"))
+  assert(err("w = ref(input)\nx = w['bogus']"):find("unknown signal"))
+  assert(err("w = ref(input)\nd = {w.A: 1}"):find("can't be a dict key"))
+  assert(err("w = ref(output)\nw.A = 'x'"):find("signal values must be numbers"))
+  assert(compile_err("x = ref(input, output)"):find("ref%(%) takes one wire or signal"))
+  assert(compile_err("x = ref"):find("'ref' can't be used as a value"))
+  assert(compile_err("x = random.foo"):find("is a function"))
+  -- a program's own ref still wins
+  local vm = run("def ref(x):\n    return x + 1\ny = ref(1)\n")
+  eq(var(vm, "y"), 2)
+  vm = run("ref = 3\ny = ref + 1\n")
+  eq(var(vm, "y"), 4)
+end)
+
+test("ref: waits and handlers watch references", function()
+  local vm = run(table.concat({
+    "def watch(s, w):",
+    "    on_gt(s, 5, lambda sig, v: print('gt', sig, v, tick()))",
+    "    on_change(w, lambda ch: print('change', ch, tick()))",
+    "watch(ref(input.red.A), ref(input.green))",
+    "r = ref(input.red)",
+    "print(wait_gt(r.B, 0), tick())",
+    "print(wait_eq('C', 1, r), tick())",
+    "print(wait_any('D', r.E, wire=r), tick())",
+    "print(wait_lt(r.A, 3, timeout=0))",
+    "wait(3)",
+    "halt()",
+  }, "\n"), { on_tick = function(t, h)
+      if t == 2 then h.red["virtual:signal-A"] = 9; h.green["virtual:signal-A"] = 1 end
+      if t == 4 then h.red["virtual:signal-B"] = 2 end
+      if t == 6 then h.green["virtual:signal-C"] = 1 end -- wrong wire
+      if t == 7 then h.red["virtual:signal-C"] = 1 end
+      if t == 9 then h.red["virtual:signal-E"] = 4 end
+    end })
+  eq(vm.status, "halted", vm.error)
+  eq(plain_log(vm), "gt signal-A 9 2|change [('signal-A', 1)] 2|('signal-B', 2) 4|change [('signal-C', 1)] 6|"
+    .. "('signal-C', 1) 7|('signal-E', 4) 9|None")
+  -- signals on different wires, and output references, are errors
+  local function err(src)
+    local v = run(src)
+    eq(v.status, "error", "no error for " .. src)
+    return v.error
+  end
+  assert(err("wait_gt(ref(input.red.A), 0, ref(input.green))"):find("all signals must be on the same wire"))
+  assert(err("wait_any(ref(input.red.A), ref(input.green.B))"):find("all signals must be on the same wire"))
+  assert(err("wait_gt(ref(input.red.A), 0, wire=input.green)"):find("all signals must be on the same wire"))
+  assert(err("on_gt(ref(output.A), 0, print)"):find("watches input signals, not ref%(output.A%)"))
+  assert(err("w = ref(output)\nwait_change(w)"):find("wire must be input, input.red or input.green, or a ref"))
+  assert(err("w = 5\nwait_change(wire=w)"):find("wire must be"))
+  assert(compile_err("wait_lt('A', 5, 3)"):find("wire must be"))
+  assert(compile_err("w = ref(input)\nwait_gt('A', 1, input.red, wire=w)"):find("the wire is given twice"))
+  assert(compile_err("w = ref(input)\nwait_power(w)"):find("takes"))
+end)
+
+test("ref: references survive save/load and count for memory", function()
+  local src = table.concat({
+    "def f(s, o):",
+    "    while True:",
+    "        o.A = s * 2",
+    "        wait()",
+    "f(ref(input.red.B), ref(output.green))",
+  }, "\n")
+  local prog = assert(compiler.compile(src, resolve))
+  local vm = vm_mod.new(prog)
+  local host = make_host()
+  for t = 0, 5 do
+    host.now = t
+    host.red["virtual:signal-B"] = t
+    vm_mod.wake(vm, t, host)
+    vm_mod.run(vm, host, 100)
+  end
+  local restored = load("return " .. serialize(vm))()
+  for t = 6, 8 do
+    host.now = t
+    host.red["virtual:signal-B"] = t
+    vm_mod.wake(restored, t, host)
+    vm_mod.run(restored, host, 100)
+  end
+  eq(restored.status, "waiting", restored.error)
+  eq(restored.outputs.green["virtual:signal-A@normal"], 16)
+  -- a handler watching a reference keeps watching after a load
+  vm = vm_mod.new(assert(compiler.compile("s = ref(input.green.A)\non_gt(s, 0, lambda: print('hit', tick()))\n",
+    resolve)))
+  host = make_host()
+  vm_mod.wake(vm, 0, host)
+  vm_mod.run(vm, host, 100)
+  restored = load("return " .. serialize(vm))()
+  for t = 1, 4 do
+    host.now = t
+    if t == 3 then host.green["virtual:signal-A"] = 1 end
+    vm_mod.wake(restored, t, host)
+    if restored.status == "running" then vm_mod.run(restored, host, 100) end
+  end
+  eq(plain_log(restored), "end of program, waiting for events|hit 3")
+  -- a reference counts as one item, however many signals its wire has
+  vm = run("a = [ref(input.red.A)] * 1000\nb = [ref(input)] * 1000\nc = [ref(input.red[str('A')]) for i in range(1000)]\n")
+  eq(vm.status, "halted", vm.error)
+  local m = vm_mod.memory(vm)
+  assert(m < 4100, tostring(m)) -- 3 lists of 1000, plus the 1000 refs in c
+end)
+
+test("ref: whole-wire reads through a reference cost like input", function()
+  local inputs = { red = {} }
+  for i = 1, 400 do inputs.red["item:thing-" .. i] = i end
+  local function steps(src)
+    local prog = assert(compiler.compile(src, resolve))
+    local vm = vm_mod.new(prog)
+    local host = make_host(inputs)
+    return vm_mod.run(vm, host, 100000)
+  end
+  local direct = steps("x = len(input.red)\n")
+  local via = steps("w = ref(input.red)\nx = len(w)\n")
+  assert(direct >= 100, tostring(direct))
+  assert(math.abs(via - direct) <= 4, direct .. " vs " .. via)
+end)
+
+test("ref: help", function()
+  local help = require("script.help")
+  assert(help.raw("ref"):find("^## ref%(x%)"))
+  local vm = run("help(ref)\nhelp('ref')\n")
+  eq(vm.status, "halted", vm.error)
+  assert(table.concat(vm.log, "\n"):find("A live reference"))
+end)
+
+test("ref: existing programs compile to the same bytecode", function()
+  -- the waits and attribute changes only add code paths for references
+  local prog = assert(compiler.compile("on_lt(input.red.A, 5, lambda: 0)\nwait_gt('B', 1, input.green)\n"
+    .. "wait_any('A', 'B', wire=input.red)\nx = input.red['A']\noutput.A = 1\n", resolve))
+  for _, ins in ipairs(prog.code) do
+    assert(ins[1] ~= "SREF" and ins[1] ~= "GETATTR" and ins[1] ~= "SETATTR" and ins[3] ~= "dyn", ins[1])
+  end
+end)
+
 print(string.format("%d passed, %d failed", passed, failed))
 if failed > 0 then os.exit(1) end
