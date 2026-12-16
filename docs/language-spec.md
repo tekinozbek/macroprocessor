@@ -583,7 +583,9 @@ from shared.hysteresis import (low,  # parentheses let the list run over several
   program with plain imports on it (pressed Run, Step or Reset, or built it from a blueprint).
   Ownership doesn't change after that. When a teammate edits the program and presses Run, its plain
   imports still come from the owner's programs, never the teammate's. Copy-paste and clones keep
-  the original's owner. `shared.name` is always the force's Shared
+  the original's owner. The processor's tooltip (hover over it) names the owner. When the owner is
+  removed from the map, the processor has no owner and keeps running the copies it carries; the
+  next player to compile it becomes its owner. `shared.name` is always the force's Shared
   library. A program of each kind with the same name are two different modules, and one never
   stands in for the other. A program in the Shared library can only import shared programs, so it
   means the same to everyone.

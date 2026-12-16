@@ -466,8 +466,8 @@ Uses another library program as a module.
   from hysteresis import update as upd, low
 
 A plain name is one of My programs of the processor's owner (who first
-ran it), even when a teammate presses Run; shared.name is one of your
-force's Shared library. A shared program can only import shared ones.
+ran it; its tooltip says), even when a teammate presses Run; shared.name
+is one of your force's Shared library. A shared program can only import shared ones.
 
 A module keeps its own names: its variables and functions are m.name to
 you, and it can't see yours. Its top-level code runs once, where it is
