@@ -29,7 +29,7 @@ must stay Lua 5.2-compatible.
 1. Fast-forward `main` to `experimental`.
 2. Set the version in `info.json` and add the changelog entry.
 3. Commit, then tag `vX.Y.Z`.
-4. Build the zip with `git archive --prefix=macroprocessor/ -o macroprocessor_X.Y.Z.zip HEAD`.
+4. Build the zip with `python package.py` (writes `dist/macroprocessor_X.Y.Z.zip`).
    `.gitattributes` keeps dev-only files out of it.
 5. Push `main` and the tag, and fast-forward and push `experimental`.
 6. Run `gh release create vX.Y.Z` with the changelog entry as notes and the zip attached.

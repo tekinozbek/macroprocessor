@@ -1,6 +1,6 @@
 * text=auto eol=lf
 *.png binary
-# Not shipped in the mod zip (git archive, see README "Releasing")
+# Not shipped in the mod zip (package.py reads these, and git archive honours them)
 /blender export-ignore
 /tests export-ignore
 /examples export-ignore

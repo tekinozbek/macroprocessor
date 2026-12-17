@@ -91,16 +91,34 @@ To work on the mod, link this folder into your Factorio mods folder as `macropro
 mklink /J "%APPDATA%\Factorio\mods\macroprocessor" "<path to this folder>"
 ```
 
-To build the release zip, commit everything and run:
-
-```
-git archive --prefix=macroprocessor/ -o macroprocessor_<version>.zip HEAD
-```
-
-`.gitattributes` keeps `blender/`, `tests/`, the art generator and the thumbnail source out of it.
+To build the mod zip, run `python package.py` (Python 3.8+, nothing to install). It writes
+`dist/macroprocessor_<version>.zip`, taking the name and version from `info.json`. In a git
+checkout it packs the tracked files as they are on disk, so commit first for a release build.
+`.gitattributes` (`export-ignore`) keeps `blender/`, `tests/`, `examples/`, the art generator, the
+thumbnail source out of it, as for `git archive`, and the script leaves out itself and `dist/`. `--list` shows what
+would be packed, and `--install` also copies the zip into Factorio's mods folder.
 
 The mod is written from scratch. It was inspired by fCPU, but fCPU's code is under a "Limited
 Distribution Only" licence, so none of its code or art is used here.
+
+## Building the experimental branch
+
+The `experimental` branch has the newest work before it is released. **It is unsupported:** it can
+have bugs, and saves made with it might not load in a release, or might lose programs or processor
+state. Back up your save before trying it.
+
+1. Get the branch: `git clone -b experimental https://github.com/tekinozbek/macroprocessor`, or
+   download it from GitHub (Code > Download ZIP on the `experimental` branch) and unzip it.
+2. In that folder, run `python package.py --install` (Python 3.8+). It builds the zip and copies it
+   into Factorio's mods folder: `%APPDATA%\Factorio\mods` on Windows,
+   `~/Library/Application Support/factorio/mods` on macOS, and `~/.factorio/mods` on Linux. For
+   another mods folder (such as a Steam or portable install), pass it:
+   `python package.py --install "D:\Games\Factorio\mods"`.
+3. Move any other copy of Macroprocessor out of the mods folder. The script lists the ones it
+   finds.
+
+The experimental zip has the version of the last release, so it has the same file name as that
+release. To go back to the release, download it again from the mod portal.
 
 ## License
 
