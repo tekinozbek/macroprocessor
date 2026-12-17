@@ -112,7 +112,13 @@ blender/      the 3D model and its render scripts (see blender/README.md)
 docs/         language spec
 script/       lexer, parser, compiler, VM (pure Lua), builtins, signal names, editor GUI, help text
 tests/        plain-Lua unit tests: lua tests/run.lua (Lua 5.2+)
+tests/ingame/ the in-game test board: a blueprint of test programs to run in a real game
 ```
+
+`tests/ingame/board.txt` is a blueprint string. Paste it into a game, connect one of its poles to
+power, and wait about 10 seconds. Each test has a lamp that turns green or red, and the lamp on the
+right turns green when every test passed. To change a test, edit its program in `tests/ingame/` and
+run `python tests/ingame/make_board.py` to build the blueprint again.
 
 To work on the mod, link this folder into your Factorio mods folder as `macroprocessor`. On Windows:
 

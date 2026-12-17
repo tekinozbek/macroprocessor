@@ -45,10 +45,13 @@ Run `lua tests/run.lua` from the repo root (Lua 5.4, with the tests shimming `bi
 
 1. Check every commit since the last release for anything that could break existing programs
    (rule 8). Read each diff, not just the message, and report what you found to Tekin.
-2. Fast-forward `main` to `experimental`.
-3. Set the version in `info.json` and add the changelog entry (ask Tekin first, rule 3).
-4. Commit, then tag `vX.Y.Z`.
-5. Build the zip with `python package.py` (writes `dist/macroprocessor_X.Y.Z.zip`).
+2. Ask Tekin to run the in-game test board on the build: paste `tests/ingame/board.txt`, connect
+   power, wait for the right-hand lamp to turn green, then save, load and check it is still green.
+   Run `python tests/ingame/make_board.py` first if a test changed.
+3. Fast-forward `main` to `experimental`.
+4. Set the version in `info.json` and add the changelog entry (ask Tekin first, rule 3).
+5. Commit, then tag `vX.Y.Z`.
+6. Build the zip with `python package.py` (writes `dist/macroprocessor_X.Y.Z.zip`).
    `.gitattributes` keeps dev-only files out of it.
-6. Push `main` and the tag, and fast-forward and push `experimental`.
-7. Run `gh release create vX.Y.Z` with the changelog entry as notes and the zip attached.
+7. Push `main` and the tag, and fast-forward and push `experimental`.
+8. Run `gh release create vX.Y.Z` with the changelog entry as notes and the zip attached.
