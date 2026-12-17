@@ -40,6 +40,7 @@ local function kw_only(name, kw, allowed)
 end
 
 local function check_int(name, x, what)
+  if V.is_ref(x) then x = V.deref(x) end -- l.pop(s): a reference acts as its value
   if not intlike(x) then
     return nil, name .. "() " .. (what or "argument") .. " must be an int, not " .. typename(x)
   end

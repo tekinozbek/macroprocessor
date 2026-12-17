@@ -404,7 +404,14 @@ local function del_item(ctx, obj, idx)
   return nil, "'" .. t .. "' object does not support item deletion"
 end
 
+-- A reference as a slice bound acts as its value: x[1:s]
+local function bound(x)
+  if V.is_ref(x) then return V.deref(x) end
+  return x
+end
+
 local function get_slice(ctx, obj, lo, hi, step)
+  lo, hi, step = bound(lo), bound(hi), bound(step)
   local t = typename(obj)
   local n
   if t == "list" or t == "tuple" then n = obj.n
@@ -424,6 +431,7 @@ local function get_slice(ctx, obj, lo, hi, step)
 end
 
 local function set_slice(ctx, obj, lo, hi, value)
+  lo, hi = bound(lo), bound(hi)
   if typename(obj) ~= "list" then return nil, "only lists support slice assignment" end
   local idx, e = slice_indices(obj.n, lo, hi, V.none())
   if not idx then return nil, e end

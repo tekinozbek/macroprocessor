@@ -2192,6 +2192,38 @@ test("ref: signal references read live and act like numbers", function()
   eq(plain_log(vm), "3 {'signal-B': 7}")
 end)
 
+test("ref: slice bounds and method arguments take a reference's value", function()
+  local vm = run(table.concat({
+    "s = ref(input.red.A)",
+    "x = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]",
+    "a = x[1:s]",
+    "b = x[s:]",
+    "c = x[::s]",
+    "d = 'abcdefghij'[s:]",
+    "e = (0, 1, 2, 3, 4, 5, 6, 7, 8)[s - 2:s]",
+    "y = list(range(10))",
+    "y[s:] = [70]",
+    "y[0:s - 6] = []",
+    "l = [0, 1, 2, 3, 4, 5, 6, 7, 8]",
+    "p = l.pop(s)",
+    "l.insert(s, 99)",
+    "m = []",
+    "m.extend(ref(input.red))",
+    "m.append(s)",
+  }, "\n"), { inputs = { red = { ["virtual:signal-A"] = 7 } } })
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "a"), "[1, 2, 3, 4, 5, 6]")
+  eq(gshow(vm, "b"), "[7, 8, 9]")
+  eq(gshow(vm, "c"), "[0, 7]")
+  eq(gshow(vm, "d"), "'hij'")
+  eq(gshow(vm, "e"), "(5, 6)")
+  eq(gshow(vm, "y"), "[1, 2, 3, 4, 5, 6, 70]")
+  eq(var(vm, "p"), 7)
+  eq(gshow(vm, "l"), "[0, 1, 2, 3, 4, 5, 6, 99, 8]")
+  -- append keeps the reference itself, like a list literal does
+  eq(gshow(vm, "m"), "[('signal-A', 7), ref(input.red.A)]")
+end)
+
 test("ref: functions take wires and signals", function()
   local vm = run(table.concat({
     "def total(w):",

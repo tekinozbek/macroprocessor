@@ -563,6 +563,7 @@ end
 -- Materialize an iterable into a Lua array {n = count, ...} of values.
 -- `name_of(key, SignalID)` names signals when iterating a wire.
 function M.to_array(x, name_of)
+  if is_ref(x) then x = deref(x) end -- l.extend(w): a reference acts as its value
   local ty = type(x)
   if ty == "string" then
     local r = { n = #x }
