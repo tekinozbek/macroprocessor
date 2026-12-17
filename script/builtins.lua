@@ -32,9 +32,11 @@ end
 
 local function kw_only(name, kw, allowed)
   if not kw then return end
-  for k in pairs(kw) do
-    if not allowed[k] then return name .. "() got an unexpected keyword argument '" .. k .. "'" end
+  local bad
+  for k in pairs(kw) do -- (the first in sorted order, so the message never depends on table order)
+    if not allowed[k] and (bad == nil or k < bad) then bad = k end
   end
+  if bad then return name .. "() got an unexpected keyword argument '" .. bad .. "'" end
 end
 
 local function check_int(name, x, what)
