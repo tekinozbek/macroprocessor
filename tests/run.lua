@@ -90,7 +90,10 @@ local function var(vm, name)
 end
 
 local passed, failed = 0, 0
+-- (a child process started by the determinism test runs only its probe)
+local PROBE = arg and arg[1] == "--determinism-probe"
 local function test(name, fn)
+  if PROBE then return end
   local ok, e = xpcall(fn, debug.traceback)
   if ok then
     passed = passed + 1
@@ -2617,7 +2620,7 @@ end)
 -- control.lua with stand-ins for the game, for the library and processor paths.
 local function with_control(fn)
   local saved = {}
-  for _, k in ipairs({ "defines", "script", "remote", "commands", "storage", "game", "prototypes", "settings" }) do
+  for _, k in ipairs({ "defines", "script", "remote", "commands", "storage", "game", "prototypes", "settings", "log", "helpers" }) do
     saved[k] = _G[k]
   end
   local saved_gui = package.loaded["script.gui"]
@@ -2640,6 +2643,10 @@ local function with_control(fn)
   local players = {}
   _G.game = { tick = 0, get_player = function(i) return players[i] end, players = players }
   _G.prototypes = anything()
+  _G.settings = { global = { ["macroprocessor-instructions-per-tick"] = { value = 1000 } } }
+  _G.log = function() end
+  -- (helpers.create_profiler: the editor's timing, while an editor is open)
+  _G.helpers = { create_profiler = function() return setmetatable({}, { __index = function() return function() end end }) end }
   local forces = { { index = 1 }, { index = 2 } }
   local gui_stub = setmetatable({}, { __index = function() return function() end end })
   gui_stub.console_lines = function(proc)
@@ -2666,7 +2673,30 @@ local function with_control(fn)
     function h.build(ev, force)
       unit = unit + 1
       local entity = setmetatable({ valid = true, unit_number = unit, name = "macroprocessor",
-        force = forces[force or 1], position = { x = unit, y = 0 }, surface_index = 1 }, { __index = anything() })
+        force = forces[force or 1], position = { x = unit, y = 0 }, surface_index = 1, status = "working",
+        red = {}, green = {}, wired = false }, { __index = anything() })
+      -- circuit inputs: entity.red / entity.green = { [name] = count } (virtual signals), entity.wired
+      local W = defines.wire_connector_id
+      entity.get_circuit_network = function() return entity.wired or nil end
+      entity.get_signal = function(sig, a, b)
+        local n = 0
+        for _, c in ipairs({ a, b }) do
+          if c == W.combinator_input_red then n = n + (entity.red[sig.name] or 0) end
+          if c == W.combinator_input_green then n = n + (entity.green[sig.name] or 0) end
+        end
+        return n
+      end
+      entity.get_signals = function(a, b)
+        local list = {}
+        for _, c in ipairs({ a, b }) do
+          local t = c == W.combinator_input_red and entity.red or c == W.combinator_input_green and entity.green or {}
+          local names = {}
+          for name in pairs(t) do names[#names + 1] = name end
+          table.sort(names)
+          for _, name in ipairs(names) do list[#list + 1] = { signal = { type = "virtual", name = name }, count = t[name] } end
+        end
+        return #list > 0 and list or nil
+      end
       ev.entity = entity
       -- (what a blueprint can carry onto the entity before the event)
       if ev.combinator_description then entity.combinator_description, ev.combinator_description = ev.combinator_description, nil end
@@ -2697,6 +2727,12 @@ local function with_control(fn)
       handlers[defines.events.on_player_removed]({ player_index = i })
     end
     function h.configuration_changed() handlers.conf() end
+    h.handlers = handlers
+    -- one game tick: the processors run, as on_tick does
+    function h.on_tick(t)
+      game.tick = t
+      handlers[defines.events.on_tick]({ tick = t })
+    end
     fn(h)
   end)
   for k, v in pairs(saved) do _G[k] = v end
@@ -3050,6 +3086,1353 @@ test("update: old processors get an owner once, and the development build's tool
       tags = { macroprocessor_source = "wait(100)\n" } })
     eq(r.entity.combinator_description, "")
   end)
+end)
+
+-- Lifecycle: blueprints, ghosts, undo, clones, removal, circuit control, mod updates --------
+
+local TAG = "macroprocessor_source"
+local LOOP = "n = 0\nwhile True:\n    n += 1\n    wait()\n"
+
+local function blueprint_of(h, entities, player_index)
+  local tags = {}
+  local bp = { set_blueprint_entity_tag = function(i, k, v)
+    tags[i] = tags[i] or {}
+    tags[i][k] = v
+  end }
+  h.handlers[defines.events.on_player_setup_blueprint]({ player_index = player_index or 1, stack = bp,
+    mapping = { get = function() return entities end } })
+  return tags
+end
+
+test("blueprint: tags carry the program, its stopped state, a shared link and its imports", function()
+  with_control(function(h)
+    local lib, api = h.lib, h.api()
+    h.player(1); h.player(2)
+    lib.save(lib.private(1), "helper", "V = 'v1'\n", "P1", 0)
+    lib.save(lib.shared(1), "util", "W = 'w1'\n", "P1", 0)
+    local src = "import helper\nimport shared.util\nprint(helper.V, shared.util.W)\nwait(1000)\n"
+    local p = h.build({ player_index = 1 })
+    eq(api.set_source(p.entity.unit_number, src, 1), nil)
+    p.lib_name, p.lib_private, p.lib_owner = "mine", true, 1
+    local q = h.build({ player_index = 1, tags = { macroprocessor_source = "wait(1000)\n" } })
+    api.stop(q.entity.unit_number)
+    q.lib_name = "shared-one"
+    local empty = h.build({ player_index = 1 })
+    local tags = blueprint_of(h, { [1] = p.entity, [2] = q.entity, [3] = empty.entity })
+    eq(tags[1][TAG], src)
+    eq(tags[1].macroprocessor_stopped, nil, "a running program is blueprinted running")
+    eq(tags[1].macroprocessor_library, nil, "a link to a player's own program is never carried")
+    eq(tags[1].macroprocessor_imports.helper, "V = 'v1'\n")
+    eq(tags[1].macroprocessor_imports["shared.util"], "W = 'w1'\n")
+    eq(tags[2].macroprocessor_stopped, true)
+    eq(tags[2].macroprocessor_library, "shared-one")
+    eq(tags[3], nil, "an empty processor gets no tags")
+    -- built from the blueprint by someone else, after the library moved on: the carried texts
+    lib.save(lib.private(1), "helper", "V = 'v2'\n", "P1", 0)
+    lib.save(lib.shared(1), "util", "W = 'w2'\n", "P1", 0)
+    local b1 = h.build({ player_index = 2, tags = tags[1] })
+    eq(b1.vm.status, "running", b1.compile_error)
+    eq(h.imported(b1, "helper"), "V = 'v1'\n")
+    eq(h.imported(b1, "shared.util"), "W = 'w1'\n")
+    eq(b1.lib_name, nil)
+    eq(b1.import_owner, 2) -- a build is owned by its builder
+    local b2 = h.build({ player_index = 2, tags = tags[2] })
+    eq(b2.vm.status, "halted")
+    eq(b2.vm.stopped, true, "a stopped program is built stopped")
+    eq(b2.lib_name, "shared-one")
+    -- a robot build (no player) is owned by whoever placed the ghost
+    local b3 = h.build({ tags = tags[2], last_user = h.player(2) })
+    eq(b3.import_owner, 2)
+    -- tags that aren't what this mod writes are ignored, not an error
+    local b4 = h.build({ player_index = 1, tags = { macroprocessor_source = 42, macroprocessor_imports = "x" } })
+    eq(b4.vm, nil)
+    eq(b4.source, "")
+  end)
+end)
+
+test("ghosts: a destroyed processor's ghost gets its program, once and only while remembered", function()
+  with_control(function(h)
+    local lib, api = h.lib, h.api()
+    h.player(1)
+    lib.save(lib.private(1), "helper", "V = 1\n", "P1", 0)
+    local p = h.build({ player_index = 1 })
+    api.set_source(p.entity.unit_number, "import helper\nwait(1000)\n", 1)
+    p.lib_name, p.lib_private, p.lib_owner = "mine", true, 1
+    local died = defines.events.on_entity_died
+    local post = defines.events.on_post_entity_died
+    local function ghost_after(e, tags)
+      local ghost = { valid = true, tags = tags }
+      h.handlers[post]({ prototype = { name = "macroprocessor" }, ghost = ghost, surface_index = 1, position = e.position })
+      return ghost
+    end
+    h.tick(100)
+    h.handlers[died]({ entity = p.entity })
+    local g = ghost_after(p.entity)
+    eq(g.tags[TAG], "import helper\nwait(1000)\n")
+    eq(g.tags.macroprocessor_stopped, nil)
+    eq(g.tags.macroprocessor_library, nil, "a private link isn't carried")
+    eq(g.tags.macroprocessor_imports.helper, "V = 1\n")
+    -- a ghost that already has a program (a blueprint's) keeps it
+    g = ghost_after(p.entity, { [TAG] = "print('mine')\n" })
+    eq(g.tags[TAG], "print('mine')\n")
+    -- other entities' ghosts and other positions are left alone
+    g = { valid = true }
+    h.handlers[post]({ prototype = { name = "arithmetic-combinator" }, ghost = g, surface_index = 1, position = p.entity.position })
+    eq(g.tags, nil)
+    g = ghost_after({ position = { x = -50, y = -50 } })
+    eq(g.tags, nil)
+    -- a stopped program's ghost is stopped
+    local q = h.build({ player_index = 1, tags = { macroprocessor_source = "wait(1000)\n" } })
+    api.stop(q.entity.unit_number)
+    h.handlers[died]({ entity = q.entity })
+    eq(ghost_after(q.entity).tags.macroprocessor_stopped, true)
+    -- after an hour the program is forgotten
+    local r = h.build({ player_index = 1, tags = { macroprocessor_source = "wait(1000)\n" } })
+    h.handlers[died]({ entity = r.entity })
+    h.tick(100 + 60 * 60 * 60 + 1)
+    eq(ghost_after(r.entity).tags, nil)
+    -- an empty processor leaves nothing to remember
+    local e = h.build({ player_index = 1 })
+    h.tick(200000)
+    h.handlers[died]({ entity = e.entity })
+    eq(ghost_after(e.entity).tags, nil)
+  end)
+end)
+
+test("undo: mining tags the matching undo action, and undo tags the ghost", function()
+  with_control(function(h)
+    local api = h.api()
+    local player = h.player(1)
+    local p = h.build({ player_index = 1 })
+    api.set_source(p.entity.unit_number, "wait(1000)\n", 1)
+    local pos = p.entity.position
+    local set = {}
+    player.undo_redo_stack = {
+      get_undo_item_count = function() return 1 end,
+      get_undo_item = function() return {
+        { type = "removed-entity", target = { name = "macroprocessor", position = { x = pos.x + 3, y = pos.y } } },
+        { type = "removed-entity", target = { name = "macroprocessor", position = { x = pos.x, y = pos.y } } },
+        { type = "built-entity", target = { name = "macroprocessor", position = { x = pos.x, y = pos.y } } },
+      } end,
+      set_undo_tag = function(i, ai, k, v) set[#set + 1] = { i, ai, k, v } end,
+    }
+    h.handlers[defines.events.on_player_mined_entity]({ entity = p.entity, player_index = 1 })
+    eq(#set, 1, "only the removal of this processor is tagged")
+    eq(set[1][2], 2)
+    eq(set[1][3], TAG)
+    eq(set[1][4], "wait(1000)\n")
+    -- an undo that recreates the ghost (when the tag above didn't take) gives it the program
+    local ghost = { valid = true, position = pos }
+    game.get_surface = function() return { index = 1, find_entities_filtered = function() return { ghost } end } end
+    h.handlers[defines.events.on_undo_applied]({ actions = { { type = "removed-entity", surface_index = 1,
+      target = { name = "macroprocessor", position = pos } } } })
+    eq(ghost.tags[TAG], "wait(1000)\n")
+    -- mining with an empty undo stack, or by a robot, is fine
+    player.undo_redo_stack = { get_undo_item_count = function() return 0 end }
+    local q = h.build({ player_index = 1, tags = { macroprocessor_source = "wait(5)\n" } })
+    h.handlers[defines.events.on_player_mined_entity]({ entity = q.entity, player_index = 1 })
+    h.handlers[defines.events.on_robot_mined_entity]({ entity = q.entity })
+  end)
+end)
+
+test("clones: a copy runs what the original ran; stray hidden outputs are removed", function()
+  with_control(function(h)
+    local lib, api = h.lib, h.api()
+    h.player(1)
+    lib.save(lib.private(1), "helper", "V = 'v1'\n", "P1", 0)
+    local p = h.build({ player_index = 1 })
+    api.set_source(p.entity.unit_number, "import helper\nwait(1000)\n", 1)
+    local q = h.build({ player_index = 1, tags = { macroprocessor_source = "wait(1000)\n" } })
+    api.stop(q.entity.unit_number)
+    lib.save(lib.private(1), "helper", "V = 'v2'\n", "P1", 0)
+    local c = h.build({ source = p.entity })
+    eq(c.vm.status, "running", c.compile_error)
+    eq(h.imported(c, "helper"), "V = 'v1'\n", "a clone doesn't take the library's newer text")
+    eq(c.import_owner, 1)
+    local d = h.build({ source = q.entity })
+    eq(d.vm.status, "halted")
+    eq(d.vm.stopped, true)
+    -- clone_area also copies the hidden output combinators: the copy makes its own
+    local destroyed = 0
+    local out = { valid = true, name = "macroprocessor-output", destroy = function() destroyed = destroyed + 1 end }
+    h.handlers[defines.events.on_entity_cloned]({ destination = out, source = { valid = true } })
+    eq(destroyed, 1)
+    h.handlers[defines.events.on_entity_cloned]({ destination = out })
+    eq(destroyed, 1, "only a cloned one is removed")
+    -- other entities are ignored
+    h.handlers[defines.events.on_built_entity]({ entity = { valid = true, name = "iron-chest" } })
+    h.handlers[defines.events.on_built_entity]({ entity = { valid = false } })
+  end)
+end)
+
+test("removal: a destroyed processor is forgotten, its outputs go and its editor closes", function()
+  with_control(function(h)
+    local player = h.player(1)
+    local p = h.build({ player_index = 1, tags = { macroprocessor_source = LOOP } })
+    local unit = p.entity.unit_number
+    local reg
+    for r, u in pairs(storage.by_registration) do if u == unit then reg = r end end
+    assert(reg, "the processor is registered for on_object_destroyed")
+    local gone = {}
+    p.out_red = { valid = true, destroy = function() gone.red = true end }
+    p.out_green = { valid = true, destroy = function() gone.green = true end }
+    storage.open_guis[1] = unit
+    local closed
+    package.loaded["script.gui"].close = function(pl)
+      closed = pl.index
+      storage.open_guis[pl.index] = nil
+    end
+    h.handlers[defines.events.on_object_destroyed]({ registration_number = reg })
+    eq(storage.processors[unit], nil)
+    eq(storage.by_registration[reg], nil)
+    assert(gone.red and gone.green, "hidden outputs destroyed")
+    eq(closed, player.index)
+    -- unknown and repeated registrations are ignored
+    h.handlers[defines.events.on_object_destroyed]({ registration_number = reg })
+    h.handlers[defines.events.on_object_destroyed]({ registration_number = 123456 })
+    h.on_tick(1) -- and the tick doesn't trip over it
+  end)
+end)
+
+test("circuit control: signals act on their rising edge, the strongest wins, the first tick only looks", function()
+  with_control(function(h)
+    h.player(1)
+    local p = h.build({ player_index = 1, tags = { macroprocessor_source = LOOP } })
+    local e = p.entity
+    e.wired = true
+    e.red["macroprocessor-stop"] = 1 -- already on the wire when built
+    local t = 0
+    local function tick() t = t + 1 h.on_tick(t) end
+    local function n() return var(p.vm, "n") end
+    tick()
+    eq(p.vm.status ~= "halted", true, "a signal already there when built isn't an edge")
+    tick()
+    eq(p.vm.stopped, nil, "holding stop does nothing")
+    e.red["macroprocessor-stop"] = nil
+    tick()
+    e.red["macroprocessor-stop"] = 1
+    tick()
+    eq(p.vm.stopped, true, "stop on its edge")
+    eq(p.vm.status, "halted")
+    e.red["macroprocessor-stop"] = nil
+    e.green["macroprocessor-run"] = 1 -- either wire
+    tick()
+    assert(p.vm.status == "running" or p.vm.status == "waiting", p.vm.status)
+    assert(says(p, "started by circuit"))
+    e.red["macroprocessor-pause"] = 1
+    tick()
+    eq(p.vm.paused, true)
+    local held = n()
+    e.red["macroprocessor-pause"] = nil
+    tick(); tick()
+    eq(p.vm.paused, true, "run still held: no new edge, stays paused")
+    eq(n(), held, "a paused program doesn't run")
+    e.green["macroprocessor-run"] = nil
+    tick()
+    e.green["macroprocessor-run"] = 1
+    tick()
+    assert(not p.vm.paused, "run resumes a paused program")
+    assert(n() > held, "and it carries on from where it was")
+    assert(says(p, "resumed by circuit"))
+    -- several at once: reset beats stop beats pause beats run
+    e.green["macroprocessor-run"] = nil
+    tick(); tick(); tick()
+    local before = n()
+    assert(before > 3)
+    p.draft = "unsaved text"
+    e.red["macroprocessor-reset"], e.red["macroprocessor-stop"], e.red["macroprocessor-pause"] = 1, 1, 1
+    e.red["macroprocessor-run"] = 1
+    tick()
+    assert(p.vm.status == "running" or p.vm.status == "waiting", p.vm.status)
+    assert(n() < before, "reset starts over")
+    eq(p.draft, "unsaved text", "a reset by circuit keeps the editor's unsaved text")
+    for k in pairs(e.red) do e.red[k] = nil end
+    tick()
+    e.red["macroprocessor-stop"], e.red["macroprocessor-pause"], e.red["macroprocessor-run"] = 1, 1, 1
+    tick()
+    eq(p.vm.stopped, true, "stop beats pause and run")
+    for k in pairs(e.red) do e.red[k] = nil end
+    tick()
+    e.red["macroprocessor-pause"], e.red["macroprocessor-run"] = 1, 1
+    tick()
+    eq(p.vm.stopped, true, "pause and run on a stopped program: pause wins, it stays stopped")
+    -- a processor without a wire doesn't read the control signals
+    e.wired = false
+    tick()
+    eq(p.ctl, nil)
+    -- a program that failed to compile is compiled again by a reset signal (carried texts only)
+    local q = h.build({ player_index = 1 })
+    q.source, q.compile_error = "wait(1000)\n", "old error"
+    q.draft = "unsaved too"
+    q.entity.wired = true
+    tick()
+    q.entity.red["macroprocessor-reset"] = 1
+    tick()
+    eq(q.compile_error, nil)
+    eq(q.draft, "unsaved too", "the compile keeps the editor's unsaved text")
+    assert(q.vm and (q.vm.status == "running" or q.vm.status == "waiting"))
+  end)
+end)
+
+test("tick: a Lua error in one processor is its error; the game and the others carry on", function()
+  with_control(function(h)
+    h.player(1)
+    local src = "n = 0\nwhile True:\n    n += input.A\n    wait()\n"
+    local p = h.build({ player_index = 1, tags = { macroprocessor_source = src } })
+    local q = h.build({ player_index = 1, tags = { macroprocessor_source = src } })
+    q.entity.red["signal-A"] = 1
+    p.entity.get_signal = function() error("engine exploded") end
+    -- (and outside the VM's own protection: the engine failing as on_tick looks at the entity)
+    local x = h.build({ player_index = 1, tags = { macroprocessor_source = src } })
+    rawset(x.entity, "status", nil)
+    setmetatable(x.entity, { __index = function(_, k) if k == "status" then error("status exploded") end end })
+    for t = 1, 12 do h.on_tick(t) end
+    eq(p.vm.status, "error")
+    assert(p.vm.error:find("engine exploded", 1, true), p.vm.error)
+    assert(says(p, "error:"))
+    eq(x.vm.status, "error")
+    assert(x.vm.error:find("^internal: .*status exploded"), x.vm.error)
+    assert(var(q.vm, "n") >= 10, "the other processor kept running")
+    -- an editor that fails to refresh is logged, not raised
+    local logged
+    _G.log = function(m) logged = m end
+    storage.open_guis[1] = q.entity.unit_number
+    package.loaded["script.gui"].refresh = function() error("gui exploded") end
+    h.on_tick(20)
+    assert(logged and logged:find("gui exploded", 1, true), tostring(logged))
+    storage.open_guis[1] = nil
+    -- an unpowered processor doesn't run, and runs again when power returns
+    local before = var(q.vm, "n")
+    q.entity.status = defines.entity_status.no_power
+    h.on_tick(21); h.on_tick(22)
+    eq(var(q.vm, "n"), before)
+    eq(q.no_power, true)
+    q.entity.status = "working"
+    h.on_tick(23)
+    assert(var(q.vm, "n") > before)
+    -- the budget setting caps each processor's steps per tick
+    settings.global["macroprocessor-instructions-per-tick"].value = 5
+    local r = h.build({ player_index = 1, tags = { macroprocessor_source = "k = 0\nwhile True:\n    k += 1\n" } })
+    h.on_tick(30)
+    local k1 = var(r.vm, "k")
+    h.on_tick(31)
+    local per_tick = var(r.vm, "k") - k1
+    assert(per_tick >= 1 and per_tick <= 5, "steps per tick: " .. per_tick)
+  end)
+end)
+
+test("update: unchanged bytecode keeps a program's state; changed bytecode restarts it as it was", function()
+  with_control(function(h)
+    local lib, api = h.lib, h.api()
+    h.player(1)
+    local p = h.build({ player_index = 1, tags = { macroprocessor_source = LOOP } })
+    for t = 1, 5 do h.on_tick(t) end
+    local n = var(p.vm, "n")
+    local vm = p.vm
+    h.configuration_changed()
+    assert(p.vm == vm, "same bytecode: the same VM")
+    eq(var(p.vm, "n"), n)
+    h.on_tick(6)
+    eq(var(p.vm, "n"), n + 1, "and it carries on")
+    -- different bytecode (as after a compiler change): a fresh VM, still running, console kept
+    vm_mod.log(p.vm, "a line from before")
+    p.vm.code[#p.vm.code + 1] = { "HALT" }
+    h.configuration_changed()
+    assert(p.vm ~= vm)
+    assert(p.vm.status == "running", p.vm.status)
+    assert(says(p, "a line from before") and says(p, "program reloaded after mod update"))
+    h.on_tick(7)
+    eq(var(p.vm, "n"), 1)
+    -- a stopped program stays stopped, and so does a finished one
+    local q = h.build({ player_index = 1, tags = { macroprocessor_source = LOOP } })
+    api.stop(q.entity.unit_number)
+    q.vm.code[#q.vm.code + 1] = { "HALT" }
+    local f = h.build({ player_index = 1, tags = { macroprocessor_source = "x = 1\n" } })
+    h.on_tick(8)
+    eq(f.vm.status, "halted")
+    f.vm.code[#f.vm.code + 1] = { "HALT" }
+    h.configuration_changed()
+    eq(q.vm.status, "halted")
+    eq(q.vm.stopped, true)
+    eq(f.vm.status, "halted")
+    eq(f.vm.stopped, true)
+    -- a program that no longer compiles keeps its console and shows the error
+    local b = h.build({ player_index = 1, tags = { macroprocessor_source = LOOP } })
+    vm_mod.log(b.vm, "kept")
+    b.source = "x = (\n"
+    h.configuration_changed()
+    eq(b.vm, nil)
+    assert(b.compile_error:find("unclosed", 1, true), b.compile_error)
+    eq(b.console[#b.console], "kept")
+    -- one that failed before and compiles now is loaded stopped
+    b.source = "x = 2\n"
+    h.configuration_changed()
+    eq(b.compile_error, nil)
+    eq(b.vm.status, "halted")
+    eq(b.vm.stopped, true)
+    -- one that never ran is left alone
+    local e = h.build({ player_index = 1 })
+    e.source = "x = 1\n"
+    h.configuration_changed()
+    eq(e.vm, nil)
+    eq(e.compile_error, nil)
+  end)
+end)
+
+test("update: a recompile uses the carried imports, never anyone's newer My programs", function()
+  with_control(function(h)
+    local lib, api = h.lib, h.api()
+    h.player(1)
+    lib.save(lib.private(1), "helper", "V = 'v1'\n", "P1", 0)
+    lib.save(lib.shared(1), "util", "W = 'w1'\n", "P1", 0)
+    local p = h.build({ player_index = 1 })
+    api.set_source(p.entity.unit_number, "import helper\nimport shared.util\nwait(1000)\n", 1)
+    lib.save(lib.private(1), "helper", "V = 'v2'\n", "P1", 0)
+    lib.save(lib.shared(1), "util", "W = 'w2'\n", "P1", 0)
+    p.vm.code[#p.vm.code + 1] = { "HALT" } -- force a real recompile
+    h.configuration_changed()
+    eq(p.compile_error, nil)
+    eq(h.imported(p, "helper"), "V = 'v1'\n")
+    eq(h.imported(p, "shared.util"), "W = 'w1'\n")
+    -- an import it doesn't carry: the Shared library may fill it, the owner's own programs may not
+    lib.save(lib.private(1), "extra", "Z = 1\n", "P1", 0)
+    lib.save(lib.shared(1), "more", "Y = 1\n", "P1", 0)
+    p.source = "import helper\nimport shared.more\nwait(1000)\n"
+    h.configuration_changed()
+    eq(p.compile_error, nil)
+    eq(h.imported(p, "shared.more"), "Y = 1\n")
+    p.source = "import extra\nwait(1000)\n"
+    h.configuration_changed()
+    eq(p.vm, nil)
+    assert(p.compile_error and p.compile_error:find("extra", 1, true), tostring(p.compile_error))
+    eq(h.imported(p, "extra"), nil)
+  end)
+end)
+
+test("update: migrations from old saves run once", function()
+  with_control(function(h)
+    local api = h.api()
+    local player = h.player(1)
+    local p = h.build({ player_index = 1, tags = { macroprocessor_source = LOOP } })
+    -- 0.1.0 had one hidden output wired to both wires
+    local old = { valid = true }
+    old.destroy = function() old.valid = false end
+    p.output, p.out_red, p.out_green = old, nil, nil
+    -- consoles from before stamps had a marker
+    vm_mod.log(p.vm, "[5] started")
+    storage.stamps_marked = nil
+    -- an editor left open in the save: closed, with its unsaved text kept as a draft
+    storage.open_guis[1] = p.entity.unit_number
+    player.text = "edited, not run"
+    local closed = 0
+    package.loaded["script.gui"].close = function(pl) closed = closed + 1 storage.open_guis[pl.index] = nil end
+    -- a save from before storage.import_texts
+    storage.import_texts = nil
+    h.configuration_changed()
+    eq(old.valid, false)
+    eq(p.output, nil)
+    assert(p.out_red and p.out_green, "one output per wire")
+    eq(p.vm.log[#p.vm.log], "\2[5] started")
+    eq(p.draft, "edited, not run")
+    eq(closed, 1)
+    assert(type(storage.import_texts) == "table")
+    -- once: a line printed later that looks like a stamp stays printed text
+    vm_mod.log(p.vm, "[6] printed")
+    h.configuration_changed()
+    eq(p.vm.log[#p.vm.log], "[6] printed")
+    eq(storage.stamps_marked, true)
+    eq(storage.owners_given, true)
+  end)
+end)
+
+test("players: a removed player's own links, per-player state and ownership go", function()
+  with_control(function(h)
+    local lib = h.lib
+    h.player(1); h.player(2)
+    lib.save(lib.private(1), "mine", "x = 1\n", "P1", 0)
+    local p = h.build({ player_index = 1, tags = { macroprocessor_source = "wait(1000)\n" } })
+    local q = h.build({ player_index = 2, tags = { macroprocessor_source = "wait(1000)\n" } })
+    p.lib_name, p.lib_private, p.lib_owner = "mine", true, 1
+    q.lib_name, q.lib_private, q.lib_owner = "theirs", true, 2
+    local s = h.build({ player_index = 2, tags = { macroprocessor_source = "wait(1000)\n" } })
+    s.lib_name = "shared-one"
+    for _, k in ipairs({ "editor_prev", "console_follow", "pending_scroll", "pending_editor_scroll" }) do
+      storage[k] = { [1] = true, [2] = true }
+    end
+    storage.open_guis[1] = p.entity.unit_number
+    h.remove_player(1)
+    eq(p.lib_name, nil)
+    eq(p.lib_private, nil)
+    eq(p.import_owner, nil)
+    assert(p.vm.status == "running" or p.vm.status == "waiting", "the program keeps running")
+    eq(q.lib_name, "theirs")
+    eq(q.import_owner, 2)
+    eq(s.lib_name, "shared-one")
+    eq(storage.open_guis[1], nil)
+    for _, k in ipairs({ "editor_prev", "console_follow", "pending_scroll", "pending_editor_scroll" }) do
+      eq(storage[k][1], nil, k)
+      eq(storage[k][2], true, k)
+    end
+    eq(lib.get(lib.private(1), "mine"), nil, "their own programs go with them")
+  end)
+end)
+
+test("forces merging: shared links follow programs renamed by the merge", function()
+  with_control(function(h)
+    local lib = h.lib
+    h.player(1); h.player(2, 2)
+    lib.save(lib.shared(1), "same", "x = 1\n", "P1", 0)
+    lib.save(lib.shared(2), "same", "x = 1\n", "P2", 0)
+    lib.save(lib.shared(1), "clash", "a = 1\n", "P1", 0)
+    lib.save(lib.shared(2), "clash", "b = 2\n", "P2", 0)
+    local p = h.build({ player_index = 2, tags = { macroprocessor_source = "wait(9)\n" } }, 2)
+    local q = h.build({ player_index = 1, tags = { macroprocessor_source = "wait(9)\n" } }, 1)
+    local r = h.build({ player_index = 2, tags = { macroprocessor_source = "wait(9)\n" } }, 2)
+    p.lib_name, q.lib_name, r.lib_name = "clash", "clash", "same"
+    h.handlers[defines.events.on_forces_merging]({ source = h.forces[2], destination = h.forces[1] })
+    eq(p.lib_name, "clash (2)")
+    eq(q.lib_name, "clash", "the destination force's own link is untouched")
+    eq(r.lib_name, "same", "identical programs merge into one")
+    eq(lib.get(lib.shared(1), "clash (2)").source, "b = 2\n")
+    eq(lib.get(lib.shared(1), "clash").source, "a = 1\n")
+  end)
+end)
+
+test("paste: settings from a vanilla arithmetic combinator are cleared, the program kept", function()
+  with_control(function(h)
+    h.player(1)
+    local p = h.build({ player_index = 1, tags = { macroprocessor_source = LOOP } })
+    local cb = { parameters = { operation = "+", first_signal = { name = "signal-A" } } }
+    p.entity.get_control_behavior = function() return cb end
+    local vm = p.vm
+    h.paste(1, { valid = true, name = "arithmetic-combinator" }, p.entity)
+    eq(next(cb.parameters), nil)
+    assert(p.vm == vm and p.source == LOOP)
+    -- pasting onto something that isn't a processor does nothing
+    h.paste(1, p.entity, { valid = true, name = "arithmetic-combinator" })
+    h.paste(1, p.entity, { valid = false, name = "macroprocessor" })
+    -- a paste of a running program runs; of a stopped one, stops
+    local q = h.build({ player_index = 1 })
+    h.paste(1, p.entity, q.entity)
+    eq(q.source, LOOP)
+    eq(q.vm.status, "running")
+    h.api().stop(p.entity.unit_number)
+    h.paste(1, p.entity, q.entity)
+    eq(q.vm.stopped, true)
+  end)
+end)
+
+test("remote interface: bad calls are answered, never raised", function()
+  with_control(function(h)
+    local api = h.api()
+    h.player(1)
+    local p = h.build({ player_index = 1 })
+    local unit = p.entity.unit_number
+    eq(api.set_source(99999, "x = 1\n"), "no macroprocessor 99999")
+    eq(api.set_source(unit, 5), "source must be a string, got number")
+    assert(api.set_source(unit, "x = (\n"):find("unclosed", 1, true))
+    eq(api.get_state(99999), nil)
+    local st = api.get_state(unit)
+    assert(st.compile_error and st.status == nil and st.paused == false)
+    eq(api.set_source(unit, LOOP), nil)
+    h.on_tick(1)
+    eq(api.pause(unit), true)
+    eq(api.pause(unit), false, "already paused")
+    eq(api.get_state(unit).paused, true)
+    eq(api.resume(unit), true)
+    eq(api.resume(unit), false)
+    api.stop(unit)
+    eq(api.get_state(unit).status, "halted")
+    eq(api.pause(99999), false)
+    eq(api.resume(99999), false)
+    api.stop(99999)
+    api.console(99999, "1")
+    api.console(unit, nil)
+    api.console(unit, "1 +")
+    api.console(unit, "6 * 7")
+    api.console(unit, "while True: pass")
+    local log = api.get_state(unit).log
+    local all = table.concat(log, "\n")
+    assert(all:find(">>> 6 * 7\n42", 1, true), all)
+    assert(all:find("stopped after", 1, true), all)
+    for _, line in ipairs(log) do assert(not line:find("\2", 1, true), "remote log lines are plain: " .. line) end
+  end)
+end)
+
+test("storage: holds only what a save can keep", function()
+  with_control(function(h)
+    local lib, api = h.lib, h.api()
+    local a = h.player(1)
+    h.player(2)
+    lib.save(lib.private(1), "helper", "def f():\n    return 1\n", "P1", 0)
+    lib.save(lib.shared(1), "util", "X = 1\n", "P1", 0)
+    local src = "import helper\nimport shared.util\nr = ref(input.A)\non_change(lambda c: print(c))\n"
+      .. "d = {'k': helper.f}\ns = {1, 2}\ng = lambda x: x + shared.util.X\nwhile True:\n    output.B = g(r)\n    wait()\n"
+    local p = h.build({ player_index = 1 })
+    eq(api.set_source(p.entity.unit_number, src, 1), nil)
+    p.entity.red["signal-A"] = 3
+    for t = 1, 5 do h.on_tick(t) end
+    local q = h.build({ player_index = 2 })
+    h.paste(2, p.entity, q.entity)
+    blueprint_of(h, { p.entity })
+    a.text = src
+    h.click(a, "pause", p)
+    h.console(a, p, "x = [1, 2]")
+    h.configuration_changed()
+    for t = 6, 8 do h.on_tick(t) end
+    -- game objects (here: tables with .valid) are fine; functions, coroutines and other
+    -- metatables can't be saved and break the map
+    local function walk(v, path, seen)
+      local t = type(v)
+      assert(t ~= "function" and t ~= "thread", "storage holds a " .. t .. " at " .. path)
+      if t ~= "table" or seen[v] then return end
+      seen[v] = true
+      if getmetatable(v) ~= nil then
+        assert(v.valid ~= nil, "storage holds a table with a metatable at " .. path)
+        return
+      end
+      for k, x in pairs(v) do
+        local tk = type(k)
+        assert(tk == "string" or tk == "number" or tk == "boolean", "storage has a " .. tk .. " key at " .. path)
+        walk(x, path .. "." .. tostring(k), seen)
+      end
+    end
+    walk(storage, "storage", {})
+  end)
+end)
+
+-- Locale, help coverage and the editor's layout ---------------------------------
+
+local function read_file(path)
+  local f = assert(io.open(path, "r"))
+  local s = f:read("*a")
+  f:close()
+  return s
+end
+
+-- locale.cfg as { [section] = { [key] = value } }, failing on lines Factorio would misread.
+local function load_locale()
+  local sections, section = {}, nil
+  local n = 0
+  for line in io.lines("locale/en/locale.cfg") do
+    n = n + 1
+    assert(not line:find("[ \t]$"), "locale line " .. n .. " has trailing whitespace")
+    assert(not line:find("\r", 1, true), "locale line " .. n .. " has a CR")
+    if line == "" or line:find("^[;#]") then
+      -- blank or comment
+    elseif line:find("^%[") then
+      section = assert(line:match("^%[([%w%-_]+)%]$"), "bad section line " .. n .. ": " .. line)
+      assert(not sections[section], "section [" .. section .. "] appears twice")
+      sections[section] = {}
+    else
+      local k, v = line:match("^([%w%-_%.]+)=(.*)$")
+      assert(k, "locale line " .. n .. " isn't key=value: " .. line)
+      assert(section, "key before any section: " .. k)
+      assert(sections[section][k] == nil, "duplicate key " .. section .. "." .. k)
+      assert(v ~= "", "empty value for " .. section .. "." .. k)
+      sections[section][k] = v
+    end
+  end
+  return sections
+end
+
+local MOD_FILES = { "control.lua", "data.lua", "settings.lua" }
+for _, name in ipairs({ "builtins", "compiler", "cost", "gui", "help", "int32", "lexer", "library", "parser",
+    "signals", "text", "values", "vm" }) do MOD_FILES[#MOD_FILES + 1] = "script/" .. name .. ".lua" end
+for _, name in ipairs({ "entity", "graphics", "gui", "item", "model", "recipe", "signals", "technology" }) do
+  MOD_FILES[#MOD_FILES + 1] = "prototypes/" .. name .. ".lua"
+end
+
+test("locale: every key the mod uses exists, and none takes a parameter it isn't given", function()
+  local loc = load_locale()
+  local mp = assert(loc.macroprocessor)
+  local used = 0
+  for _, path in ipairs(MOD_FILES) do
+    local src = read_file(path)
+    for key in src:gmatch('"macroprocessor%.([%w%-_]+)"') do
+      used = used + 1
+      assert(mp[key], path .. " uses macroprocessor." .. key .. ", which locale.cfg lacks")
+    end
+    -- { "macroprocessor.key" } with no parameters: the text can't ask for one
+    for key in src:gmatch('{%s*"macroprocessor%.([%w%-_]+)"%s*}') do
+      assert(not mp[key]:find("__%d+__"), "macroprocessor." .. key .. " is used without parameters but has one")
+    end
+  end
+  assert(used > 30, "found the keys in the source")
+  -- the keys gui.lua builds from names
+  for _, b in ipairs({ "run", "pause", "step", "stop", "reset" }) do
+    assert(mp[b] and mp[b .. "-tooltip"], "macroprocessor." .. b .. "(-tooltip)")
+  end
+  for _, b in ipairs({ "scroll-to-end-tooltip", "clear-console-tooltip" }) do assert(mp[b], b) end
+  -- parameters are numbered from 1 without gaps
+  for section, keys in pairs(loc) do
+    for k, v in pairs(keys) do
+      local max, seen = 0, {}
+      for d in v:gmatch("__(%d+)__") do
+        d = tonumber(d)
+        seen[d] = true
+        if d > max then max = d end
+      end
+      for i = 1, max do assert(seen[i], section .. "." .. k .. " uses __" .. max .. "__ but not __" .. i .. "__") end
+    end
+  end
+end)
+
+test("locale: every prototype and setting has its names", function()
+  local loc = load_locale()
+  for _, n in ipairs({ "macroprocessor", "macroprocessor-output" }) do assert(loc["entity-name"][n], n) end
+  assert(loc["entity-description"].macroprocessor and loc["item-name"].macroprocessor and loc["recipe-name"].macroprocessor)
+  assert(loc["mod-name"].macroprocessor and loc["mod-description"].macroprocessor)
+  for _, kind in ipairs({ "run", "pause", "stop", "reset" }) do
+    assert(loc["virtual-signal-name"]["macroprocessor-" .. kind], kind)
+    assert(loc["virtual-signal-description"]["macroprocessor-" .. kind], kind)
+  end
+  -- settings.lua: each setting's name and description, and a string setting's choices
+  local defs
+  local saved = _G.data
+  _G.data = { extend = function(_, t) defs = t end }
+  local ok, e = pcall(dofile, "settings.lua")
+  _G.data = saved
+  assert(ok, e)
+  assert(#defs >= 4)
+  for _, d in ipairs(defs) do
+    assert(loc["mod-setting-name"][d.name], "mod-setting-name." .. d.name)
+    assert(loc["mod-setting-description"][d.name], "mod-setting-description." .. d.name)
+    for _, v in ipairs(d.allowed_values or {}) do
+      assert(loc["string-mod-setting"][d.name .. "-" .. v], "string-mod-setting." .. d.name .. "-" .. v)
+    end
+  end
+end)
+
+test("help: every builtin a program can call has help", function()
+  local help = require("script.help")
+  local builtins = require("script.builtins")
+  -- known gaps; a new builtin must not join them
+  local UNDOCUMENTED = { bool = true, divmod = true, pow = true }
+  local names = {}
+  for k in pairs(builtins.FUNCS) do if not k:find("^_") then names[#names + 1] = k end end
+  table.sort(names)
+  assert(#names > 40)
+  for _, k in ipairs(names) do
+    local missing = help.raw(k):find("^No help") ~= nil
+    if UNDOCUMENTED[k] then
+      assert(missing, k .. " has help now: take it off the UNDOCUMENTED list")
+    else
+      assert(not missing, "no help for the builtin " .. k)
+    end
+  end
+  -- every topic's text runs as a program's help() without error
+  for _, t in ipairs(help.topics()) do
+    if t:match("^[%a_][%w_]*$") then
+      local vm = run("help('" .. t .. "')\n")
+      eq(vm.status, "halted", t .. ": " .. tostring(vm.error))
+    end
+  end
+end)
+
+-- A stand-in for Factorio's GUI elements: enough for gui.open and gui.refresh.
+local function gui_element(spec)
+  local e = { children = {}, valid = true, tags = {}, visible = true, player_index = 1 }
+  for k, v in pairs(spec or {}) do e[k] = v end
+  e.style_name, e.style = e.style, {}
+  e.text = e.text or ""
+  e.caption = e.caption or ""
+  function e.add(cs)
+    local c = gui_element(cs)
+    c.parent = e
+    e.children[#e.children + 1] = c
+    if cs.name then e[cs.name] = c end
+    return c
+  end
+  function e.destroy() e.valid = false end
+  function e.clear() e.children = {} end
+  for _, m in ipairs({ "focus", "force_auto_center", "scroll_to_bottom", "scroll_to_top", "scroll_to_element",
+      "select", "select_all", "scroll_to_left" }) do e[m] = function() end end
+  return e
+end
+
+local function with_gui(fn)
+  local saved = {}
+  for _, k in ipairs({ "storage", "game", "settings", "defines", "log" }) do saved[k] = _G[k] end
+  local ok, e = pcall(function()
+    local gui = require("script.gui")
+    _G.storage = { processors = {}, open_guis = {} }
+    _G.game = { tick = 0, get_player = function() return nil end }
+    _G.settings = { global = { ["macroprocessor-instructions-per-tick"] = { value = 100 } } }
+    _G.defines = setmetatable({}, { __index = function(_, k)
+      return setmetatable({}, { __index = function(_, k2) return k .. "." .. k2 end })
+    end })
+    _G.log = function() end
+    local root = gui_element()
+    local player = { index = 1, name = "P1", force = { index = 1 }, gui = { screen = root },
+      mod_settings = setmetatable({}, { __index = function() return { value = true } end }) }
+    local function find(el, name)
+      if el.name == name then return el end
+      for _, c in ipairs(el.children) do
+        local r = find(c, name)
+        if r then return r end
+      end
+    end
+    fn(gui, player, function(name) return find(root, name) end)
+  end)
+  for k, v in pairs(saved) do _G[k] = v end
+  if not ok then error(e, 0) end
+end
+
+test("editor: a long Library note or program name can't widen the centre column", function()
+  with_gui(function(gui, player, find)
+    local proc = { entity = { valid = true, unit_number = 1, get_signals = function() end }, source = "x = 1\n" }
+    storage.processors[1] = proc
+    gui.open(player, 1, proc)
+    local title, note = find("mp_prog_title"), find("mp_note")
+    assert(title and note, "header labels")
+    local head = title.parent
+    assert(head == note.parent, "title and note share the header row")
+    eq(head.style.width, gui.VIEW_W, "the header row is exactly as wide as the editor")
+    for _, l in ipairs({ title, note }) do
+      eq(l.style.horizontally_squashable, true, l.name .. " squashes")
+      eq(l.style.minimal_width, 0, l.name .. " can shrink to nothing")
+    end
+    assert(note.style.maximal_width and note.style.maximal_width < gui.VIEW_W, "the note has a maximal width")
+    -- a note cut short shows its whole text in the tooltip, and clearing it clears both
+    local long = string.rep("a very long note ", 20)
+    gui.library_message(player, long)
+    eq(note.caption, long)
+    eq(note.tooltip, long)
+    gui.clear_note(player)
+    eq(note.caption, "")
+    eq(note.tooltip, "")
+  end)
+end)
+
+test("editor: opens and refreshes for every state a program can be in", function()
+  with_gui(function(gui, player, find)
+    local function proc_with(src, ticks, setup)
+      local vm = src and run(src, { ticks = ticks or 3 })
+      local p = { entity = { valid = true, unit_number = 1, get_signals = function() return nil end },
+        source = src or "", vm = vm }
+      if setup then setup(p) end
+      return p
+    end
+    local cases = {
+      proc_with(nil),
+      proc_with("n = 0\nwhile True:\n    n += 1\n    wait()\n"),
+      proc_with("x = 1\n"),
+      proc_with("x = 1 // 0\n"),
+      proc_with("wait(1000)\n", 2, function(p) p.vm.paused = true end),
+      proc_with("wait(1000)\n", 2, function(p) p.vm.status, p.vm.stopped = "halted", true end),
+      proc_with(nil, nil, function(p) p.source, p.compile_error = "x = (\n", "1:5: unclosed bracket" end),
+      proc_with("print('hi')\nwait(9)\n", 2, function(p) p.draft = "edited\n" p.no_power = true end),
+      proc_with("on_change(print)\n", 3),
+      proc_with("import_owner = 1\n", 1, function(p) p.import_owner = 1 p.import_error = "a library save failed" end),
+    }
+    for i, p in ipairs(cases) do
+      storage.processors[1] = p
+      local ok, e = pcall(gui.open, player, 1, p)
+      assert(ok, "case " .. i .. ": open: " .. tostring(e))
+      for t = 1, 3 do
+        game.tick = t * 10
+        ok, e = pcall(gui.refresh, player, p)
+        assert(ok, "case " .. i .. ": refresh: " .. tostring(e))
+      end
+      local status = find("mp_status")
+      assert(status and status.caption ~= nil, "case " .. i .. ": a status line")
+      gui.close(player)
+      eq(storage.open_guis[1], nil)
+    end
+  end)
+end)
+
+-- Properties, fuzzing and determinism -------------------------------------------
+-- These run many generated cases from a fixed seed, so a failure is reproducible.
+
+-- Park-Miller PRNG: the same sequence on Lua 5.2 (doubles) and 5.4 (integers).
+local function prng(seed)
+  local s = seed
+  return function(n) -- 1..n
+    s = (s * 16807) % 2147483647
+    return s % n + 1
+  end
+end
+
+local EDGE_INTS = { 0, 1, -1, 2, -2, 3, -3, 7, 31, 32, -31, 255, 65535, 65536, -65536, 46340, 46341,
+  -46341, 2147483647, -2147483648, 2147483646, -2147483647, 1073741824, -1073741824 }
+
+local function rand_int(r)
+  local k = r(4)
+  if k == 1 then return EDGE_INTS[r(#EDGE_INTS)] end
+  if k == 2 then return r(201) - 101 end
+  return r(2147483647) * (r(2) == 1 and 1 or -1) + (r(2) - 1) -- full range, both signs
+end
+
+local function lit(n) return n < 0 and "(" .. n .. ")" or tostring(n) end
+
+-- Reference int32 semantics from Lua 5.3+ native 64-bit integers (nil on Lua 5.2, where only
+-- the constant-vs-runtime agreement below is checked).
+local REF = _VERSION ~= "Lua 5.2" and load([[
+  local function w(x) x = x & 0xFFFFFFFF if x >= 0x80000000 then x = x - 0x100000000 end return x end
+  return {
+    ["+"] = function(a, b) return w(a + b) end,
+    ["-"] = function(a, b) return w(a - b) end,
+    ["*"] = function(a, b) return w(a * b) end,
+    ["//"] = function(a, b) if b == 0 then return nil end return w(a // b) end,
+    ["%"] = function(a, b) if b == 0 then return nil end return w(a % b) end,
+    ["&"] = function(a, b) return w(a & b) end,
+    ["|"] = function(a, b) return w(a | b) end,
+    ["^"] = function(a, b) return w(a ~ b) end,
+    ["<<"] = function(a, b) if b < 0 or b > 31 then return nil end return w(a << b) end,
+    [">>"] = function(a, b) if b < 0 or b > 31 then return nil end return w(a >> b | (a < 0 and ~(-1 >> b) or 0)) end,
+    ["**"] = function(a, b)
+      if b < 0 then return nil end
+      local r = 1
+      for _ = 1, b do r = w(r * a) end
+      return r
+    end,
+    neg = function(a) return w(-a) end,
+    inv = function(a) return w(~a) end,
+  }
+]])() or nil
+
+local INT_DIGEST = 1376778885
+local INT_OPS = { "+", "-", "*", "//", "%", "&", "|", "^", "<<", ">>", "**" }
+
+test("property: int32 operators match 32-bit two's complement, folded or not", function()
+  local r = prng(20261217)
+  local cases, digest = {}, 7
+  for _ = 1, 1200 do
+    local op = INT_OPS[r(#INT_OPS)]
+    local a, b = rand_int(r), rand_int(r)
+    if op == "<<" or op == ">>" then b = r(32) - 1 end
+    if op == "**" then b = r(40) - 1 end
+    if (op == "//" or op == "%") and b == 0 then b = 7 end
+    cases[#cases + 1] = { op, a, b }
+  end
+  -- the same cases three ways: literals (the compiler may fold them), through a function
+  -- (computed at run time) and through augmented assignment
+  for start = 1, #cases, 150 do
+    local folded, runtime, aug = {}, { "def f(a, b, op):" }, {}
+    local fns = {}
+    for i = start, math.min(start + 149, #cases) do
+      local c = cases[i]
+      folded[#folded + 1] = "r" .. i .. " = " .. lit(c[2]) .. " " .. c[1] .. " " .. lit(c[3])
+      aug[#aug + 1] = "q" .. i .. " = " .. lit(c[2]) .. "\nq" .. i .. " " .. c[1] .. "= " .. lit(c[3])
+    end
+    for k, op in ipairs(INT_OPS) do fns[#fns + 1] = "    if op == " .. k .. ": return a " .. op .. " b" end
+    runtime = table.concat(runtime, "\n") .. "\n" .. table.concat(fns, "\n") .. "\n"
+    for i = start, math.min(start + 149, #cases) do
+      local c, k = cases[i], 0
+      for j, op in ipairs(INT_OPS) do if op == c[1] then k = j end end
+      runtime = runtime .. "s" .. i .. " = f(" .. lit(c[2]) .. ", " .. lit(c[3]) .. ", " .. k .. ")\n"
+    end
+    local v1 = run(table.concat(folded, "\n") .. "\n")
+    local v2 = run(runtime)
+    local v3 = run(table.concat(aug, "\n") .. "\n")
+    eq(v1.status, "halted", v1.error)
+    eq(v2.status, "halted", v2.error)
+    eq(v3.status, "halted", v3.error)
+    for i = start, math.min(start + 149, #cases) do
+      local c = cases[i]
+      local what = lit(c[2]) .. " " .. c[1] .. " " .. lit(c[3])
+      local x, y, z = var(v1, "r" .. i), var(v2, "s" .. i), var(v3, "q" .. i)
+      eq(x, y, what .. ": folded vs run time")
+      eq(z, y, what .. ": augmented vs plain")
+      assert(x == math.floor(x) and x >= -2147483648 and x <= 2147483647, what .. " left int32: " .. tostring(x))
+      if REF then eq(x, REF[c[1]](c[2], c[3]), what .. ":") end
+      digest = (digest * 31 + (x % 1000003)) % 2147483647
+    end
+  end
+  -- Lua 5.2 (as in Factorio) has no 64-bit integers to check against: it must give exactly
+  -- the results checked on 5.4 above. (Changing the cases changes this number: take the
+  -- new one from a Lua 5.4 run, where every result is checked.)
+  eq(digest, INT_DIGEST, "results digest")
+  -- unary minus and ~ over the edges
+  for _, a in ipairs(EDGE_INTS) do
+    eq(expr_val("-" .. lit(a)), REF and REF.neg(a) or expr_val("0 - " .. lit(a)), "-" .. a)
+    if REF then eq(expr_val("~" .. lit(a)), REF.inv(a), "~" .. a) end
+  end
+end)
+
+test("property: arithmetic errors are program errors, never Lua errors", function()
+  for _, src in ipairs({ "x = 1 // 0", "x = 1 % 0", "x = 1 << 32", "x = 1 >> -1", "x = 0 ** -1",
+      "a = 0\nx = 5 // a", "a = 0\nx = 5 % a", "a = 40\nx = 1 << a", "a = 0\nx = 5 / a", "a = -1\nx = 0 ** a",
+      "x = 1.5 // 0", "x = -2147483648 // -1 % 0" }) do
+    local prog, err = compiler.compile(src .. "\n", resolve)
+    if prog then
+      local vm = run(src .. "\n")
+      eq(vm.status, "error", src)
+      assert(not vm.error:find("internal", 1, true), src .. ": " .. vm.error)
+      assert(vm.error:find("^line %d"), src .. ": " .. vm.error)
+    else
+      assert(err:find("^%d+:%d+: "), src .. ": " .. err)
+    end
+  end
+end)
+
+-- Programs the fuzzers start from: every statement kind, collections, waits, handlers, refs.
+local FUZZ_CORPUS = {
+  "x = 1 + 2 * 3\nif x > 5:\n    output.A = x\nelse:\n    output.B = -x\n",
+  "s = 0\nfor i in range(10):\n    if i % 2: continue\n    s += i\n    if s > 10: break\noutput.S = s\n",
+  "def f(a, b=2):\n    return a * b\nprint(f(3), f(a=1, b=4))\n",
+  "d = {'a': 1, 'b': 2}\nd['c'] = 3\ndel d['a']\nfor k, v in d.items():\n    print(k, v)\ns = {1, 2, 3} | {4}\nprint(sorted(s), len(d))\n",
+  "xs = [i * i for i in range(8) if i % 3]\nys = xs[1:3] + xs[::-1]\nprint(xs, ys, (1, 2) + (3,), 'ab' * 3)\n",
+  "n = 0\nwhile True:\n    n += 1\n    wait()\n    if n > 3:\n        halt()\n",
+  "on_gt('signal-A', 0, lambda s, v: print(s, v))\nwait_gt('signal-B', 2)\nprint('b')\n",
+  "r = ref(input.red.A)\no = ref(output.green)\no.B = r * 2\nfor sig, v in input:\n    output[sig] = v + 1\n",
+  "output = input * 2\nprint(input.red, output.red)\nclear(output.green)\n",
+  "x = 3.5\ny = math.floor(x) + int('12') + float('2.5')\nprint(f'{x:.2f} {y} {x!r}', str(y), abs(-x))\n",
+  "random.seed(5)\nl = [random.randint(1, 6) for _ in range(5)]\nrandom.shuffle(l)\nprint(l, random.choice(l))\n",
+  "def fib(n):\n    return n if n < 2 else fib(n - 1) + fib(n - 2)\noutput.F = fib(12)\n",
+  "a, b = 1, 2\na, b = b, a\nt = (a, b)\nprint(t[0] < t[1], not a, a and b or 0, a if b else 0)\n",
+  "x = 0\ndef inc():\n    global x\n    x += 1\nfor _ in range(5): inc()\nprint(x == 5, x)\n",
+  "w = wait_any('signal-A', 'signal-B')\nprint(w)\nc = wait_change(input.red)\nprint(c)\n",
+  "l = []\nl.append(1)\nl.extend([2, 3])\nl.insert(0, 9)\nl.pop()\nl.remove(9)\nprint(l.index(2), l.count(1), sum(l), min(l), max(l))\n",
+  "s = 'Hello, World'\nprint(s.lower(), s.upper(), s.split(', '), s.find('o'), s.replace('l', 'L'), s[1:4], s.strip())\n",
+  "for i, c in enumerate('abc'):\n    for j in range(i):\n        print(i, j, c)\nprint(list(zip([1, 2], 'xy')), any([0, 1]), all([]))\n",
+}
+
+local FUZZ_TOKENS = { "(", ")", "[", "]", "{", "}", ":", ",", ".", "=", "==", "+", "-", "*", "**", "/", "//",
+  "%", "<<", ">>", "&", "|", "^", "~", "<", ">", "not ", " and ", " or ", " in ", "if ", "else", "elif ", "while ",
+  "for ", "def ", "return ", "lambda ", "global ", "del ", "pass", "break", "continue", "import ", "from ", "\n",
+  "    ", "\t", "'", '"', "f'", "{x}", "#", "\\", "0", "1", "-1", "1e9", "0x", "0b2", "3.", ".5", "x", "_", "None",
+  "True", "input", "output", "ref(", "wait(", "on_change(", "halt()", "print(", "range(", "len(", "yield",
+  "\0", "\255", "é", "@", "$", "?", ";", "!", "`", "class ", "try:", "with ", "*_", "**kw", "x[0]", "x.y" }
+
+local SWAP_OPS = { "+", "-", "*", "//", "%", "&", "|", "^", "<<", ">>", "**", "/", "<", ">", "==", "!=", "<=", ">=" }
+
+local function mutate(r, src)
+  local n = r(3)
+  for _ = 1, n do
+    local kind = r(10)
+    local pos = r(#src + 1)
+    if kind >= 7 and kind <= 8 then -- another number (keeps the syntax)
+      local i = 0
+      local target = r(20)
+      src = src:gsub("%f[%w_]%d+%f[^%w_]", function(d)
+        i = i + 1
+        if i == target then return lit(EDGE_INTS[r(#EDGE_INTS)]) end
+      end)
+    elseif kind >= 9 then -- another operator (keeps the syntax)
+      local i = 0
+      local target = r(10)
+      src = src:gsub(" ([%+%-%*/%%&|%^<>=!]+) ", function(op)
+        i = i + 1
+        if i == target then return " " .. SWAP_OPS[r(#SWAP_OPS)] .. " " end
+      end)
+    elseif kind == 1 then -- delete a span
+      src = src:sub(1, pos - 1) .. src:sub(pos + r(6))
+    elseif kind == 2 or kind == 3 then -- insert a token
+      src = src:sub(1, pos - 1) .. FUZZ_TOKENS[r(#FUZZ_TOKENS)] .. src:sub(pos)
+    elseif kind == 4 then -- duplicate a span
+      local len = r(20)
+      src = src:sub(1, pos - 1) .. src:sub(pos, pos + len) .. src:sub(pos)
+    elseif kind == 5 then -- replace a character
+      src = src:sub(1, pos - 1) .. string.char(r(127)) .. src:sub(pos + 1)
+    else -- swap two lines
+      local lines = {}
+      for l in (src .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = l end
+      local i, j = r(#lines), r(#lines)
+      lines[i], lines[j] = lines[j], lines[i]
+      src = table.concat(lines, "\n")
+    end
+  end
+  return src
+end
+
+-- Compile and run one source, failing on anything a player's map must never see: a Lua error
+-- escaping the compiler or the VM, a malformed error, or an "internal" error.
+local function fuzz_one(src, ticks, budget, inputs)
+  local ok, prog, err = pcall(compiler.compile, src, resolve)
+  if not ok then error("compiler raised a Lua error: " .. tostring(prog) .. "\n--- source:\n" .. src, 0) end
+  if not prog then
+    if type(err) ~= "string" or not err:find("^%d+:%d+: ") then
+      error("bad compile error " .. tostring(err) .. "\n--- source:\n" .. src, 0)
+    end
+    return "compile"
+  end
+  local vm = vm_mod.new(prog)
+  local host = make_host(inputs)
+  for t = 0, ticks do
+    host.now = t
+    host.red["virtual:signal-A"] = t % 3
+    local ok2, e = pcall(function()
+      vm_mod.wake(vm, t, host, budget)
+      if vm.status == "running" then
+        local steps = vm_mod.run(vm, host, budget)
+        assert(type(steps) == "number" and steps <= budget, "run() went over its budget: " .. tostring(steps))
+      end
+    end)
+    if not ok2 then error("VM raised a Lua error: " .. tostring(e) .. "\n--- source:\n" .. src, 0) end
+    if vm.status == "error" then
+      if type(vm.error) ~= "string" or vm.error:find("internal error", 1, true) then
+        error("internal VM error: " .. tostring(vm.error) .. "\n--- source:\n" .. src, 0)
+      end
+      return "error"
+    end
+    if vm.status == "halted" then return "halted" end
+  end
+  return vm.status
+end
+
+test("fuzz: every corpus program compiles and runs cleanly", function()
+  for _, src in ipairs(FUZZ_CORPUS) do
+    local res = fuzz_one(src, 20, 5000, { red = { ["virtual:signal-B"] = 3 } })
+    if res == "compile" or res == "error" then
+      local _, err = compiler.compile(src, resolve)
+      error(res .. ": " .. tostring(err) .. "\n" .. src, 0)
+    end
+  end
+end)
+
+test("fuzz: mutated programs never raise Lua errors in the compiler or the VM", function()
+  local r = prng(424983)
+  local seen = { compile = 0, error = 0, halted = 0, other = 0 }
+  local corpus = { example("backup_power.py"), example("train_loader.py") }
+  for _, s in ipairs(FUZZ_CORPUS) do corpus[#corpus + 1] = s end
+  for _ = 1, 2500 do
+    local src = mutate(r, corpus[r(#corpus)])
+    local res = fuzz_one(src, 6, 3000, { red = { ["virtual:signal-B"] = 3 }, green = { ["item:iron-plate"] = -5 } })
+    seen[res] = (seen[res] or 0) + 1
+  end
+  -- the mutations must exercise both sides, or this test proves nothing
+  assert(seen.compile > 500 and (seen.halted + seen.error + (seen.waiting or 0) + (seen.running or 0)) > 500,
+    string.format("compile %d, error %d, halted %d", seen.compile, seen.error, seen.halted))
+end)
+
+test("fuzz: random token soup never raises a Lua error in the compiler", function()
+  local r = prng(7)
+  for _ = 1, 1500 do
+    local parts = {}
+    for i = 1, r(25) do parts[i] = FUZZ_TOKENS[r(#FUZZ_TOKENS)] end
+    local src = table.concat(parts, r(3) == 1 and " " or "")
+    local ok, prog, err = pcall(compiler.compile, src, resolve)
+    assert(ok, "compiler raised: " .. tostring(prog) .. "\n--- source:\n" .. src)
+    assert(prog or (type(err) == "string" and err:find("^%d+:%d+: ")), tostring(err) .. "\n--- source:\n" .. src)
+    if prog then fuzz_one(src, 2, 2000) end
+  end
+end)
+
+test("fuzz: deep nesting is a compile error, not a stack overflow", function()
+  for _, n in ipairs({ 50, 200, 1000, 5000 }) do
+    for _, src in ipairs({ "x = " .. string.rep("(", n) .. "1" .. string.rep(")", n) .. "\n",
+        "x = " .. string.rep("[", n) .. string.rep("]", n) .. "\n",
+        "x = " .. string.rep("-", n) .. "1\n",
+        "x = 1" .. string.rep(" + 1", n) .. "\n",
+        "x = " .. string.rep("not ", n) .. "1\n",
+        "x = " .. string.rep("lambda: ", n) .. "1\n" }) do
+      local ok, prog, err = pcall(compiler.compile, src, resolve)
+      assert(ok, "compiler raised at depth " .. n .. ": " .. tostring(prog))
+      if prog then fuzz_one(src, 1, 100000) else assert(err:find("^%d+:%d+: "), err) end
+    end
+    local body = {}
+    for i = 0, math.min(n, 300) - 1 do body[#body + 1] = string.rep("    ", i) .. "if True:" end
+    body[#body + 1] = string.rep("    ", #body) .. "x = 1"
+    local ok, prog, err = pcall(compiler.compile, table.concat(body, "\n") .. "\n", resolve)
+    assert(ok, "compiler raised on nested blocks: " .. tostring(prog))
+    assert(prog or err:find("^%d+:%d+: "), err)
+  end
+end)
+
+-- Determinism -------------------------------------------------------------------
+-- Factorio runs every client's copy of the mod in lockstep: a program's state must depend
+-- only on its source, its inputs and the tick, never on table iteration order or memory
+-- addresses. The probe below is run here and in a fresh Lua process (other string hash
+-- seeds, other addresses) and must print the same.
+
+local function canon(v, seen)
+  local t = type(v)
+  if t == "number" then
+    if v == math.floor(v) and v >= -2^53 and v <= 2^53 then return string.format("%d", v) end
+    return string.format("%.17g", v)
+  end
+  if t == "string" then return string.format("%q", v) end
+  if t ~= "table" then return tostring(v) end
+  seen = seen or {}
+  if seen[v] then return "<cycle>" end
+  seen[v] = true
+  local keys = {}
+  for k in pairs(v) do keys[#keys + 1] = k end
+  table.sort(keys, function(a, b)
+    if type(a) ~= type(b) then return type(a) < type(b) end
+    return a < b
+  end)
+  local parts = {}
+  for _, k in ipairs(keys) do parts[#parts + 1] = canon(k, seen) .. "=" .. canon(v[k], seen) end
+  seen[v] = nil
+  return "{" .. table.concat(parts, ",") .. "}"
+end
+
+-- A host whose whole-wire reads come in a fixed (sorted) order, as the engine's do.
+local function sorted_host(inputs)
+  local h = make_host(inputs)
+  local plain = h.read_all
+  h.read_all = function(wire)
+    local list = plain(wire)
+    table.sort(list, function(a, b)
+      return a.signal.type .. a.signal.name < b.signal.type .. b.signal.name
+    end)
+    return list
+  end
+  return h
+end
+
+local DETERMINISM_PROGRAMS = {
+  "d = {}\nfor i in range(40):\n    d['k' + str(i * 7 % 40)] = i\nfor i in range(0, 40, 3):\n    del d['k' + str(i)]\n"
+    .. "d['k0'] = -1\nprint(list(d), list(d.values()))\nprint(d)\n",
+  "s = set()\nfor i in range(60):\n    s.add('v' + str(i * 13 % 60))\ns.discard('v5')\nprint(s)\nprint(list(s))\n"
+    .. "t = {1, 'a', 2.5, (1, 2)}\nprint(t, t | {3}, t & {1, 'a'}, t - {1}, t ^ {9})\nfor x in t: print(x)\n",
+  "for sig, v in input:\n    print(sig, v)\nprint(input, input.red, input.green)\noutput = input * 3\nprint(output)\n"
+    .. "print(dict(input), set(input.red), list(input.green))\n",
+  "random.seed(3)\nprint([random.randint(0, 100) for _ in range(10)], random.random(), random.uniform(1, 2))\n"
+    .. "l = list(range(20))\nrandom.shuffle(l)\nprint(l, random.choice(l))\n",
+  "print(random.randint(0, 1000000))\n",
+  "x = dict(b=1, a=2, c=3)\nprint(x)\nprint(sorted({3: 'c', 1: 'a', 2: 'b'}.items()))\nprint({(1, 2): 1, (0, 5): 2})\n",
+  "def f(a, b):\n    return a\nprint(f(1, 2, c=3, d=4, e=5))\n",
+  "print(sorted([1], zz=1, aa=2, mm=3))\n",
+  "print(dict(zip('abcdefghij', range(10))))\nprint({str(i): i for i in range(30)})\nprint({i % 7 for i in range(50)})\n",
+  "on_change(input.red, lambda c: print('chg', c))\non_signal(input.red.A, print)\n"
+    .. "on_any('signal-B', 'signal-A', 'signal-C', print)\nw = wait_change(input.green)\nprint('w', w)\nwait(4)\nhalt()\n",
+  "output.green = {'Z': 1, 'A': 2, 'M': 3, 'iron-plate': 4}\nprint(output.green, output)\n"
+    .. "print(f'{output.green}', str(input), repr(input.red))\n",
+}
+
+local function determinism_probe()
+  local out = {}
+  for i, src in ipairs(DETERMINISM_PROGRAMS) do
+    local prog, err = compiler.compile(src, resolve)
+    if not prog then
+      out[#out + 1] = i .. " compile error " .. err
+      goto continue
+    end
+    local vm = vm_mod.new(prog)
+    local host = sorted_host({ red = { ["virtual:signal-A"] = 1, ["virtual:signal-B"] = 2, ["item:iron-plate"] = 3,
+      ["fluid:water"] = 4, ["virtual:signal-Z"] = 5 }, green = { ["virtual:signal-C"] = 6, ["item:copper-plate"] = 7 } })
+    host.rng_salt = function() return 1234 end
+    for t = 0, 12 do
+      host.now = t
+      if t == 3 then host.red["virtual:signal-A"] = 9; host.green["item:copper-plate"] = 1 end
+      if t == 5 then host.red["virtual:signal-C"] = 2; host.red["virtual:signal-B"] = nil end
+      vm_mod.wake(vm, t, host, 10000)
+      if vm.status == "running" then vm_mod.run(vm, host, 10000) end
+      if vm.status == "halted" or vm.status == "error" then break end
+    end
+    out[#out + 1] = i .. " " .. tostring(vm.status) .. " " .. tostring(vm.error)
+    for _, line in ipairs(vm.log) do out[#out + 1] = "  " .. line end
+    out[#out + 1] = "  outputs " .. canon(vm.outputs)
+    local names = {}
+    for j, n in ipairs(vm.var_names) do names[#names + 1] = n .. "=" .. V.repr(vm.vars[j] == nil and V.NONE or vm.vars[j]) end
+    out[#out + 1] = "  vars " .. table.concat(names, " ")
+    ::continue::
+  end
+  return table.concat(out, "\n")
+end
+
+if arg and arg[1] == "--determinism-probe" then
+  io.write(determinism_probe())
+  os.exit(0)
+end
+
+test("determinism: programs give the same state in a fresh Lua process", function()
+  local here = determinism_probe()
+  -- a second run in this process agrees with the first
+  eq(determinism_probe(), here, "second run in-process:")
+  local lua = arg and arg[-1]
+  if not lua then return end -- (embedded: no interpreter to start)
+  for attempt = 1, 3 do
+    -- churn the heap first so tables and strings land at other addresses
+    local p = assert(io.popen(string.format("%s -e \"local t={} for i=1,%d do t[i]=tostring(i)..'x' end\" tests/run.lua --determinism-probe",
+      lua, attempt * 5000)))
+    local there = p:read("*a")
+    p:close()
+    if there ~= here then
+      local a, b = {}, {}
+      for l in (here .. "\n"):gmatch("([^\n]*)\n") do a[#a + 1] = l end
+      for l in (there .. "\n"):gmatch("([^\n]*)\n") do b[#b + 1] = l end
+      for i = 1, math.max(#a, #b) do
+        if a[i] ~= b[i] then
+          error(string.format("differs from a fresh process at line %d:\n  here:  %s\n  there: %s", i,
+            tostring(a[i]), tostring(b[i])), 0)
+        end
+      end
+    end
+  end
+end)
+
+-- Rebuild a table with its keys inserted in a different order, as a save/load may. Like
+-- Factorio's save, a table reached twice stays one table.
+local function reload(v, rev, memo)
+  if type(v) ~= "table" then return v end
+  memo = memo or {}
+  if memo[v] then return memo[v] end
+  assert(getmetatable(v) == nil, "VM state has a metatable, which a save drops")
+  local keys = {}
+  for k in pairs(v) do
+    local tk = type(k)
+    assert(tk == "string" or tk == "number" or tk == "boolean", "VM state has a " .. tk .. " key")
+    keys[#keys + 1] = k
+  end
+  table.sort(keys, function(a, b)
+    if type(a) ~= type(b) then return type(a) < type(b) end
+    if rev then return a > b end
+    return a < b
+  end)
+  local t = {}
+  memo[v] = t
+  for _, k in ipairs(keys) do
+    local x = v[k]
+    local tx = type(x)
+    assert(tx ~= "function" and tx ~= "userdata" and tx ~= "thread", "VM state holds a " .. tx .. " at " .. tostring(k))
+    t[k] = reload(x, rev, memo)
+  end
+  return t
+end
+
+test("determinism: saving and loading every tick changes nothing", function()
+  local src = table.concat({
+    "seen = {}",
+    "total = 0",
+    "def on_a(sig, v):",
+    "    global total",
+    "    total += v",
+    "    seen[str(tick())] = v",
+    "on_signal(input.red.A, on_a)",
+    "r = ref(input.red.B)",
+    "o = ref(output.green)",
+    "random.seed(11)",
+    "def work(n):",
+    "    acc = []",
+    "    for i in range(n):",
+    "        acc.append((i, random.randint(0, 9), r * 2))",
+    "        o.X = len(acc)",
+    "        if i % 4 == 0: wait()",
+    "    return acc",
+    "res = work(25)",
+    "s = {x[1] for x in res}",
+    "d = {str(k): v for k, v, _ in res}",
+    "wait_gt('signal-C', 0)",
+    "output.red = input.red * 2",
+    "print(total, sorted(s), len(d), sum([x[2] for x in res]), seen)",
+    "halt()",
+  }, "\n")
+  local function drive(roundtrip)
+    local vm = vm_mod.new(assert(compiler.compile(src, resolve)))
+    local host = sorted_host()
+    host.rng_salt = function() return 99 end
+    for t = 0, 80 do
+      host.now = t
+      host.red["virtual:signal-A"] = (t % 5 == 0) and t or nil
+      host.red["virtual:signal-B"] = t
+      host.red["virtual:signal-C"] = t >= 40 and 1 or nil
+      vm_mod.wake(vm, t, host, 37)
+      if vm.status == "running" then vm_mod.run(vm, host, 37) end
+      if roundtrip then vm = reload(vm, t % 2 == 0) end
+      if vm.status == "halted" or vm.status == "error" then break end
+    end
+    return vm
+  end
+  local plain, saved = drive(false), drive(true)
+  eq(plain.status, "halted", plain.error)
+  eq(canon(saved), canon(plain))
+  assert(#plain.log > 0 and plain.log[#plain.log]:find("%[%d+%] %d+ %["), plain.log[#plain.log])
 end)
 
 print(string.format("%d passed, %d failed", passed, failed))
