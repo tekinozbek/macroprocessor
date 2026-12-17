@@ -7,19 +7,19 @@
       builtins. Output references can be written: w.A = 1, w["A"] = 1, w.set(name, v), s.set(v),
       clear(w). The waits and handlers can watch signal references and take a wire reference as the
       wire, so one function can install on_lt(s, 10, f) for any signal it is given. See help(ref).
-    - The Library has two sections. My programs are a player's own programs, and the Shared library
-      is shared by the force. A new share button moves a program to the Shared library, and each
+    - The Library has two sections: a player's own programs, and the Shared library, which is shared
+      by the force. A new share button moves a program to the Shared library, and each
       section has its own delete button. The force library of an existing map becomes its Shared
       library.
     - import and from ... import use other library programs as modules: import hysteresis (one of
-      My programs) or import shared.hysteresis (from the Shared library), then
+      your own programs) or import shared.hysteresis (from the Shared library), then
       hysteresis.setup(10, 20), or from hysteresis import setup. Each module keeps its own names.
     - When a program is compiled, the code of its imports is copied in and kept with the processor.
       Reset, circuit resets, blueprints, copy-paste and undo use that copy. A processor gets a newer
       version only when you press Run on edited text, or deploy. See help(import).
     - Plain import names come from the programs of the processor's owner, and the Debug pane shows
-      the owner. A teammate gets only the plain imports the processor already has, so My programs
-      stay private. Blueprints carry the text of a player's own programs too.
+      the owner. A teammate gets only the plain imports the processor already has, so a player's own
+      programs stay private. Blueprints carry the text of a player's own programs too.
     - Save and deploy saves a library program and compiles again every processor on the force that
       imports it. Those whose code changed restart. Code that doesn't compile isn't deployed. A
       processor that no longer compiles keeps running its old version and says so. Save alone

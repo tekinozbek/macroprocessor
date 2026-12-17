@@ -2496,7 +2496,7 @@ end)
 test("imports: errors", function()
   local lib = { h = HYST, bad = "x = (\n", cyc1 = "import cyc2\n", cyc2 = "import cyc1\n", self = "import self\n",
     rt = "def f():\n    return 1 // 0\n" }
-  assert(lib_err("import nope\n", lib):find("^1:8: no program called 'nope' in My programs"))
+  assert(lib_err("import nope\n", lib):find("^1:8: no program called 'nope' in your programs"))
   assert(lib_err("x = 1\nimport bad\n", lib):find("^2:1: in bad, line 1:1: unclosed bracket"))
   assert(lib_err("import cyc1\n", lib):find("import cycle: cyc1 %-> cyc2 %-> cyc1"))
   assert(lib_err("import self\n", lib):find("import cycle: self %-> self"))
@@ -3947,6 +3947,27 @@ test("editor: opens and refreshes for every state a program can be in", function
       eq(storage.open_guis[1], nil)
     end
   end)
+end)
+
+test("README: the example program runs and does what its comments say", function()
+  local src = read_file("README.md"):match("```python\n(.-)```")
+  assert(src, "README has a python example")
+  local vm = run(src, { ticks = 130, inputs = { red = { ["item:iron-plate"] = 100, ["item:copper-plate"] = 390,
+    ["item:steel-plate"] = 0 } } })
+  eq(vm.status, "waiting", vm.error)
+  eq(vm.outputs.red["item:iron-plate@normal"], 300, "asks for the item furthest below its target")
+  eq(vm.outputs.red["item:copper-plate@normal"], nil, "and only that one")
+  local log = table.concat(vm.log, "\n")
+  local _, n = log:gsub("Out of steel!", "")
+  eq(n, 1, "the handler fires once while steel stays at 0")
+  -- the README's claims about what isn't supported
+  for _, bad in ipairs({ "class A: pass\n", "try:\n    x = 1\nexcept:\n    pass\n", "def g():\n    yield 1\n",
+      "x = [i for i in (j for j in [1])]\n", "def f(*a): pass\n", "def f(a: int): pass\n", "@d\ndef f(): pass\n",
+      "f = lambda a=1: a\n", "def f():\n    def g(): pass\n", "for i in []: pass\nelse: pass\n", "assert 1\n",
+      "x = r'a'\n", "x = b'a'\n", "x = \"\"\"a\nb\"\"\"\n", "import os\n" }) do
+    assert(not compiler.compile(bad, resolve), "compiles, but the README says it isn't supported: " .. bad)
+  end
+  eq(expr_val("2147483647 + 1"), -2147483648)
 end)
 
 -- Properties, fuzzing and determinism -------------------------------------------

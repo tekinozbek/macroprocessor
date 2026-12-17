@@ -60,8 +60,8 @@ help(list), help(f), help(for) ...
 
 Each processor runs a fixed number of steps per tick (a map setting),
 and wait() ends the tick early. The Library sidebar in the editor saves
-programs by name. My programs are your own, and the Shared library is
-shared with your force. Both are kept with the map.]]
+programs by name. The top list is your own programs, and the Shared
+library is shared with your force. Both are kept with the map.]]
 
 local TOPICS = {
   input = [[
@@ -463,14 +463,14 @@ Functions are values too: see help(lambda).]],
 ## import
 Uses another library program as a module.
 
-  import hysteresis              one of My programs: hysteresis.setup(10, 20)
+  import hysteresis              one of your programs: hysteresis.setup(10, 20)
   import shared.hysteresis       the Shared library: shared.hysteresis.f()
   import shared.hysteresis as h  h.setup(10, 20)
   from shared import hysteresis  hysteresis.setup(10, 20)
   from hysteresis import setup   setup(10, 20)
   from hysteresis import update as upd, low
 
-A plain name is one of My programs of the processor's owner: the player
+A plain name is one of the programs of the processor's owner: the player
 who first ran it, shown in the Debug pane. On a teammate's processor you
 get only the plain imports it already has. shared.name is one of your force's
 Shared library. A shared program can only import shared ones.

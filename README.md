@@ -1,16 +1,26 @@
 # Macroprocessor
 
-A Factorio 2.1 mod that adds a programmable combinator. You program it in a small
-Python-like language, right inside the game.
+A Factorio mod that adds a programmable combinator. You program it in a small Python-like
+language, right inside the game.
 
 ```python
-# Keep about 200 iron plates in a chest.
+# Keep a mall stocked: ask for whatever is furthest below its target.
+targets = {"iron-plate": 400, "copper-plate": 400, "steel-plate": 100}
+
+def most_needed():
+    missing = {item: goal - input[item] for item, goal in targets.items()}
+    item = max(missing, key=lambda i: missing[i])
+    return item, missing[item]
+
+# Runs by itself whenever steel runs out, while the loop below keeps going.
+on_eq("steel-plate", 0, lambda: print("Out of steel!"))
+
 while True:
-    have = input["iron-plate"]
-    output.R = max(0, 200 - have)
-    if have > 400:
-        print(f"overfull: {have}")
-    wait()
+    item, amount = most_needed()
+    clear(output)
+    if amount > 0:
+        output[item] = amount
+    wait(60)  # check once a second
 ```
 
 ## Features
@@ -31,8 +41,8 @@ while True:
   a function when something happens on the input, while the program does its own work.
   `unhook(h)` removes one, and `output.set("E", 1)` writes an output from inside a lambda.
 - A Library sidebar in the editor works like a file list: save programs by name and click one to
-  load it into any processor. My programs are your own, and the Shared library is shared by your
-  force. Both are saved with the map.
+  load it into any processor. The top list is your own programs, and the Shared library is shared by
+  your force. Both are saved with the map.
 - `import hysteresis`, `import shared.hysteresis` or `from hysteresis import setup` uses another
   library program as a module. Save and deploy updates every processor that imports it.
 - Run, Pause, Stop and Reset work like a media player, from the editor's buttons or from the
@@ -46,6 +56,25 @@ while True:
   slow the game down. Everything is kept in the save, and a running program continues after loading.
 - Blueprints, copy/paste, clones, undo and death ghosts keep the program, and whether it was
   running or stopped.
+
+## What is different from Python
+
+The language is close to Python, but it is small. These are not supported:
+
+- Classes (`class`).
+- Exceptions: `try`/`except`, `raise`, `assert` and `with`. An error stops the program and the
+  editor shows the line.
+- Generators: `yield` and `(x for x in ...)`.
+- `*args`, `**kwargs`, decorators, type annotations, `nonlocal`, default values in a `lambda`, and
+  a `def` inside another `def`.
+- `else` after `for` or `while`, `match`, `:=`, and `async`/`await`.
+- Python's standard library. `import` only loads programs from the Library. `math` and `random`
+  are always there without an import.
+- Big numbers. An `int` is 32 bits and wraps around like a circuit signal: `2147483647 + 1` is
+  `-2147483648`.
+- Strings over several lines (`"""..."""`), raw strings (`r"..."`) and bytes (`b"..."`).
+
+The full list is in the [language reference](docs/language-spec.md).
 
 ## Usage
 

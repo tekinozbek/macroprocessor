@@ -1328,9 +1328,9 @@ local function link(main_ast, main_source, opts, info)
       if opts.owner_name then
         -- someone else's processor: plain names come only from the copies it carries
         err_at(n, "no program called '" .. name .. "' on this processor: only its owner, " .. opts.owner_name
-          .. ", can import from their My programs (use shared." .. name .. " for the Shared library)")
+          .. ", can import their own programs (use shared." .. name .. " for the Shared library)")
       end
-      err_at(n, "no program called '" .. name .. "' in My programs (use shared." .. name .. " for the Shared library)")
+      err_at(n, "no program called '" .. name .. "' in your programs (use shared." .. name .. " for the Shared library)")
     end
     total_chars = total_chars + #source
     local _, nl = source:gsub("\n", "")

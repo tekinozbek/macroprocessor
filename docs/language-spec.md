@@ -513,7 +513,7 @@ their wire's colour, with the value in the corner and the name as the tooltip. W
 (globals, plus the locals of each function call in progress), read-only. Its Cost section shows the
 program steps the processor runs per tick (out of the Instructions per tick setting) and the script
 time it takes per tick, averaged over the last second while the editor is open. Last, Owner names
-the player whose My programs the program's plain imports come from (6.5), or says "(none yet)".
+the player whose own programs the program's plain imports come from (6.5), or says "(none yet)".
 
 The `/macroprocessor-stats [ticks]` chat command times every processor for 300 ticks (or the given
 number, up to 18000) and lists the ten that run the most steps, with their time per tick and a map
@@ -533,8 +533,8 @@ was run (text still being edited is kept as a draft), while the buttons use the 
 The Library sidebar, always shown on the left of the editor, keeps named programs in the map's
 save. It has two sections:
 
-- **My programs** (top, the untitled list under the +, rename, delete and share buttons): your own
-  programs. Only you see them, on any force.
+- **Your own programs** (top, the untitled list under the +, rename, delete and share buttons).
+  Only you see them, on any force.
 - **Shared library** (bottom): programs shared by every player on the same force. Teammates see and
   can change them, and other forces don't see them.
 
@@ -545,12 +545,12 @@ change until you press Run. Short notes (saved, loaded, deleted, ...) show to th
 fade after a few seconds.
 
 - Save (to the right of that line) writes the editor text back to the loaded program, mine or
-  shared, or asks for a name (a new program in My programs) if none is loaded. Processors that
+  shared, or asks for a name (a new program of your own) if none is loaded. Processors that
   import it keep the version they were compiled with.
 - Save and deploy saves the same way, then updates every processor that imports the program (6.5).
-- + saves the text under a new name in My programs.
-- The rename button renames the highlighted program in My programs.
-- The share button moves the highlighted program from My programs to the Shared library. It
+- + saves the text under a new name in your own list.
+- The rename button renames the highlighted program in your own list.
+- The share button moves the highlighted program from your own list to the Shared library. It
   refuses if the Shared library already has a program with that name.
 - Each section has its own delete button.
 
@@ -564,7 +564,7 @@ differs, the incoming program is kept as `name (2)`, shortened if needed to stay
 characters. A merge keeps every program, even past 500, and saving new ones then waits until some
 are deleted. A player's own programs are removed with the player.
 
-Maps from before My programs existed had one library per force. It is the Shared library now, so
+Maps from before players had their own programs had one library per force. It is the Shared library now, so
 every program stays where the whole force can see it.
 
 ### 6.5 Imports
@@ -572,7 +572,7 @@ every program stays where the whole force can see it.
 A program can use another library program by its name:
 
 ```python
-import hysteresis                  # one of My programs: hysteresis.setup(10, 20)
+import hysteresis                  # one of your programs: hysteresis.setup(10, 20)
 import shared.hysteresis           # the Shared library: shared.hysteresis.setup(10, 20)
 import shared.hysteresis as h      # h.setup(10, 20)
 from shared import hysteresis      # hysteresis.setup(10, 20)
@@ -581,12 +581,12 @@ from shared.hysteresis import (low,  # parentheses let the list run over several
                                high)
 ```
 
-- A plain name is one of My programs of the processor's owner: the player who first compiled a
+- A plain name is one of the programs of the processor's owner: the player who first compiled a
   program on it (pressed Run, Step or Reset, or built it from a blueprint). A processor from an
   older version gets the player who last changed it. Ownership doesn't change after that. Only
-  the owner takes plain imports from My programs. A teammate who edits the program and presses
+  the owner takes plain imports from their own programs. A teammate who edits the program and presses
   Run (or types in its console) gets only the plain imports the processor already carries, never
-  their own programs or the owner's others, so the owner's My programs stay private. Copy-paste
+  their own programs or the owner's others, so the owner's programs stay private. Copy-paste
   and clones keep the original's owner, or its lack of one. The Debug pane names the owner, at
   the bottom. When the owner is removed from the map, the processor has no owner and keeps
   running the copies it carries. The next player to compile it becomes its owner. `shared.name`
@@ -629,11 +629,11 @@ library is used only for an import the processor doesn't carry: shared names fro
 Shared library, and plain names from the owner's programs when the owner presses the button or
 pastes, or from the builder's for a new processor built from a blueprint (whoever placed the
 ghost, for a robot). A circuit reset, a mod update, a clone and a teammate use only the copies
-for plain names. Edited text takes each module from the library (plain names from My programs
-only when the owner pressed Run), and falls back to the copy the processor had.
+for plain names. Edited text takes each module from the library (plain names from the owner's
+programs only when the owner pressed Run), and falls back to the copy the processor had.
 
 The copies travel with the program: blueprints, copy-paste and undo carry the full text of every
-imported program, My programs included. My programs is your own list, not a secret one: anyone
+imported program, your own programs included. Your own list is private, but not secret: anyone
 who gets a blueprint of your processor, or opens a processor that imports your programs, can read
 what it imports. Each text is kept once per map however many processors import it.
 
