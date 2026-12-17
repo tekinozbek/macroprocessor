@@ -1,4 +1,6 @@
 ---------------------------------------------------------------------------------------------------
+Version: 1.3.0
+Date: 2026-12-17
   Features:
     - ref() makes a live reference to a wire or a signal: ref(input.red), ref(output),
       ref(input.red.A), ref(input.red[name]). You can store references and pass them to functions.
