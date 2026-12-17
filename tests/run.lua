@@ -2891,6 +2891,53 @@ test("library: Save and deploy checks the code and stays on the player's force",
   end)
 end)
 
+test("library: the admins-only map setting keeps others from changing the Shared library", function()
+  with_control(function(h)
+    local lib, api = h.lib, h.api()
+    local admin, other = h.player(1), h.player(2)
+    admin.admin, other.admin = true, false
+    package.loaded["script.gui"].library_delete_armed = function(p) return p.cur end
+    lib.save(lib.shared(1), "u", "x = 1\n", "P1", 0)
+    lib.save(lib.shared(1), "v", "y = 1\n", "P1", 0)
+    lib.save(lib.private(2), "mine", "z = 1\n", "P2", 0)
+    local p = h.build({ player_index = 2 })
+    -- off (the default): anyone on the force changes it, as before
+    eq(settings.global["macroprocessor-shared-admins-only"], nil)
+    other.text, other.cur, other.cur_shared = "x = 2\n", "u", true
+    h.click(other, "lib_save", p)
+    eq(lib.get(lib.shared(1), "u").source, "x = 2\n")
+    -- on: a player who isn't an admin can't save, deploy, delete or share
+    settings.global["macroprocessor-shared-admins-only"] = { value = true }
+    for _, action in ipairs({ "lib_save", "lib_deploy" }) do
+      other.text, other.cur, other.cur_shared, other.msg = "x = 3\n", "u", true, nil
+      h.click(other, action, p)
+      eq(other.msg[1], "macroprocessor.lib-shared-admins-only", action)
+      eq(lib.get(lib.shared(1), "u").source, "x = 2\n", action)
+    end
+    other.cur, other.cur_shared = "v", true
+    h.click(other, "lib_delete_shared", p)
+    eq(other.msg[1], "macroprocessor.lib-shared-admins-only")
+    assert(lib.get(lib.shared(1), "v"), "not deleted")
+    other.cur, other.cur_shared = "mine", false
+    h.click(other, "lib_share", p)
+    eq(other.msg[1], "macroprocessor.lib-shared-admins-only")
+    assert(lib.get(lib.private(2), "mine") and not lib.get(lib.shared(1), "mine"), "not shared")
+    -- their own programs are theirs to change, and shared programs still import
+    other.text, other.msg = "z = 2\n", nil
+    h.click(other, "lib_save", p)
+    eq(lib.get(lib.private(2), "mine").source, "z = 2\n")
+    eq(api.set_source(p.entity.unit_number, "import shared.u\nprint(shared.u.x)\n", 2), nil)
+    -- an admin can do all of it
+    admin.text, admin.cur, admin.cur_shared = "x = 4\n", "u", true
+    h.click(admin, "lib_deploy", p)
+    eq(admin.msg[1], "macroprocessor.lib-deployed")
+    eq(lib.get(lib.shared(1), "u").source, "x = 4\n")
+    admin.cur, admin.cur_shared = "v", true
+    h.click(admin, "lib_delete_shared", p)
+    eq(lib.get(lib.shared(1), "v"), nil)
+  end)
+end)
+
 test("library: imported texts are kept once per map", function()
   with_control(function(h)
     local lib, api = h.lib, h.api()

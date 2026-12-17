@@ -25,6 +25,9 @@
       imports it. Those whose code changed restart. Code that doesn't compile isn't deployed. A
       processor that no longer compiles keeps running its old version and says so. Save alone
       leaves running processors as they are.
+    - New map setting "Only admins change the Shared library" (off by default). When it is on, only
+      admins can save, deploy, share or delete programs in the Shared library. Everyone can still
+      load them and import them.
     - New per-player setting "Editor indent width": the number of spaces per indentation level for
       auto-indent, tabs and Backspace (default 4).
     - wait_any and on_any take a list of signal names too: wait_any(["A", "B"]) works like

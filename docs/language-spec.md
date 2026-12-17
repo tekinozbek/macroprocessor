@@ -536,7 +536,9 @@ save. It has two sections:
 - **Your own programs** (top, the untitled list under the +, rename, delete and share buttons).
   Only you see them, on any force.
 - **Shared library** (bottom): programs shared by every player on the same force. Teammates see and
-  can change them, and other forces don't see them.
+  can change them, and other forces don't see them. The map setting "Only admins change the Shared
+  library" (off by default) lets only admins save, deploy, share or delete programs there. Everyone
+  can still load and import them.
 
 Click a name in either list to load that program into the editor. It stays highlighted, and its
 name shows in the "Program: name" line above the code, as "name (shared)" for a shared one, with a

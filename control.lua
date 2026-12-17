@@ -1022,6 +1022,16 @@ local function shelf_of(player, shared)
   return library.private(player.index)
 end
 
+-- Map setting "Only admins change the Shared library" (off by default): when it is on,
+-- players who aren't admins can still load and import shared programs, but can't save,
+-- deploy, share or delete them. Returns true, or false after telling the player why.
+local function may_change_shared(player)
+  local s = settings.global["macroprocessor-shared-admins-only"]
+  if not (s and s.value) or player.admin then return true end
+  gui.library_message(player, { "macroprocessor.lib-shared-admins-only" }, true)
+  return false
+end
+
 -- The library program shown in this player's editor, also kept on the open
 -- processor (proc.lib_name) so the editor shows it again when reopened.
 local function set_current(player, name, shared)
@@ -1164,6 +1174,7 @@ end
 -- Save writes the editor text; Save and deploy (deploy) also updates every
 -- processor that imports it (update_importers).
 local function save_as(player, shelf, name, deploy)
+  if shelf.shared and not may_change_shared(player) then return end
   local text = gui.source_text(player) or ""
   if deploy then
     -- deploy only code that compiles: the library copy is what processors get when they
@@ -1238,6 +1249,7 @@ local function lib_delete(player, shared)
   if not (name and (cur_shared or false) == shared and library.get(shelf_of(player, shared), name)) then
     return gui.library_message(player, { shared and "macroprocessor.lib-pick-shared" or "macroprocessor.lib-pick" })
   end
+  if shared and not may_change_shared(player) then return end
   if gui.library_delete_armed(player, shared) ~= name then
     return gui.arm_library_delete(player, name, shared)
   end
@@ -1271,6 +1283,7 @@ end
 local function lib_share(player)
   local name = picked_private(player)
   if not name then return end
+  if not may_change_shared(player) then return end
   local from, to = library.private(player.index), library.shared(player.force.index)
   local ok, e = library.move(from, to, name)
   if not ok then return gui.library_message(player, e) end

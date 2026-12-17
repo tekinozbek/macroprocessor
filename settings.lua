@@ -36,4 +36,12 @@ data:extend({
     maximum_value = 8,
     order = "b2",
   },
+  {
+    -- when on, only admins can save, deploy, share or delete programs in the Shared library
+    type = "bool-setting",
+    name = "macroprocessor-shared-admins-only",
+    setting_type = "runtime-global",
+    default_value = false,
+    order = "a2",
+  },
 })
