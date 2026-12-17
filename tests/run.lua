@@ -2668,6 +2668,9 @@ local function with_control(fn)
       local entity = setmetatable({ valid = true, unit_number = unit, name = "macroprocessor",
         force = forces[force or 1], position = { x = unit, y = 0 }, surface_index = 1 }, { __index = anything() })
       ev.entity = entity
+      -- (what a blueprint can carry onto the entity before the event)
+      if ev.combinator_description then entity.combinator_description, ev.combinator_description = ev.combinator_description, nil end
+      if ev.last_user then entity.last_user, ev.last_user = ev.last_user, nil end
       handlers[defines.events.on_built_entity](ev)
       return storage.processors[unit], entity
     end
@@ -2675,6 +2678,11 @@ local function with_control(fn)
       storage.open_guis[player.index] = proc.entity.unit_number
       handlers[defines.events.on_gui_click]({ player_index = player.index,
         element = { valid = true, tags = { mp_action = action } } })
+    end
+    function h.console(player, proc, line)
+      storage.open_guis[player.index] = proc.entity.unit_number
+      handlers[defines.events.on_gui_confirmed]({ player_index = player.index, element = { valid = true,
+        name = "mp_console_input", text = line, focus = function() end } })
     end
     function h.paste(player_index, src, dst)
       handlers[defines.events.on_entity_settings_pasted]({ player_index = player_index, source = src, destination = dst })
@@ -2732,18 +2740,19 @@ test("library: a processor keeps the imported text it carries", function()
     a.text = prog .. "\n"
     h.click(a, "reset", p1)
     eq(h.imported(p1, "helper"), "def f():\n    return 'A2'\n")
-    -- a teammate editing it still gets A's helper, not their own, and A stays the owner
+    -- a teammate editing it gets the helper it carries: not their own, and not a newer one
+    -- from A's My programs (only A can take those); A stays the owner
     lib.save(lib.private(1), "helper", "def f():\n    return 'A3'\n", "P1", 0)
     b.text = prog .. "\n\n"
     h.click(b, "reset", p1)
     eq(p1.vm.status, "running", p1.compile_error)
-    eq(h.imported(p1, "helper"), "def f():\n    return 'A3'\n")
+    eq(h.imported(p1, "helper"), "def f():\n    return 'A2'\n")
     eq(p1.import_owner, 1)
     lib.delete(lib.private(1), "helper")
     b.text = prog .. "\n\n\n"
     h.click(b, "reset", p1)
     eq(p1.vm.status, "running", p1.compile_error)
-    eq(h.imported(p1, "helper"), "def f():\n    return 'A3'\n")
+    eq(h.imported(p1, "helper"), "def f():\n    return 'A2'\n")
     eq(p1.import_owner, 1)
     -- a blueprint built by B, and a paste by B, run A's texts, not B's own or the library's
     lib.save(lib.private(2), "helper", "def f():\n    return 'B'\n", "P2", 0)
@@ -2751,11 +2760,11 @@ test("library: a processor keeps the imported text it carries", function()
     local tags = { macroprocessor_source = p1.source, macroprocessor_imports = {
       helper = h.imported(p1, "helper"), ["shared.util"] = h.imported(p1, "shared.util") } }
     local p2 = h.build({ player_index = 2, tags = tags })
-    eq(h.imported(p2, "helper"), "def f():\n    return 'A3'\n")
+    eq(h.imported(p2, "helper"), "def f():\n    return 'A2'\n")
     eq(h.imported(p2, "shared.util"), "def g():\n    return 'one'\n")
     local p3 = h.build({ player_index = 2 })
     h.paste(2, p1.entity, p3.entity)
-    eq(h.imported(p3, "helper"), "def f():\n    return 'A3'\n")
+    eq(h.imported(p3, "helper"), "def f():\n    return 'A2'\n")
     eq(p3.import_owner, 1) -- owned like the original
     -- another force's blueprint keeps its texts too
     local p4 = h.build({ tags = tags }, 2)
@@ -2937,6 +2946,110 @@ test("library sidebar: no My programs title, and header rows can't overflow", fu
     assert(l.style.horizontally_squashable, "a header caption can push the buttons out: " .. tostring(key))
   end
   eq(#labels, 1) -- only "Shared library"
+end)
+
+test("library: a teammate can't import the owner's other programs", function()
+  with_control(function(h)
+    local lib = h.lib
+    local a, b = h.player(1), h.player(2)
+    lib.save(lib.private(1), "secret", "KEY = 'A only'\n", "P1", 0)
+    lib.save(lib.private(2), "mine", "X = 1\n", "P2", 0)
+    local p = h.build({ player_index = 1, tags = { macroprocessor_source = "print(1)\nwait(100)\n" } })
+    eq(p.import_owner, 1)
+    -- B's Run on edited text: plain names only from what it carries, and the error says why
+    b.text = "import secret\nprint(secret.KEY)\n"
+    h.click(b, "run", p)
+    eq(p.vm, nil)
+    assert(p.compile_error:find("no program called 'secret' on this processor: only its owner, P1, can import",
+      1, true), p.compile_error)
+    eq(h.imported(p, "secret"), nil)
+    -- nor B's own programs (it is A's processor)
+    b.text = "import mine\nprint(mine.X)\n"
+    h.click(b, "run", p)
+    assert(p.compile_error:find("no program called 'mine' on this processor", 1, true), p.compile_error)
+    -- the failed text stays as the source: B's Reset of it, a paste by B, a clone and a
+    -- mod update don't fill it from A's programs either
+    b.text = "import secret\nprint(secret.KEY)\n"
+    h.click(b, "run", p)
+    h.click(b, "reset", p)
+    eq(p.vm, nil)
+    local q = h.build({ player_index = 2 })
+    h.paste(2, p.entity, q.entity)
+    eq(q.vm, nil)
+    eq(h.imported(q, "secret"), nil)
+    eq(q.import_owner, 1) -- owned like the original
+    local c = h.build({ source = p.entity })
+    eq(c.vm, nil)
+    eq(c.import_owner, 1)
+    h.configuration_changed()
+    eq(p.vm, nil)
+    eq(h.imported(p, "secret"), nil)
+    -- B's console can't reach it either
+    p.compile_error = nil
+    h.console(b, p, "import secret")
+    local found = false
+    for _, l in ipairs(p.console or {}) do
+      local t = type(l) == "table" and (l.text or l[1]) or l
+      if tostring(t):find("only its owner, P1", 1, true) then found = true end
+    end
+    assert(found, "console error")
+    eq(h.imported(p, "secret"), nil)
+    -- A, the owner, can
+    a.text = "import secret\nprint(secret.KEY)\nwait(100)\n"
+    h.click(a, "run", p)
+    eq(p.vm.status, "running", p.compile_error)
+    eq(h.imported(p, "secret"), "KEY = 'A only'\n")
+    -- and A's own paste of it fills a missing import from A's programs
+    local r = h.build({ player_index = 1 })
+    h.paste(1, p.entity, r.entity)
+    eq(r.vm.status, "running", r.compile_error)
+  end)
+end)
+
+test("library: copies of a processor without an owner have none", function()
+  with_control(function(h)
+    local a, b = h.player(1), h.player(2)
+    local p = h.build({ player_index = 1, tags = { macroprocessor_source = "wait(100)\n" } })
+    h.remove_player(1)
+    eq(p.import_owner, nil)
+    local c = h.build({ source = p.entity, last_user = b })
+    eq(c.vm.status, "running", c.compile_error)
+    eq(c.import_owner, nil)
+    local q = h.build({ player_index = 2, tags = { macroprocessor_source = "print(2)\n" } })
+    eq(q.import_owner, 2)
+    h.paste(2, p.entity, q.entity)
+    eq(q.source, "wait(100)\n")
+    eq(q.import_owner, nil)
+  end)
+end)
+
+test("update: old processors get an owner once, and the development build's tooltip goes", function()
+  with_control(function(h)
+    local a, b = h.player(1), h.player(2)
+    local dev = "Owner: P1\nPlain imports come from P1's My programs"
+    local p = h.build({ player_index = 1, tags = { macroprocessor_source = "wait(100)\n" } })
+    local q = h.build({ player_index = 1, tags = { macroprocessor_source = "wait(100)\n" } })
+    p.import_owner, q.import_owner = nil, nil -- as a 1.2.0 save left them: no plain imports, no owner
+    p.entity.last_user = setmetatable({ valid = true, index = 2 }, {})
+    q.entity.last_user = false
+    p.entity.combinator_description = dev
+    q.entity.combinator_description = "a note of the player's own"
+    storage.owners_given = nil
+    h.configuration_changed()
+    eq(p.import_owner, 2)
+    eq(q.import_owner, nil)
+    eq(p.entity.combinator_description, "")
+    eq(q.entity.combinator_description, "a note of the player's own")
+    -- once only: a processor that has lost its owner since stays without one
+    h.remove_player(2)
+    eq(p.import_owner, nil)
+    h.configuration_changed()
+    eq(p.import_owner, nil)
+    -- a blueprint of a development build's processor brings the text: dropped on build
+    local r = h.build({ player_index = 1, combinator_description = dev,
+      tags = { macroprocessor_source = "wait(100)\n" } })
+    eq(r.entity.combinator_description, "")
+  end)
 end)
 
 print(string.format("%d passed, %d failed", passed, failed))

@@ -1325,6 +1325,11 @@ local function link(main_ast, main_source, opts, info)
       if not get then err_at(n, "import only works in a program on a Macroprocessor") end
       local shared_name = name:match("^" .. SHARED .. "%.(.+)$")
       if shared_name then err_at(n, "no program called '" .. shared_name .. "' in the Shared library") end
+      if opts.owner_name then
+        -- someone else's processor: plain names come only from the copies it carries
+        err_at(n, "no program called '" .. name .. "' on this processor: only its owner, " .. opts.owner_name
+          .. ", can import from their My programs (use shared." .. name .. " for the Shared library)")
+      end
       err_at(n, "no program called '" .. name .. "' in My programs (use shared." .. name .. " for the Shared library)")
     end
     total_chars = total_chars + #source
@@ -1527,7 +1532,9 @@ local function format_error(e, info)
   return "internal compiler error: " .. tostring(e)
 end
 
--- opts.modules(name) -> source or nil: the programs `import` can use. The
+-- opts.modules(name) -> source or nil: the programs `import` can use.
+-- opts.owner_name: set when a player compiles on a processor someone else owns
+-- (a missing plain name is then not "in My programs" but not carried). The
 -- result then has modules = { name, ... } (module i's lines are numbered
 -- i * LINE_BASE + line) and imports = { [name] = source } for every program
 -- it imported, directly or not, to compile it again later without the library.

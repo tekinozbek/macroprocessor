@@ -582,12 +582,15 @@ from shared.hysteresis import (low,  # parentheses let the list run over several
 ```
 
 - A plain name is one of My programs of the processor's owner: the player who first compiled a
-  program on it (pressed Run, Step or Reset, or built it from a blueprint).
-  Ownership doesn't change after that. When a teammate edits the program and presses Run, its plain
-  imports still come from the owner's programs, never the teammate's. Copy-paste and clones keep
-  the original's owner. The Debug pane names the owner, at the bottom. When the owner is
-  removed from the map, the processor has no owner and keeps running the copies it carries; the
-  next player to compile it becomes its owner. `shared.name` is always the force's Shared
+  program on it (pressed Run, Step or Reset, or built it from a blueprint). A processor from an
+  older version gets the player who last changed it. Ownership doesn't change after that. Only
+  the owner takes plain imports from My programs. A teammate who edits the program and presses
+  Run (or types in its console) gets only the plain imports the processor already carries, never
+  their own programs or the owner's others, so the owner's My programs stay private. Copy-paste
+  and clones keep the original's owner, or its lack of one. The Debug pane names the owner, at
+  the bottom. When the owner is removed from the map, the processor has no owner and keeps
+  running the copies it carries; the next player to compile it becomes its owner. `shared.name`
+  is always the force's Shared
   library. A program of each kind with the same name are two different modules, and one never
   stands in for the other. A program in the Shared library can only import shared programs, so it
   means the same to everyone.
@@ -623,10 +626,12 @@ imports came from. Whenever it compiles the same program again, it uses those co
 or Reset with unchanged text (by anyone), a circuit reset, a mod update, and a build from a
 blueprint, copy-paste, undo or a clone, which carry the copies. So a processor moves to a newer
 version of a module only when you press Run on edited text, or when the module is deployed. The
-library is used only for an import the processor doesn't carry (plain names from the owner's
-programs; for a new processor built from a blueprint, the builder's, or whoever placed the ghost
-for a robot). Edited text takes each module from the library (plain names from the owner's
-programs, whoever pressed Run), and falls back to the copy the processor had.
+library is used only for an import the processor doesn't carry: shared names from the force's
+Shared library, and plain names from the owner's programs when the owner presses the button or
+pastes, or from the builder's for a new processor built from a blueprint (whoever placed the
+ghost, for a robot). A circuit reset, a mod update, a clone and a teammate use only the copies
+for plain names. Edited text takes each module from the library (plain names from My programs
+only when the owner pressed Run), and falls back to the copy the processor had.
 
 The copies travel with the program: blueprints, copy-paste and undo carry the full text of every
 imported program, My programs included. My programs is your own list, not a secret one: anyone

@@ -85,6 +85,7 @@ function M.open(player, unit, proc)
   phead.style.width = M.VIEW_W
   local ptitle = phead.add({ type = "label", name = "mp_prog_title", caption = { "macroprocessor.program-untitled" },
     style = "caption_label" })
+  ptitle.style.minimal_width = 0
   ptitle.style.horizontally_squashable = true
   local pgap = phead.add({ type = "empty-widget" })
   pgap.style.horizontally_stretchable = true
@@ -1044,7 +1045,8 @@ function M.refresh_title(player)
     local unsaved = entry and entry.source ~= M.source_text(player)
     local shown = shared and { "", name, " ", { "macroprocessor.shared-tag" } } or name
     caption = { unsaved and "macroprocessor.program-named-unsaved" or "macroprocessor.program-named", shown }
-    title.tooltip = unsaved and { "macroprocessor.program-unsaved-tooltip" } or ""
+    -- the whole title (it is cut short when the header is full)
+    title.tooltip = unsaved and { "", caption, "\n", { "macroprocessor.program-unsaved-tooltip" } } or caption
   else
     title.tooltip = ""
   end

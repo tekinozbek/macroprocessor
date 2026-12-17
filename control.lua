@@ -148,6 +148,16 @@ local function library_then(force_index, owner, imports)
   return function(name) return lib(name) or saved(name) end
 end
 
+-- A development build wrote the owner into the combinator description (the hover
+-- tooltip): drop that text wherever it turns up.
+local function clear_dev_owner_text(entity)
+  if not (entity and entity.valid) then return end
+  local desc = entity.combinator_description
+  if type(desc) == "string" and desc:find("^Owner: .*\nPlain imports come from ") then
+    entity.combinator_description = ""
+  end
+end
+
 local function force_of(proc)
   return proc.entity and proc.entity.valid and proc.entity.force.index or nil
 end
@@ -239,13 +249,16 @@ end
 -- owner: the player whose own programs plain imports come from (the one who
 -- pressed Run, built it, ...). modules: where imports come from (default: the
 -- libraries of the force and the owner).
-local function start_program(proc, source, run, owner, modules)
+-- owner_name: set when the player compiling it isn't its owner (see rerun_imports), for the
+-- error about a plain import it doesn't carry.
+local function start_program(proc, source, run, owner, modules, owner_name)
   proc.source = source
   proc.draft = nil
   proc.compile_error = nil
   proc.import_error = nil
   local lines = gui.console_lines(proc)
-  local prog, err = compile(source, { modules = modules or from_library(force_of(proc), owner) })
+  local prog, err = compile(source, { modules = modules or from_library(force_of(proc), owner),
+    owner_name = owner_name })
   if prog then -- (a failed compile keeps the texts it carried, for the next try)
     set_imports(proc, prog.imports)
     -- every processor has an owner once someone compiles a program on it, imports or not
@@ -270,22 +283,34 @@ local function start_program(proc, source, run, owner, modules)
   clear_outputs(proc)
 end
 
--- Run / Step / Reset by a player. Plain imports always belong to the processor's
--- owner (proc.import_owner), whoever presses the button; the player becomes the
--- owner only of a processor that has none yet. The program it has keeps the
--- imported texts it carries; edited text takes the owner's library, then what it
--- carried. Returns owner, modules for start_program.
+-- Whose My programs a compile by this player (nil: no player, e.g. a remote call) may
+-- take plain imports from: the player's own, when they own the processor or it has no
+-- owner yet (they become it). Anyone else gets nil: only the plain imports the
+-- processor already carries, so a teammate can't read the owner's other programs.
+-- Also returns the owner's name for the error about a plain import it doesn't carry.
+local function library_owner(proc, player_index)
+  local owner = proc.import_owner
+  if owner == nil or owner == player_index then return player_index, nil end
+  local player = game.get_player(owner)
+  return nil, player and player.name or "another player"
+end
+
+-- Run / Step / Reset by a player. The processor keeps its owner (proc.import_owner),
+-- whoever presses the button; the player becomes the owner only of a processor that
+-- has none yet. The program it has keeps the imported texts it carries; edited text
+-- takes the library (plain names: the owner's, only when the owner presses it), then
+-- what it carried. Returns owner, modules, owner_name for start_program.
 local function rerun_imports(proc, text, player_index)
   local owner = proc.import_owner or player_index
+  local lib, owner_name = library_owner(proc, player_index)
   if text == proc.source then
-    return owner, carried(proc, force_of(proc), owner)
+    return owner, carried(proc, force_of(proc), lib), owner_name
   end
-  return owner, library_then(force_of(proc), owner, imports_of(proc))
+  return owner, library_then(force_of(proc), lib, imports_of(proc)), owner_name
 end
 
 local function start_from_editor(proc, text, player_index)
-  local owner, modules = rerun_imports(proc, text, player_index)
-  start_program(proc, text, nil, owner, modules)
+  start_program(proc, text, nil, rerun_imports(proc, text, player_index))
 end
 
 -- Running or waiting, and not paused.
@@ -355,7 +380,8 @@ end
 -- otherwise restart it.
 local function recompile_after_update(proc)
   if not proc.vm and not proc.compile_error then return end
-  local prog, err = compile(proc.source, { modules = carried(proc, force_of(proc), proc.import_owner) })
+  -- (no player compiles it: the texts it carries, and the Shared library, never anyone's My programs)
+  local prog, err = compile(proc.source, { modules = carried(proc, force_of(proc), nil) })
   if not prog then
     proc.console = gui.console_lines(proc) -- keep the console
     proc.vm = nil
@@ -499,17 +525,20 @@ local function on_built(event)
   end
   if type(source) == "string" and source ~= "" then
     -- It runs the imported text it carries (a copy runs what the original ran); the
-    -- library is only asked for an import it doesn't carry. Plain imports belong to the
-    -- original's owner for a copy, else the builder (for robots: whoever placed the ghost).
-    local owner
+    -- library is only asked for an import it doesn't carry. A copy (clone) is owned like
+    -- the original, no owner included, and takes nothing from anyone's My programs; a
+    -- build is owned by the builder (for robots: whoever placed the ghost).
     if event.source and event.source.valid then
       local src_proc = storage.processors[event.source.unit_number]
-      owner = src_proc and src_proc.import_owner
+      start_program(proc, source, not stopped, nil, carried(imports, entity.force.index, nil))
+      proc.import_owner = src_proc and src_proc.import_owner
+    else
+      local owner = event.player_index or (entity.last_user and entity.last_user.index)
+      start_program(proc, source, not stopped, owner, carried(imports, entity.force.index, owner))
     end
-    owner = owner or event.player_index or (entity.last_user and entity.last_user.index)
-    start_program(proc, source, not stopped, owner, carried(imports, entity.force.index, owner))
   end
   if type(lib) == "string" then proc.lib_name = lib end -- checked against the library when opened
+  clear_dev_owner_text(entity) -- (a blueprint of a development build's processor carries it)
 end
 
 local function on_destroyed(event)
@@ -616,8 +645,12 @@ local function on_settings_pasted(event)
   local sp, dp = storage.processors[src.unit_number], storage.processors[dst.unit_number]
   if sp and dp then
     -- the copy runs what the original runs (its imported texts), owned like the original
-    local owner = sp.import_owner or event.player_index
-    start_program(dp, sp.source, is_running(sp), owner, carried(sp, dst.force.index, owner))
+    -- (no owner included); only the owner's own paste may fill a missing import from their
+    -- My programs
+    local lib, owner_name
+    if sp.import_owner then lib, owner_name = library_owner(sp, event.player_index) end
+    start_program(dp, sp.source, is_running(sp), nil, carried(sp, dst.force.index, lib), owner_name)
+    dp.import_owner = sp.import_owner
     dp.lib_name, dp.lib_private, dp.lib_owner = sp.lib_name, sp.lib_private, sp.lib_owner
   end
 end
@@ -721,7 +754,8 @@ local function restart_by_circuit(proc, what)
     proc.vm = fresh
     clear_outputs(proc)
   else
-    start_program(proc, proc.source, false, proc.import_owner, carried(proc, force_of(proc), proc.import_owner))
+    -- (a circuit isn't a player: only the texts it carries and the Shared library)
+    start_program(proc, proc.source, false, proc.import_owner, carried(proc, force_of(proc), nil))
   end
   proc.draft = draft
   if proc.vm then
@@ -867,11 +901,7 @@ local function on_gui_opened(event)
   if not (entity and entity.valid and entity.name == MAIN) then return end
   local player = game.get_player(event.player_index)
   local proc = storage.processors[entity.unit_number] or register(entity)
-  -- a development build wrote the owner into the description: drop that text
-  local desc = entity.combinator_description
-  if type(desc) == "string" and desc:find("^Owner: .*\nPlain imports come from ") then
-    entity.combinator_description = ""
-  end
+  clear_dev_owner_text(entity)
   gui.open(player, entity.unit_number, proc)
   -- the library program it is linked to: header and highlight (dropped if it is gone). Another
   -- player's own program isn't shown to this player, but the link stays.
@@ -913,9 +943,11 @@ local function run_console(proc, line, owner)
     prog = compile("_repl(" .. line .. ")", { repl = true })
   end
   if not prog then
-    -- the console's imports: the processor owner's library, then what the program carries
-    local who = proc.import_owner or owner
-    prog, err = compile(line, { modules = library_then(force_of(proc), who, imports_of(proc)) })
+    -- the console's imports: the library (plain names: the typing player's own programs only
+    -- if they own the processor), then what the program carries
+    local lib, owner_name = library_owner(proc, owner)
+    prog, err = compile(line, { modules = library_then(force_of(proc), lib, imports_of(proc)),
+      owner_name = owner_name })
   end
   if not prog then
     console_log(proc, (err:gsub("^1:", "col ")))
@@ -1046,7 +1078,8 @@ local function update_importers(shelf, name, source, force_index)
   local updated, failed = 0, 0
   for _, unit in ipairs(units) do
     local proc = storage.processors[unit]
-    local others = carried(proc, force_of(proc), proc.import_owner)
+    -- (My programs only when the owner deploys one of theirs, never for a shared deploy)
+    local others = carried(proc, force_of(proc), not shelf.shared and proc.import_owner or nil)
     local prog, err = compile(proc.source, { modules = function(n)
       if n == key then return source end
       return others(n)
@@ -1334,6 +1367,7 @@ end
 script.on_init(function()
   init_storage()
   storage.stamps_marked = true -- a new map has no old-style console lines
+  storage.owners_given = true -- and no processors from before every one had an owner
 end)
 script.on_configuration_changed(function()
   init_storage()
@@ -1348,7 +1382,15 @@ script.on_configuration_changed(function()
     local lines = not storage.stamps_marked and gui.console_lines(proc)
     if lines then vm_mod.mark_old_stamps(lines) end
     recompile_after_update(proc)
+    clear_dev_owner_text(proc.entity)
+    -- once: a processor from a version that gave only programs with plain imports an owner
+    -- gets the player who last changed it
+    if not storage.owners_given and not proc.import_owner and proc.source then
+      local user = proc.entity and proc.entity.valid and proc.entity.last_user
+      if user and user.valid and game.get_player(user.index) then proc.import_owner = user.index end
+    end
   end
+  storage.owners_given = true
   sweep_import_texts()
   storage.stamps_marked = true -- once: later "[5] ..." lines are printed text
 end)
