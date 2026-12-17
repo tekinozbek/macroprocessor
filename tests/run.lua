@@ -1217,6 +1217,21 @@ test("1.2.1 review fixes", function()
   vm = run("print(wait_any('signal-A', 'signal-B', input.red, timeout=2))\nprint(wait_any('signal-A', input.green))",
     { inputs = { green = { ["virtual:signal-A"] = 5 } } })
   eq(lines(vm), "None\n('signal-A', 5)")
+  -- wait_any takes a list or tuple of names too, alone or mixed with names, and with a wire
+  vm = run("s = ['signal-A', 'signal-B']\nprint(wait_any(s), tick())", {
+    on_tick = function(t, h) if t == 4 then h.red["virtual:signal-B"] = 7 end end })
+  eq(lines(vm), "('signal-B', 7) 4")
+  vm = run("print(wait_any(('signal-A', 'signal-B'), 'signal-C', input.red, timeout=2))\n"
+    .. "print(wait_any(['signal-A', 'signal-C'], input.green))",
+    { inputs = { red = { ["virtual:signal-C"] = 1 }, green = { ["virtual:signal-C"] = 2 } } })
+  eq(lines(vm), "('signal-C', 1)\n('signal-C', 2)")
+  vm = run("h = on_any(['signal-A'], print)\nwait(5)", {
+    on_tick = function(t, h) if t == 2 then h.red["virtual:signal-A"] = 3 end end })
+  assert(vm.log[1]:find("signal-A 3", 1, true), vm.log[1])
+  vm = run("wait_any([])")
+  assert(vm.error and vm.error:find("empty list"), tostring(vm.error))
+  vm = run("wait_any(['signal-A', 5])")
+  assert(vm.error and vm.error:find("signal names are strings"), tostring(vm.error))
 
   -- a lambda reading a def local that had no value when it was made says why
   vm = run("def g():\n    f = lambda n: f(n - 1)\n    return f(3)\ng()")

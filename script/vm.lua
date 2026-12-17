@@ -644,8 +644,22 @@ local function read_event(ctx, stack, last, kind, chan, count, prefix)
     end
   end
   local w = { kind = kind, sigs = {} }
+  local names = {}
   for i = 1, nnames do
-    local name = stack[first + i]
+    local a = stack[first + i]
+    local t = typename(a)
+    if kind == "any" and (t == "list" or t == "tuple") then
+      -- wait_any(["A", "B"]): the names in a list or tuple count as separate arguments
+      for j = 1, a.n do names[#names + 1] = a[j] end
+    else
+      names[#names + 1] = a
+    end
+  end
+  if kind == "any" and #names == 0 then
+    return nil, prefix .. "any() needs at least one signal name, got an empty list"
+  end
+  for i = 1, #names do
+    local name = names[i]
     if type(name) == "table" and name.t == "sigref" then
       if name.side ~= "input" then
         return nil, prefix .. kind .. (prefix == "on_" and "() watches" or "() waits on")

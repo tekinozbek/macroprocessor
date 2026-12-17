@@ -169,6 +169,7 @@ once a tick, before the program runs. See Cost below.
                  wait_gt(s, 5), wait_change(w), see help(ref)
 
 sig is a name ("iron-plate", "A") or a reference like input.red.A.
+wait_any and on_any take a list too: wait_any(["A", "B"]).
 Thresholds, wait_any and wait_power return at once if they already hold.
 wait_change and wait_signal count changes from the moment of the call.
 

@@ -307,7 +307,7 @@ the wire. A `ref()` to a signal or a wire works there too, and is the way to pas
 | `wait_change()` | any signal on the wire changes | list of `(sig, v)` for every changed signal, sorted |
 | `wait_signal(sig)` | that signal's value changes (to anything, including 0) | `(sig, v)` |
 | `wait_lt(sig, x)` / `wait_gt` / `wait_eq` / `wait_neq` | the value is `<` / `>` / `==` / `!=` x | `(sig, v)` |
-| `wait_any(sig, ...)` | any of them is non-zero (first in argument order wins) | `(sig, v)` |
+| `wait_any(sig, ...)` | any of them is non-zero (first in argument order wins). A list or tuple of names counts as its names, so `wait_any(["A", "B"])` is `wait_any("A", "B")` | `(sig, v)` |
 | `wait_power()` | the processor has full power (not in a brownout) | `True` |
 | `wait_empty()` | the wire has no signals | `True` |
 | `wait_nonempty()` | the wire has at least one signal | list of `(sig, v)` on the wire, sorted |

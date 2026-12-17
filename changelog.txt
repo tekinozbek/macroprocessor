@@ -26,6 +26,8 @@
       leaves running processors as they are.
     - New per-player setting "Editor indent width": the number of spaces per indentation level for
       auto-indent, tabs and Backspace (default 4).
+    - wait_any and on_any take a list of signal names too: wait_any(["A", "B"]) works like
+      wait_any("A", "B").
   Changes:
     - help() now explains bool(), divmod() and pow().
     - Help, tooltips and documentation use simpler English.
