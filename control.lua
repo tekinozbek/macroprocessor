@@ -365,7 +365,9 @@ local function resume_program(proc, why)
 end
 
 local function deep_equal(a, b)
-  if type(a) ~= "table" or type(b) ~= "table" then return a == b end
+  if type(a) ~= "table" or type(b) ~= "table" then
+    return a == b or (a ~= a and b ~= b) -- NaN (math.nan) is never == itself, but is the same constant
+  end
   for k, v in pairs(a) do
     if not deep_equal(v, b[k]) then return false end
   end
@@ -524,6 +526,19 @@ local function on_built(event)
     imports = imports_of(src_proc)
   end
   if type(source) == "string" and source ~= "" then
+    -- Keep the carried texts even if the program doesn't compile here (a signal from a mod
+    -- that isn't loaded, say): a later Run, or a blueprint of it, still has them. A
+    -- compile that works replaces them with what it used.
+    if type(imports) == "table" then
+      local texts
+      for name, s in pairs(imports) do
+        if type(name) == "string" and type(s) == "string" then
+          texts = texts or {}
+          texts[name] = s
+        end
+      end
+      set_imports(proc, texts)
+    end
     -- It runs the imported text it carries (a copy runs what the original ran); the
     -- library is only asked for an import it doesn't carry. A copy (clone) is owned like
     -- the original, no owner included, and takes nothing from anyone's My programs; a
@@ -1367,7 +1382,6 @@ end
 script.on_init(function()
   init_storage()
   storage.stamps_marked = true -- a new map has no old-style console lines
-  storage.owners_given = true -- and no processors from before every one had an owner
 end)
 script.on_configuration_changed(function()
   init_storage()
@@ -1383,14 +1397,8 @@ script.on_configuration_changed(function()
     if lines then vm_mod.mark_old_stamps(lines) end
     recompile_after_update(proc)
     clear_dev_owner_text(proc.entity)
-    -- once: a processor from a version that gave only programs with plain imports an owner
-    -- gets the player who last changed it
-    if not storage.owners_given and not proc.import_owner and proc.source then
-      local user = proc.entity and proc.entity.valid and proc.entity.last_user
-      if user and user.valid and game.get_player(user.index) then proc.import_owner = user.index end
-    end
+    -- (a processor from before owners existed has none: the next player to compile it owns it)
   end
-  storage.owners_given = true
   sweep_import_texts()
   storage.stamps_marked = true -- once: later "[5] ..." lines are printed text
 end)

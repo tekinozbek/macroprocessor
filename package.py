@@ -8,9 +8,10 @@
 
 The name and version come from info.json, which this script only reads. Everything in the zip sits
 under a macroprocessor_<version>/ folder. Files marked export-ignore in .gitattributes (tests,
-examples, the Blender sources, the art generator, this script...) are left out, so the zip has the
-same files as `git archive`; this script and the output folder are always left out. In a git checkout only tracked files are packed, as they are on disk,
-uncommitted edits included; without git every file not matched by .gitignore is packed.
+examples, the Blender sources, the art generator...) are left out. This script and the output
+folder are always left out too, so the zip has the same files as `git archive`, minus this script.
+In a git checkout only tracked files are packed, as they are on disk, uncommitted edits included;
+without git every file not matched by .gitignore is packed.
 """
 import argparse
 import fnmatch
@@ -123,7 +124,10 @@ def mod_files(use_git, output):
     # Always skip this script and the output folder: a GitHub "Download ZIP" has no .gitattributes
     # or .gitignore to say so (they are export-ignore), but it has this script.
     skip = export_ignore_patterns() + [Pattern("/" + os.path.basename(__file__))]
-    out = os.path.relpath(os.path.abspath(output), ROOT).replace(os.sep, "/")
+    try:
+        out = os.path.relpath(os.path.abspath(output), ROOT).replace(os.sep, "/")
+    except ValueError:  # on Windows, an output folder on another drive: nothing in here to skip
+        out = "../"
     if out != "." and not out.startswith("../"):
         skip.append(Pattern("/" + out + "/"))
     return sorted(f for f in candidate_files(use_git) if not excluded(f, skip))

@@ -3106,28 +3106,29 @@ test("library: copies of a processor without an owner have none", function()
   end)
 end)
 
-test("update: old processors get an owner once, and the development build's tooltip goes", function()
+test("update: old processors have no owner until a player runs them, and the development build's tooltip goes", function()
   with_control(function(h)
     local a, b = h.player(1), h.player(2)
     local dev = "Owner: P1\nPlain imports come from P1's My programs"
     local p = h.build({ player_index = 1, tags = { macroprocessor_source = "wait(100)\n" } })
     local q = h.build({ player_index = 1, tags = { macroprocessor_source = "wait(100)\n" } })
-    p.import_owner, q.import_owner = nil, nil -- as a 1.2.0 save left them: no plain imports, no owner
+    p.import_owner, q.import_owner = nil, nil -- as a 1.2.1 save left them: no owner
     p.entity.last_user = setmetatable({ valid = true, index = 2 }, {})
-    q.entity.last_user = false
     p.entity.combinator_description = dev
     q.entity.combinator_description = "a note of the player's own"
-    storage.owners_given = nil
+    storage.owners_given = nil -- (a flag an earlier development build used for a one-time migration)
     h.configuration_changed()
-    eq(p.import_owner, 2)
+    eq(p.import_owner, nil, "the update gives no owner, not even the last user")
     eq(q.import_owner, nil)
     eq(p.entity.combinator_description, "")
     eq(q.entity.combinator_description, "a note of the player's own")
-    -- once only: a processor that has lost its owner since stays without one
-    h.remove_player(2)
-    eq(p.import_owner, nil)
-    h.configuration_changed()
-    eq(p.import_owner, nil)
+    -- the first player to press Run owns it, and keeps it
+    b.text = "wait(100)\n"
+    h.click(b, "reset", p)
+    eq(p.import_owner, 2)
+    a.text = "wait(100)\n"
+    h.click(a, "reset", p)
+    eq(p.import_owner, 2)
     -- a blueprint of a development build's processor brings the text: dropped on build
     local r = h.build({ player_index = 1, combinator_description = dev,
       tags = { macroprocessor_source = "wait(100)\n" } })
@@ -3194,6 +3195,40 @@ test("blueprint: tags carry the program, its stopped state, a shared link and it
     local b4 = h.build({ player_index = 1, tags = { macroprocessor_source = 42, macroprocessor_imports = "x" } })
     eq(b4.vm, nil)
     eq(b4.source, "")
+  end)
+end)
+
+test("blueprint: imports carried in the tags stay when the program doesn't compile", function()
+  with_control(function(h)
+    local a = h.player(1)
+    local src = "import helper\nprint(helper.V)\nx = 1 +\n"
+    local p = h.build({ player_index = 1, tags = { macroprocessor_source = src,
+      macroprocessor_imports = { helper = "V = 'carried'\n", [7] = "not a name", bad = 5 } } })
+    assert(p.compile_error, "the program has an error")
+    eq(h.imported(p, "helper"), "V = 'carried'\n")
+    eq(p.import_ids[7], nil)
+    eq(p.import_ids.bad, nil)
+    -- a blueprint of it still carries them, and fixed text runs with the carried copy
+    -- (the player has no program called helper)
+    local tags = blueprint_of(h, { p.entity })
+    eq(tags[1].macroprocessor_imports.helper, "V = 'carried'\n")
+    a.text = "import helper\nprint(helper.V)\n"
+    h.click(a, "run", p)
+    h.on_tick(1)
+    assert(says(p, "carried"), "the carried copy")
+  end)
+end)
+
+test("update: a program with math.nan keeps its state", function()
+  with_control(function(h)
+    h.player(1)
+    local p = h.build({ player_index = 1,
+      tags = { macroprocessor_source = "x = math.nan\nn = 0\nwhile True:\n    n += 1\n    wait()\n" } })
+    for t = 1, 5 do h.on_tick(t) end
+    local vm, n = p.vm, var(p.vm, "n")
+    h.configuration_changed()
+    assert(p.vm == vm, "same bytecode: the same VM")
+    eq(var(p.vm, "n"), n)
   end)
 end)
 
@@ -3588,7 +3623,6 @@ test("update: migrations from old saves run once", function()
     h.configuration_changed()
     eq(p.vm.log[#p.vm.log], "[6] printed")
     eq(storage.stamps_marked, true)
-    eq(storage.owners_given, true)
   end)
 end)
 

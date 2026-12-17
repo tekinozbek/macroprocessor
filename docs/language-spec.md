@@ -583,7 +583,8 @@ from shared.hysteresis import (low,  # parentheses let the list run over several
 
 - A plain name is one of the programs of the processor's owner: the player who first compiled a
   program on it (pressed Run, Step or Reset, or built it from a blueprint). A processor from an
-  older version gets the player who last changed it. Ownership doesn't change after that. Only
+  older version has no owner until a player presses Run, Step or Reset on it. Ownership doesn't
+  change after that. Only
   the owner takes plain imports from their own programs. A teammate who edits the program and presses
   Run (or types in its console) gets only the plain imports the processor already carries, never
   their own programs or the owner's others, so the owner's programs stay private. Copy-paste

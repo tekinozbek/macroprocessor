@@ -19,7 +19,8 @@
       version only when you press Run on edited text, or deploy. See help(import).
     - Plain import names come from the programs of the processor's owner, and the Debug pane shows
       the owner. A teammate gets only the plain imports the processor already has, so a player's own
-      programs stay private. Blueprints carry the text of a player's own programs too.
+      programs stay private. Blueprints carry the text of a player's own programs too. The owner is
+      the first player to press Run, Step or Reset on the processor, or the player who builds it.
     - Save and deploy saves a library program and compiles again every processor on the force that
       imports it. Those whose code changed restart. Code that doesn't compile isn't deployed. A
       processor that no longer compiles keeps running its old version and says so. Save alone
@@ -31,6 +32,8 @@
   Changes:
     - help() now explains bool(), divmod() and pow().
     - Help, tooltips and documentation use simpler English.
+  Bugfixes:
+    - A program that uses math.nan no longer restarts from the top after every mod update.
 ---------------------------------------------------------------------------------------------------
 Version: 1.2.1
 Date: 2026-12-16
