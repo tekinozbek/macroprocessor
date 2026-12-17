@@ -3807,8 +3807,8 @@ end)
 test("help: every builtin a program can call has help", function()
   local help = require("script.help")
   local builtins = require("script.builtins")
-  -- known gaps; a new builtin must not join them
-  local UNDOCUMENTED = { bool = true, divmod = true, pow = true }
+  -- (none undocumented now; add a name here only with a reason)
+  local UNDOCUMENTED = {}
   local names = {}
   for k in pairs(builtins.FUNCS) do if not k:find("^_") then names[#names + 1] = k end end
   table.sort(names)
@@ -3821,6 +3821,12 @@ test("help: every builtin a program can call has help", function()
       assert(not missing, "no help for the builtin " .. k)
     end
   end
+  -- what the help for bool, divmod and pow says
+  for _, e in ipairs({ "0", "0.0", "None", "''", "[]", "{}", "set()", "()" }) do eq(show("bool(" .. e .. ")"), "False", e) end
+  for _, e in ipairs({ "1", "-1", "0.5", "'0'", "[0]", "{0: 0}", "{0}", "bool" }) do eq(show("bool(" .. e .. ")"), "True", e) end
+  eq(show("divmod(7, 2)"), "(3, 1)")
+  eq(show("divmod(-7, 2)"), "(-4, 1)")
+  eq(show("pow(2, 10)"), show("2 ** 10"))
   -- every topic's text runs as a program's help() without error
   for _, t in ipairs(help.topics()) do
     if t:match("^[%a_][%w_]*$") then

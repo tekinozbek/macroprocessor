@@ -2,7 +2,7 @@
 
 The Macroprocessor runs a subset of Python. Programs are compiled to a flat stack-machine bytecode
 and run a fixed number of steps per tick. That way the program state survives save/load, and one
-processor can never stall the game. Type `help()` in the editor console for a summary of everything
+processor can never slow the game down. Type `help()` in the editor console for a summary of everything
 below.
 
 In the editor, Enter keeps the indentation (one level more after a line ending in `:`), Backspace in
@@ -16,13 +16,13 @@ The console under the editor runs one line at a time against the live inputs, fo
 console keeps its last 200 lines across Run, Stop and compile errors, and only `cls()` or the
 Clear button empties it. Lines are prefixed with the elapsed game time as `[HH:MM:SS]`
 (hours grow past 99 as needed), or with the game tick as `[1234]` if the per-player "Console time
-stamps" mod setting says so. The program's own lines say when it
-started, paused, resumed, stopped, finished (ran off the end or called `halt()`) or failed. Help text fits in 80 columns, and the editor is wide enough to show 80 columns of code. The console is as tall as
-the program editor.
+stamps" mod setting says so. The program's own lines say when it started, paused, resumed,
+stopped, finished (ran off the end or called `halt()`) or failed. Help text fits in 80 columns, and
+the editor is wide enough to show 80 columns of code. The console is as tall as the program editor.
 
 The console follows new lines while the follow button (the arrow above the console) shows pressed,
-which it does when the editor opens. Click it to stop following so you can scroll back, and click it again to follow.
-Factorio doesn't report the scroll position or scroll events, so following can't turn itself off
+which it does when the editor opens. Click it to stop following so you can scroll back, and click
+it again to follow. Factorio doesn't report the scroll position or scroll events, so following can't turn itself off
 when you scroll.
 
 ## 1. Values
@@ -245,10 +245,10 @@ signal directly costs, and programs that don't call `ref()` don't pay anything f
   map setting (default 32). A step is one bytecode instruction, and a line is usually a few.
   Operations on collections also charge about one step per 4 elements they touch (sorting charges
   one per element), so big data work is spread over several ticks instead of stalling the game.
-  When the budget runs out, the program carries on from the same place next tick.
+  When the budget runs out, the program continues from the same place on the next tick.
 - `wait(n)` yields right away and resumes `n` ticks later. `wait()` resumes next tick.
 - Event waits yield until something happens on the input. The engine checks them once per tick,
-  before the program would run. Most checks cost no steps; the ones that read the whole wire pay
+  before the program would run. Most checks cost no steps. The ones that read the whole wire pay
   for it (see 6.1).
 - Inputs show the network as it was on the previous tick, like any combinator.
 - Outputs are buffered and sent to the hidden output combinators (one per output wire) once, at
@@ -261,7 +261,7 @@ signal directly costs, and programs that don't call `ref()` don't pay anything f
   shows the message, with the line (and function), in the editor.
 
 ```python
-# Keep a chest topped up: request plates when below 200.
+# Keep 200 to 400 iron plates in a chest.
 threshold = 200
 while True:
     have = input["iron-plate"]
@@ -357,15 +357,16 @@ else:
 ```
 
 The editor numbers its lines. When the program is paused, or has stopped on an error or a compile
-error, its line number is marked with a ▶ (yellow for paused, red for an error), as long as the editor still shows the code that ran. The code box grows with the text and the editor scrolls
-around it, so the numbers and the code always scroll together. After an edit it scrolls to the
-edited line. Factorio doesn't tell mods where the caret is, so moving the caret with the arrow keys
-past the edge doesn't scroll; use the mouse wheel or the scroll bar.
+error, its line number is marked with a ▶ (yellow for paused, red for an error), as long as the editor
+still shows the code that ran. The code box grows with the text and the editor scrolls around it,
+so the numbers and the code always scroll together. After an edit it scrolls to the edited line.
+Factorio doesn't tell mods where the caret is, so moving the caret past the edge with the arrow
+keys doesn't scroll. Use the mouse wheel or the scroll bar.
 
 ### 6.2 Event handlers
 
 An event handler is a function the engine calls when something happens on the input, while the
-rest of the program carries on with its own work. Each `on_*` call takes the same arguments as the
+rest of the program keeps doing its own work. Each `on_*` call takes the same arguments as the
 matching wait in 6.1, without `timeout=`, followed by the handler:
 
 ```python
@@ -443,7 +444,7 @@ on_change(input.red, print)         # log every change on the red wire
   `halt()`. A `wait()`, event wait or `wait_until()` in a handler, or in a function it calls, stops
   the program with an error.
 - **Cost.** Handler code spends the processor's steps per tick, like any other code. A handler that
-  runs out of steps carries on next tick, and the main program waits for it. The checks cost what
+  runs out of steps continues on the next tick, and the main program waits for it. The checks cost what
   the matching waits cost while waiting (see "Choosing a wait" in 6.1): 0 steps for one named
   signal and `on_power`, 1 step per 16 signals for `on_empty` and `on_nonempty`, and 1 step per 4
   signals for `on_change`, `ANY_SIGNAL` and `EVERY_SIGNAL`. In game time, a one-signal handler costs
@@ -461,7 +462,7 @@ on_change(input.red, print)         # log every change on the red wire
   since the program starts again from the top and installs them again. A program waiting for events
   counts as running, so run does nothing to it.
 - **Save/load.** The handlers, the queue and a handler call in progress are part of the program's
-  state, and a loaded save carries on with them. After a mod update that changes the compiled
+  state, and a loaded save continues with them. After a mod update that changes the compiled
   program, it restarts from the top (see 7) and installs its handlers again.
 - **Debugging.** Step and breakpoints work inside handlers, and the Debug pane shows a handler call
   like any other function call.
@@ -477,14 +478,13 @@ on_change(input.red, print)         # log every change on the red wire
 ### 6.3 Circuit control
 
 The editor has Run, Pause, Stop and Reset buttons (with the same ▶ ❚❚ ■ ↻ symbols as the signals),
-and the mod adds four signals of the same names
-(Macroprocessor run, pause, stop and reset, in the Signals tab). They work like a media player. On
-the input wires, each signal acts on the tick it turns non-zero. Holding it does nothing more, so
-the editor's buttons still work while one is held. A signal that is
-already on the wire when the processor is built, placed from a blueprint, cloned or brought back by
+and the mod adds four signals of the same names (Macroprocessor run, pause, stop and reset, in the
+Signals tab). They work like a media player. On the input wires, each signal acts on the tick it
+turns non-zero. Keeping it on does nothing more, so the editor's buttons still work while one is
+on. A signal that is already on the wire when the processor is built, placed from a blueprint, cloned or brought back by
 undo doesn't count. It has to turn off and on again.
 
-- run: a paused program carries on where it was. A stopped, finished or failed program starts from
+- run: a paused program continues where it was. A stopped, finished or failed program starts from
   the top. It does nothing if the program is running. The Run button also starts from the top when
   the code in the editor was changed.
 - pause: freezes the program where it is, with its variables and outputs as they are. Time spent
@@ -589,9 +589,8 @@ from shared.hysteresis import (low,  # parentheses let the list run over several
   their own programs or the owner's others, so the owner's My programs stay private. Copy-paste
   and clones keep the original's owner, or its lack of one. The Debug pane names the owner, at
   the bottom. When the owner is removed from the map, the processor has no owner and keeps
-  running the copies it carries; the next player to compile it becomes its owner. `shared.name`
-  is always the force's Shared
-  library. A program of each kind with the same name are two different modules, and one never
+  running the copies it carries. The next player to compile it becomes its owner. `shared.name`
+  is always the force's Shared library. A program of each kind with the same name are two different modules, and one never
   stands in for the other. A program in the Shared library can only import shared programs, so it
   means the same to everyone.
 - The name must be a library program whose name is a valid identifier (`hysteresis`, `my_lib`),
@@ -645,7 +644,7 @@ another module. For a shared program that is every such processor of the force. 
 programs it is the processors on your force whose plain imports came from your programs. Other
 players' and other forces' processors aren't affected. For each processor:
 
-- If its bytecode is unchanged (only comments or spacing changed), it carries on undisturbed.
+- If its bytecode is unchanged (only comments or spacing changed), it keeps running as it was.
 - Otherwise it restarts from the top with the new code: running if it was running, paused at the
   top if it was paused, and stopped if it was stopped. Variables, waits and handlers start over.
 - If it no longer compiles, it keeps running the previous version. Its console and status say why,
@@ -679,7 +678,7 @@ KEYS_BEGIN  KEYS_NEXT target  KEYS_STORE  KEYS_END name kw  WU_BEGIN  WU_CALL  W
 
 Each processor's VM state is plain tables in `storage.processors[unit].vm` (code, consts, `pc`,
 value stack, globals, call frames with locals, iterators, outputs per wire, log, step debt). A
-loaded save carries on mid-program exactly where it stopped. Values are Lua numbers, strings and
+loaded save continues mid-program exactly where it stopped. Values are Lua numbers, strings and
 booleans, or tables tagged with `t` (see `script/values.lua`).
 
 - Mod updates: `on_configuration_changed` recompiles every processor from its `source`. If the

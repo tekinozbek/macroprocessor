@@ -4,7 +4,7 @@ A Factorio 2.1 mod that adds a programmable combinator. You program it in a smal
 Python-like language, right inside the game.
 
 ```python
-# Keep a chest topped up: request plates when below 200.
+# Keep about 200 iron plates in a chest.
 while True:
     have = input["iron-plate"]
     output.R = max(0, 200 - have)
@@ -28,7 +28,7 @@ while True:
   until the input changes. They cost (almost) nothing while waiting, take a `timeout=`, and return
   the signal and value that fired.
 - Event handlers such as `on_lt("iron-plate", 100, refill)` and `on_change(input.red, print)` call
-  a function when something happens on the input, while the program goes on with its own work.
+  a function when something happens on the input, while the program does its own work.
   `unhook(h)` removes one, and `output.set("E", 1)` writes an output from inside a lambda.
 - A Library sidebar in the editor works like a file list: save programs by name and click one to
   load it into any processor. My programs are your own, and the Shared library is shared by your
@@ -37,13 +37,13 @@ while True:
   library program as a module. Save and deploy updates every processor that imports it.
 - Run, Pause, Stop and Reset work like a media player, from the editor's buttons or from the
   Macroprocessor signals of the same names on the input. Pause freezes the program, its outputs and
-  its timers; Run carries on.
+  its timers. Run continues it.
 - The editor has line numbers, marks the line a paused or failed program is on, and has
   auto-indent, a console, a Step button, breakpoints and a Debug pane with the signals and variables.
-  The console shows `print()` output and has a command
-  line that runs one line against the live inputs. `help()` and `help(name)` explain every builtin.
+  The console shows `print()` output. Its command line runs one line of code with the current
+  inputs. `help()` and `help(name)` explain every builtin.
 - Each processor runs a fixed number of steps per tick (a map setting), so one processor can't
-  stall the game. All state lives in the save, and a running program carries on after loading.
+  slow the game down. Everything is kept in the save, and a running program continues after loading.
 - Blueprints, copy/paste, clones, undo and death ghosts keep the program, and whether it was
   running or stopped.
 
@@ -54,7 +54,7 @@ while True:
 2. Place it and connect power. Connect wires to its input side, and to its output side for
    whatever reads its signals.
 3. Click it to open the editor. Write a program and press **Run**. **Pause** freezes it, and
-   **Run** carries on. **Stop** ends it and clears its outputs. **Reset** restarts it from the top.
+   **Run** continues it. **Stop** ends it and clears its outputs. **Reset** restarts it from the top.
 4. Use the console line below the editor to try things out, for example `help()`, `input.red` or
    `sorted(input.red.keys())`. `cls()` clears the console.
 
@@ -94,9 +94,10 @@ mklink /J "%APPDATA%\Factorio\mods\macroprocessor" "<path to this folder>"
 To build the mod zip, run `python package.py` (Python 3.8+, nothing to install). It writes
 `dist/macroprocessor_<version>.zip`, taking the name and version from `info.json`. In a git
 checkout it packs the tracked files as they are on disk, so commit first for a release build.
-`.gitattributes` (`export-ignore`) keeps `blender/`, `tests/`, `examples/`, the art generator, the
-thumbnail source out of it, as for `git archive`, and the script leaves out itself and `dist/`. `--list` shows what
-would be packed, and `--install` also copies the zip into Factorio's mods folder.
+Files marked `export-ignore` in `.gitattributes` are left out, as with `git archive`: `blender/`,
+`tests/`, `examples/`, the art generator and the thumbnail source. The script also leaves out itself
+and `dist/`. `--list` shows what would be packed, and `--install` also copies the zip into
+Factorio's mods folder.
 
 The mod is written from scratch. It was inspired by fCPU, but fCPU's code is under a "Limited
 Distribution Only" licence, so none of its code or art is used here.

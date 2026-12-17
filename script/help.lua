@@ -60,7 +60,8 @@ help(list), help(f), help(for) ...
 
 Each processor runs a fixed number of steps per tick (a map setting),
 and wait() ends the tick early. The Library sidebar in the editor saves
-programs by name. They are shared with your force and kept with the map.]]
+programs by name. My programs are your own, and the Shared library is
+shared with your force. Both are kept with the map.]]
 
 local TOPICS = {
   input = [[
@@ -98,8 +99,8 @@ change them.
   ref = [[
 ## ref(x)
 A live reference to a wire or one signal. input.red.A passes its value
-at that moment; ref(input.red.A) can be stored and passed to functions,
-and reads the signal each time it is used.
+at that moment. ref(input.red.A) can be stored and passed to functions,
+and it reads the signal again each time it is used.
 
   w = ref(input.red)          a wire: also ref(input), ref(output.green)
   s = ref(input.red.A)        a signal: also ref(input.red[name])
@@ -134,8 +135,8 @@ To clear the console, use cls().]],
 Pause this program for n game ticks (n >= 1), then continue.
 
 wait() ends the current tick and resumes on the next one. Outputs written
-before the wait are on the wire from the next tick. Without wait(), a loop
-still only runs N steps per tick, but it doesn't line up with ticks.
+before the wait are on the wire from the next tick. A loop without wait()
+also stops after N steps each tick, but it stops wherever it happens to be.
 
 ## Example: run once per tick
   while True:
@@ -178,8 +179,8 @@ wait_change and wait_signal count changes from the moment of the call.
   wait_gt(EVERY_SIGNAL, 0)            every signal positive    -> [(sig, v)]
   wait_eq(EVERY_SIGNAL, 0)            the wire is empty        -> []
 
-ANY_SIGNAL returns the first match in iteration order (type, then name);
-only signals on the wire count, so wait_eq(ANY_SIGNAL, 0) is an error.
+ANY_SIGNAL returns the first match, in order of type and then name. Only
+signals on the wire count, so wait_eq(ANY_SIGNAL, 0) is an error.
 EVERY_SIGNAL works with wait_lt/gt/eq/neq and, like vanilla Everything,
 is true on an empty wire. It returns the whole wire, and [] is falsy:
 check for a timeout with `is None`. To wait for an empty or non-empty
@@ -193,11 +194,11 @@ wire, wait_empty() and wait_nonempty() are cheaper (1 step per 16 signals).
                         the whole wire. Over a tick's budget, they check
                         less often than every tick.
   all of f()            wait_until(f): f runs every tick, see help(wait_until)
-Once a wait fires, the program goes on with that tick's remaining steps.
+When a wait ends, the program goes on in the same tick with the steps left.
 
 ## Which wait should I use?
-Several can express the same thing. Pick the most specific one, since
-it's the cheapest:
+Often several waits can do the same job. Use the most specific one,
+because it costs the least:
   wait for one signal        wait_gt("A", 5)                    free
   anything / nothing there   wait_nonempty(), wait_empty()      free
   a threshold on any signal  wait_gt(ANY_SIGNAL, 100)           per signal
@@ -217,8 +218,8 @@ when you do work every tick anyway.
   handlers = [[
 ## Event handlers
 on_*() takes the arguments of the matching wait (no timeout=), then a
-function. The engine calls the function when the event happens, while
-your program goes on with its own work:
+function. The engine calls the function when the event happens, and your
+program keeps doing its own work:
 
   def low(sig, v):
       output.R = 200 - v
@@ -229,15 +230,15 @@ your program goes on with its own work:
   on_change(f)             any signal changes      f([(sig, v), ...])
   on_signal(sig, f)        sig's value changes     f(sig, v)
   on_lt(sig, x, f)         value becomes < x       f(sig, v)
-  on_gt / on_eq / on_neq   likewise                f(sig, v)
+  on_gt / on_eq / on_neq   the same way            f(sig, v)
   on_any(sig, ..., f)      one becomes non-zero    f(sig, v)
   on_power(f)              power returns           f()  (after an outage)
   on_empty(f)              the wire empties        f()
   on_nonempty(f)           a signal arrives        f([(sig, v), ...])
   unhook(h)                remove one handler (unhook() removes all)
 
-A handler without parameters is called with none. One parameter more
-gets its own handle last, for a one-shot:
+A handler without parameters is called with none. With one extra
+parameter it also gets its own handle, so it can remove itself:
   on_gt("A", 25, lambda sig, v, h: unhook(h))
 sig arrives as the long name ("signal-A"), but "A" and "signal-A" both
 work wherever a signal name is taken. A lambda can't assign, so write
@@ -260,11 +261,11 @@ outputs with output.set("E", 1) (see help(output)).
 The editor's buttons and the Macroprocessor signals of the same names
 (Signals tab, on the input) work like a media player:
 
-  run      carry on after a pause; otherwise start from the top
+  run      continue after a pause, or else start from the top
            (after Stop, the end of the program, an error or a code edit)
   pause    freeze where it is: outputs stay, waits and timeouts stop
            counting until it runs again
-  stop     end it, clear its outputs; Run starts again from the top
+  stop     end it and clear its outputs. Run starts again from the top
   reset    stop, then run: from the top with variables and outputs cleared
 
 The editor also has Step (button only): run a paused program up to its
@@ -273,15 +274,15 @@ the program pauses just before it runs that line (or call breakpoint()).
 The Debug pane on the right shows the inputs, the outputs, and the
 variables while the program is paused.
 
-A signal acts on the tick it turns non-zero; holding it does nothing more.
+A signal acts on the tick it turns non-zero. Keeping it on does nothing more.
 If several turn on in the same tick, only the strongest acts: reset, then
 stop, then pause, then run. Whole-wire reads (input, for x in input) leave
 these signals out.]],
   halt = "halt(): end the program. Outputs keep their values. Press Run to start it again.",
   breakpoint = [[
 breakpoint(): pause the program here, like a click on the line's number
-in the editor. The Debug pane then shows its variables; Step and Run carry
-on. Does nothing in the console.]],
+in the editor. The Debug pane then shows its variables. Step and Run
+continue from there. In the console it does nothing.]],
   print = [[
 ## print(x, ..., sep=" ", end="\n")
 Write to the console, prefixed with the game time (or the game tick, per
@@ -292,7 +293,7 @@ the same line.
   print(input.red)                        [00:01:02] {'iron-plate': 50}
   print(f"{input['iron-plate']:>6}")      formatting: see help(f)
 
-The console keeps the last 200 lines; cls() clears it.]],
+The console keeps the last 200 lines. cls() clears it.]],
   tick = "tick(): the current game tick (60 per second), wrapped to 32 bits.",
   abs = "abs(x): absolute value.",
   min = "min(a, b, ..., key=f) or min(iterable, key=f, default=...): smallest value.",
@@ -353,9 +354,11 @@ See help(events).]],
   int = "int(x): convert to a 32-bit int (floats truncate toward zero,\n"
     .. "strings are parsed).",
   float = "float(x): convert to float. float('inf') and float('nan') work too.",
+  bool = "bool(x): True or False. 0, 0.0, None, '' and empty lists, dicts and\n"
+    .. "sets are False. Everything else is True.",
   str = [[
 ## str
-'text' or "text". str(x) gives the text form of x; repr(x) adds quotes.
+'text' or "text". str(x) gives the text form of x. repr(x) adds quotes.
 
   s + t   s * 3   s[0]   s[1:3]   x in s   len(s)
   methods: upper lower strip split join startswith endswith find replace
@@ -367,13 +370,15 @@ repr(x): x written the way you would type it in code. It differs from
 str(x) only for strings, which come out quoted:
   str("hi")   -> hi        repr("hi")   -> 'hi'
   str(5)      -> 5         repr(5)      -> 5
-Handy for debugging, to see '' or ' x ' clearly: print(repr(s)).
+Useful for debugging, to see '' or ' x ' clearly: print(repr(s)).
 f"{x!r}" is the same as repr(x). Lists, dicts and tuples always show
 their items this way: str(["a"]) -> ['a'].
 The console shows a bare expression with repr, so typing "hi" shows 'hi'.]],
   round = "round(x): nearest int (halves go to even).\n"
     .. "round(x, n): float with n decimals.",
   type = "type(x): the type name as a string, e.g. 'int', 'list'.",
+  divmod = "divmod(a, b): the tuple (a // b, a % b). divmod(7, 2) is (3, 1).",
+  pow = "pow(a, b): a to the power of b, the same as a ** b.",
   math = [[
 ## math
   math.sqrt(x)  sin cos tan asin acos atan atan2(y, x)  exp  log(x, base)
@@ -388,11 +393,11 @@ The console shows a bare expression with repr, so typing "hi" shows 'hi'.]],
   random.choice(seq)       one item of a list, tuple, str, range ...
   random.shuffle(lst)      shuffle a list in place
   random.seed(n)           restart the numbers: the same n gives the same
-                           numbers every run; random.seed() undoes it
+                           numbers every run. random.seed() undoes it
 
 Each processor has its own stream, seeded from the processor and the game
 tick of its first draw. The numbers are the same for every player in
-multiplayer, and they carry on across save/load.]],
+multiplayer, and they continue the same way after a save and load.]],
   list = [[
 ## list
 [1, 2, 3]
@@ -450,7 +455,7 @@ Runs the block once for each item. break and continue work.
 Defines a function. Only allowed at the top level.
 
   return x      send a value back (None without one)
-  global x      assign a top-level variable; other names are local
+  global x      assign a top-level variable (other names are local)
 
 Defaults are evaluated at each call. Recursion works (up to 200 deep).
 Functions are values too: see help(lambda).]],
@@ -465,9 +470,9 @@ Uses another library program as a module.
   from hysteresis import setup   setup(10, 20)
   from hysteresis import update as upd, low
 
-A plain name is one of My programs of the processor's owner (who first
-ran it; see the Debug pane). On a teammate's processor you get only the
-plain imports it already carries. shared.name is one of your force's
+A plain name is one of My programs of the processor's owner: the player
+who first ran it, shown in the Debug pane. On a teammate's processor you
+get only the plain imports it already has. shared.name is one of your force's
 Shared library. A shared program can only import shared ones.
 
 A module keeps its own names: its variables and functions are m.name to
@@ -485,9 +490,9 @@ whose code changed. One that doesn't compile keeps its old version.
 Only names that are valid identifiers can be imported, and only at the
 top level. import math and import random do nothing: both are always
 there.]],
-  help = "help() lists everything; help(name) explains one builtin or type.",
+  help = "help() lists everything. help(name) explains one builtin or type.",
   ["while"] = "while cond:  repeats the block while cond is true.\n"
-    .. "  'break' leaves the loop, 'continue' starts the next round.",
+    .. "  'break' leaves the loop, 'continue' goes to the next round.",
   ["if"] = "if cond: ... elif cond: ... else: ...\n"
     .. "  Also: x if cond else y. Comparisons chain: 0 < x < 10.",
   ["and"] = "a and b / a or b: short-circuit, and return one of the operands\n"
