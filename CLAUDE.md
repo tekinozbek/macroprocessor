@@ -21,6 +21,13 @@ A Factorio 2.1 mod: a combinator that runs a small Python-like language.
 6. **Write in simple, plain English.** Many players are not native English speakers. This covers
    in-game strings, help, docs, the changelog, the README and commit messages. Use short
    sentences and common words, write like a person would, and avoid typical AI phrasing.
+7. **Work only in Tekin's local repo, and push only when Tekin says so.** Do all work on the
+   local `main` or `experimental` branch in `D:\Projects\macroprocessor`, never in a cloud copy
+   of the repo. Commit locally, and don't push to GitHub until Tekin asks.
+8. **Never break players' existing programs.** An update must not change what a working program
+   does or make it fail to compile. For every change, think about what could break: renamed or
+   removed builtins, new keywords, changed results or errors, step costs, saved state, blueprints
+   and library imports. If a change might break programs, say so and ask Tekin first.
 
 ## Factorio
 
@@ -36,10 +43,12 @@ Run `lua tests/run.lua` from the repo root (Lua 5.4, with the tests shimming `bi
 
 ## Releasing
 
-1. Fast-forward `main` to `experimental`.
-2. Set the version in `info.json` and add the changelog entry (ask Tekin first, rule 3).
-3. Commit, then tag `vX.Y.Z`.
-4. Build the zip with `python package.py` (writes `dist/macroprocessor_X.Y.Z.zip`).
+1. Check every commit since the last release for anything that could break existing programs
+   (rule 8). Read each diff, not just the message, and report what you found to Tekin.
+2. Fast-forward `main` to `experimental`.
+3. Set the version in `info.json` and add the changelog entry (ask Tekin first, rule 3).
+4. Commit, then tag `vX.Y.Z`.
+5. Build the zip with `python package.py` (writes `dist/macroprocessor_X.Y.Z.zip`).
    `.gitattributes` keeps dev-only files out of it.
-5. Push `main` and the tag, and fast-forward and push `experimental`.
-6. Run `gh release create vX.Y.Z` with the changelog entry as notes and the zip attached.
+6. Push `main` and the tag, and fast-forward and push `experimental`.
+7. Run `gh release create vX.Y.Z` with the changelog entry as notes and the zip attached.
