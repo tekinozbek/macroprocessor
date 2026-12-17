@@ -18,16 +18,26 @@ A Factorio 2.1 mod: a combinator that runs a small Python-like language.
    indented 6 spaces. Use spaces only, with no trailing whitespace and the newest version on top.
 5. **List Claude as a co-author on every commit it writes.** End the message with a
    `Co-Authored-By: Claude ... <noreply@anthropic.com>` trailer.
+6. **Write in simple, plain English.** Many players are not native English speakers. This covers
+   in-game strings, help, docs, the changelog, the README and commit messages. Use short
+   sentences and common words, write like a person would, and avoid typical AI phrasing.
+
+## Factorio
+
+- Mod code must stay Lua 5.2-compatible (Factorio's Lua).
+- The game is Factorio 2.1 on Steam, in `C:\Program Files (x86)\Steam\steamapps\common\Factorio`.
+  The API docs are local, in that folder's `doc-html/`.
+- The mod is MIT. `LICENSE` here is a copy of the master in `D:\Projects\factorio-mods`: change it
+  there first.
 
 ## Testing
 
-Run `lua tests/run.lua` from the repo root (Lua 5.4, with the tests shimming `bit32`). Mod code
-must stay Lua 5.2-compatible.
+Run `lua tests/run.lua` from the repo root (Lua 5.4, with the tests shimming `bit32`).
 
 ## Releasing
 
 1. Fast-forward `main` to `experimental`.
-2. Set the version in `info.json` and add the changelog entry.
+2. Set the version in `info.json` and add the changelog entry (ask Tekin first, rule 3).
 3. Commit, then tag `vX.Y.Z`.
 4. Build the zip with `python package.py` (writes `dist/macroprocessor_X.Y.Z.zip`).
    `.gitattributes` keeps dev-only files out of it.
