@@ -16,6 +16,11 @@ local F = V.float
 local num, intlike, is_float, is_numeric = V.num, V.intlike, V.is_float, V.is_numeric
 local typename = V.typename
 
+-- The quality of a wire's signal: from its SignalID, else from its key.
+local function signal_quality(key, sig)
+  return (sig and sig.quality) or key:match("@([^@]+)$") or "normal"
+end
+
 local function argn(name, nargs, lo, hi)
   if nargs < lo or (hi and nargs > hi) then
     local want
@@ -207,6 +212,19 @@ FUNCS.tick = function(ctx, args, nargs, kw)
   local e = argn("tick", nargs, 0, 0) or no_kw("tick", kw)
   if e then return nil, e end
   return int32.wrap(ctx.host.tick())
+end
+
+-- quality_of(sig): the quality of a signal name, "normal" when it has no @quality
+FUNCS.quality_of = function(ctx, args, nargs, kw)
+  local e = argn("quality_of", nargs, 1, 1) or no_kw("quality_of", kw)
+  if e then return nil, e end
+  local name = args[1]
+  if type(name) ~= "string" then
+    return nil, "quality_of() takes a signal name, e.g. quality_of(\"iron-plate@rare\"), not " .. typename(name)
+  end
+  local key, sig = ctx.resolve(name)
+  if not key then return nil, sig end
+  return signal_quality(key, sig)
 end
 
 FUNCS.len = function(ctx, args, nargs, kw)
@@ -1499,6 +1517,51 @@ METHODS.signals.values = function(ctx, self)
   end
   ctx.cost = ctx.cost + floor(r.n / 4)
   return r
+end
+
+-- w.quality(name) / w.quality(op, name): the signals of w whose quality matches (spec 5.2).
+-- The order of qualities is their prototype's level, so modded qualities fit in.
+local QUALITY_OPS = { ["=="] = true, ["!="] = true, ["<"] = true, ["<="] = true, [">"] = true, [">="] = true }
+M.QUALITY_OPS = QUALITY_OPS
+
+local function quality_level(ctx, name)
+  local level = ctx.quality_level and ctx.quality_level(name)
+  if level == nil then return nil, "unknown quality '" .. name .. "'" end
+  return level
+end
+
+METHODS.signals.quality = function(ctx, self, args, nargs, kw)
+  local e = argn("quality", nargs, 1, 2) or no_kw("quality", kw)
+  if e then return nil, e end
+  local op, name = "==", args[1]
+  if nargs == 2 then op, name = args[1], args[2] end
+  if nargs == 2 and (type(op) ~= "string" or not QUALITY_OPS[op]) then
+    return nil, "quality() compares with ==, !=, <, <=, > or >=, e.g. w.quality(\">=\", \"rare\")"
+  end
+  if type(name) ~= "string" then return nil, "quality names are strings, e.g. w.quality(\"rare\")" end
+  local want, err = quality_level(ctx, name)
+  if want == nil then return nil, err end
+  local v, s, n = {}, {}, 0
+  for k, value in pairs(self.v) do
+    n = n + 1
+    local sig = self.s[k]
+    local q = signal_quality(k, sig)
+    local keep
+    if op == "==" then keep = q == name
+    elseif op == "!=" then keep = q ~= name
+    else
+      local level = ctx.quality_level(q)
+      if level ~= nil then
+        if op == "<" then keep = level < want
+        elseif op == "<=" then keep = level <= want
+        elseif op == ">" then keep = level > want
+        else keep = level >= want end
+      end
+    end
+    if keep then v[k], s[k] = value, sig end
+  end
+  ctx.cost = ctx.cost + floor(n / 4)
+  return { t = "vec", v = v, s = s }
 end
 
 METHODS.signals.get = function(ctx, self, args, nargs)

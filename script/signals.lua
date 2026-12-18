@@ -45,6 +45,13 @@ function M.resolve(s)
   return typ .. ":" .. name .. "@" .. quality, { type = typ, name = name, quality = quality }
 end
 
+-- A quality's level (normal 0, uncommon 1, rare 2, epic 3, legendary 5 in the base game),
+-- or nil if there is no such quality. w.quality(op, name) orders qualities by it.
+function M.quality_level(name)
+  local q = prototypes.quality[name]
+  return q and q.level
+end
+
 -- Shortest name that resolves back to the same signal: "iron-plate", "signal-A",
 -- "water", "recipe:iron-plate", "iron-plate@rare". Pure function of prototypes.
 local short_cache = {}

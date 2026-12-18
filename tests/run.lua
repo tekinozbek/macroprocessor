@@ -40,6 +40,9 @@ local function resolve(s)
   return typ .. ":" .. name .. "@" .. quality, { type = typ, name = name, quality = quality }
 end
 
+-- Stub of the quality prototypes' levels (as in the base game, with a gap before legendary).
+local QUALITY_LEVELS = { normal = 0, uncommon = 1, rare = 2, epic = 3, legendary = 5 }
+
 local function make_host(inputs)
   local h = { now = 0, red = {}, green = {} }
   for k, v in pairs(inputs or {}) do h[k] = v end
@@ -55,12 +58,14 @@ local function make_host(inputs)
     for _, w in ipairs(wires) do
       for key, v in pairs(h[w]) do
         local typ, name = key:match("^(.-):(.*)$")
-        list[#list + 1] = { signal = { type = typ, name = name }, count = v }
+        local base, quality = name:match("^(.*)@([^@]+)$") -- "item:iron-plate@rare"
+        list[#list + 1] = { signal = { type = typ, name = base or name, quality = quality }, count = v }
       end
     end
     return list
   end
   h.resolve = resolve
+  h.quality_level = function(name) return QUALITY_LEVELS[name] end
   h.tick = function() return h.now end
   return h
 end
@@ -2159,6 +2164,92 @@ local function plain_log(vm)
   for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^\2%[%d+%] ", "")) end
   return table.concat(l, "|")
 end
+
+-- Quality: w.quality(...) and quality_of() --------------------------------------
+
+test("quality: w.quality() filters a wire by quality", function()
+  local inputs = {
+    red = { ["item:iron-plate"] = 1, ["item:iron-plate@uncommon"] = 2, ["item:iron-plate@rare"] = 3,
+      ["item:gear@epic"] = 4, ["item:gear@legendary"] = 5, ["virtual:signal-A"] = 6 },
+    green = { ["item:iron-plate@rare"] = 10, ["item:copper-plate@epic"] = 20 },
+  }
+  local vm = run([[
+exact = dict(input.red.quality("rare"))
+normal = input.red.quality("normal").keys()
+ge = input.red.quality(">=", "rare").keys()
+gt = input.red.quality(">", "epic").keys()
+lt = input.red.quality("<", "rare").keys()
+le = input.red.quality("<=", "uncommon").keys()
+ne = len(input.red.quality("!=", "normal"))
+eqop = input.red.quality("==", "epic").keys()
+both = dict(input.quality(">=", "rare"))
+q = "epic"
+dyn = len(input.green.quality(q))
+output = input.red.quality(">", "normal") * 2
+o = dict(output.quality("legendary"))
+w = ref(input.red)
+viaref = dict(w.quality("rare"))
+chain = input.red.quality(">=", "uncommon").quality("<=", "rare").keys()
+]], { inputs = inputs })
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "exact"), "{'iron-plate@rare': 3}")
+  eq(gshow(vm, "normal"), "['iron-plate', 'signal-A']")
+  eq(gshow(vm, "ge"), "['gear@epic', 'gear@legendary', 'iron-plate@rare']")
+  eq(gshow(vm, "gt"), "['gear@legendary']")
+  eq(gshow(vm, "lt"), "['iron-plate', 'iron-plate@uncommon', 'signal-A']")
+  eq(gshow(vm, "le"), "['iron-plate', 'iron-plate@uncommon', 'signal-A']")
+  eq(gshow(vm, "ne"), "4")
+  eq(gshow(vm, "eqop"), "['gear@epic']")
+  eq(gshow(vm, "both"), "{'copper-plate@epic': 20, 'gear@epic': 4, 'gear@legendary': 5, 'iron-plate@rare': 13}")
+  eq(gshow(vm, "dyn"), "1")
+  eq(gshow(vm, "o"), "{'gear@legendary': 10}")
+  eq(gshow(vm, "viaref"), "{'iron-plate@rare': 3}")
+  eq(gshow(vm, "chain"), "['iron-plate@rare', 'iron-plate@uncommon']")
+  eq(vm.outputs.red["item:iron-plate@normal"], nil)
+  eq(vm.outputs.red["item:iron-plate@uncommon"], 4)
+end)
+
+test("quality: errors, compile-time checks and quality_of()", function()
+  local function levels(name) return QUALITY_LEVELS[name] end
+  local function cerr(src)
+    local prog, err = compiler.compile(src, resolve, { quality_level = levels })
+    assert(not prog, "expected compile error: " .. src)
+    return err
+  end
+  assert(cerr('x = input.quality("rarest")'):find("unknown quality 'rarest'"))
+  assert(cerr('x = input.red.quality(">=", "rarest")'):find("unknown quality 'rarest'"))
+  assert(cerr('x = input.red.quality("=>", "rare")'):find("compares with"))
+  assert(compiler.compile('x = input.quality(">=", "legendary")', resolve, { quality_level = levels }))
+  -- names built at runtime are checked when they run
+  local vm = run('q = "rar" + "est"\nx = input.quality(q)')
+  eq(vm.status, "error")
+  assert(vm.error:find("unknown quality 'rarest'"), vm.error)
+  vm = run('op = "~"\nx = input.quality(op, "rare")')
+  assert(vm.error:find("compares with"), vm.error)
+  vm = run('x = input.quality(2)')
+  assert(vm.error:find("quality names are strings"), vm.error)
+  vm = run('x = input.quality()')
+  assert(vm.error:find("takes 1 to 2 argument"), vm.error)
+  vm = run('x = {}.quality("rare")')
+  assert(vm.error:find("has no method 'quality'"), vm.error)
+  -- quality_of()
+  eq(show('quality_of("iron-plate@rare")'), "'rare'")
+  eq(show('quality_of("iron-plate")'), "'normal'")
+  eq(show('quality_of("fluid:water")'), "'normal'")
+  eq(show('[quality_of(s) for s in input.keys()]'), "[]")
+  vm = run("x = [quality_of(s) for s, v in input.red]", { inputs = { red = { ["item:gear@epic"] = 1, ["item:gear"] = 2 } } })
+  eq(gshow(vm, "x"), "['epic', 'normal']") -- (in key order)
+  vm = run('x = quality_of("bogus@rare")')
+  assert(vm.error:find("unknown signal"), vm.error)
+  vm = run('x = quality_of(5)')
+  assert(vm.error:find("takes a signal name"), vm.error)
+  -- older programs that use quality_of as their own name keep working
+  eq(plain_log(run("quality_of = 3\nprint(quality_of)")), "3")
+  eq(plain_log(run("def quality_of(s):\n    return 'mine'\nprint(quality_of('iron-plate@rare'))")), "mine")
+  eq(plain_log(run("def f(quality_of):\n    return quality_of + 1\nprint(f(1))")), "2")
+  -- and a quality method name on other values is only checked when it is a wire
+  assert(compiler.compile('x = input.quality("rare")', resolve))
+end)
 
 test("ref: signal references read live and act like numbers", function()
   local vm = run(table.concat({

@@ -116,7 +116,8 @@ These work as in Python:
 `dict` (also `dict(a=1)`, `dict(pairs)`, `dict(input.red)`), `set`, `str`, `repr`, `int`, `float`,
 `bool`, `round(x[, n])` (half to even), `divmod`, `pow`, `type` (returns the name as a string),
 `format(x, spec="")`, `tick()`, `wait(n=1)`, the `random` module (`random.randint` and friends,
-see below), the event waits in 6.1, the event handlers in 6.2 (`on_gt(...)`, `unhook(h)` and friends), `halt()`, `clear(x)`, `cls()` (clears the console) and `help([name])`.
+see below), the event waits in 6.1, the event handlers in 6.2 (`on_gt(...)`, `unhook(h)` and friends), `halt()`, `clear(x)`, `cls()` (clears the console), `help([name])` and
+`quality_of(sig)` (see 5.2).
 
 Format specs (f-strings, `format`, `str.format`) follow Python's mini-language:
 `[[fill]align][sign][#][0][width][,|_][.precision][type]`, align `< > ^ =`, sign `+ - space`,
@@ -134,7 +135,7 @@ Methods:
 - set: `add remove discard pop clear copy union intersection difference`, operators `| & - ^ <= >=`
 - str: `upper lower strip split join startswith endswith find replace format` (`{}`, `{0}`, `{name}`,
   `{!r}`, `{:spec}`, but no nested specs or attribute/index fields)
-- signals: `items keys values get`
+- signals: `items keys values get quality`
 
 `random` works like Python's module, and you don't need to import it. It has `random.randint(a, b)`
 (both ends included), `random.random()` in [0, 1), `random.uniform(a, b)`, `random.choice(seq)`,
@@ -190,6 +191,26 @@ again (`"iron-plate"`, `"signal-A"`, `"water"`, `"recipe:iron-plate"`, `"iron-pl
 `output[sig] = value` gives back the same signal. You can also use `len(input)`,
 `"iron-plate" in input.red`, `input.red.items()/keys()/values()/get(name, 0)`, `dict(input.red)`,
 and `x = input.red` (which takes a snapshot).
+
+`w.quality(name)` gives the signals of a whole wire with that quality, and `w.quality(op, name)`
+compares qualities, with `op` one of `==`, `!=`, `<`, `<=`, `>`, `>=`. The result is a snapshot,
+like `x = input.red`, so it works with everything above, and it costs one step plus a little per
+signal:
+
+```python
+output = input.red.quality("rare")          # exactly rare
+output = input.red.quality(">=", "rare")    # rare, epic and legendary
+output = input.quality("<", "epic")         # both wires, below epic
+```
+
+Qualities are ordered by the `level` of the game's quality prototypes, so qualities added by other
+mods fit in. A signal without `@quality` is `normal`. A quality name written as a literal is checked
+when the program compiles, like a signal name. A name built at runtime is checked when it runs.
+
+`quality_of(sig)` gives the quality of a signal name as a string: `quality_of("iron-plate@rare")` is
+`"rare"`, and `quality_of("iron-plate")` is `"normal"`. Signal names stay plain strings, so this
+works on names from a wire and on names you build yourself. A program that already uses
+`quality_of` as its own name keeps that meaning.
 
 ### 5.3 References: ref()
 

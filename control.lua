@@ -107,6 +107,8 @@ end
 ---------------------------------------------------------------------------
 
 local function compile(source, opts)
+  opts = opts or {}
+  opts.quality_level = signals.quality_level
   return compiler.compile(source or "", signals.resolve, opts)
 end
 
@@ -743,6 +745,7 @@ local function make_host(entity)
     end,
     resolve = signals.resolve,
     signal_name = signals.name_of,
+    quality_level = signals.quality_level,
     tick = function() return game.tick end,
     rng_salt = function() return entity.unit_number end, -- random's default seed differs per processor
   }

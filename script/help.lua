@@ -28,7 +28,7 @@ help(list), help(f), help(for) ...
 ## Builtins
   print len range abs min max sum sorted reversed enumerate zip any all
   list tuple dict set str int float bool round divmod pow type repr
-  format tick halt breakpoint clear cls help
+  format tick halt breakpoint clear cls help quality_of
 
 ## Waiting
   wait(n)                            see help(wait)
@@ -79,6 +79,7 @@ Signals arriving on the processor's input side (read-only).
 ## Whole wire
   for sig, value in input.red:    every signal (ordered by type, then name)
   input.red.items()  .keys()  .values()  .get(name, default)
+  input.red.quality(">=", "rare")   only some qualities, see help(quality)
   len(input)  dict(input.red)]],
   output = [[
 ## output
@@ -378,6 +379,26 @@ The console shows a bare expression with repr, so typing "hi" shows 'hi'.]],
   round = "round(x): nearest int (halves go to even).\n"
     .. "round(x, n): float with n decimals.",
   type = "type(x): the type name as a string, e.g. 'int', 'list'.",
+  quality = [[
+## quality
+w.quality(name) keeps only the signals of a whole wire with that quality.
+w.quality(op, name) compares qualities, with == != < <= > or >=.
+The result is a snapshot, like x = input.red, and costs one step plus
+a little per signal.
+
+  output = input.red.quality("rare")        only rare signals
+  output = input.red.quality(">=", "rare")  rare, epic and legendary
+  output = input.quality("<", "epic")       both wires, below epic
+  n = len(input.quality("!=", "normal"))
+
+Qualities are ordered by their level in the game, so qualities from
+other mods fit in. Signals without @quality are "normal".
+
+quality_of(sig) gives the quality of a signal name:
+  quality_of("iron-plate@rare")   -> 'rare'
+  quality_of("iron-plate")        -> 'normal'
+  for sig, v in input.red:
+      if quality_of(sig) == "legendary": ...]],
   divmod = "divmod(a, b): the tuple (a // b, a % b). divmod(7, 2) is (3, 1).",
   pow = "pow(a, b): a to the power of b, the same as a ** b.",
   math = [[
@@ -517,6 +538,7 @@ TOPICS["format"] = TOPICS["f"]
 TOPICS["ANY_SIGNAL"] = TOPICS["events"]
 TOPICS["pause"] = TOPICS["control"]
 TOPICS["stop"] = TOPICS["control"]
+TOPICS["quality_of"] = TOPICS["quality"]
 TOPICS["reset"] = TOPICS["control"]
 TOPICS["run"] = TOPICS["control"]
 TOPICS["EVERY_SIGNAL"] = TOPICS["events"]

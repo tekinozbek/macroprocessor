@@ -31,7 +31,7 @@ while True:
 - Read the circuit with `input`, `input.red` and `input.green`, and write to it with `output`,
   `output.red` and `output.green`. The red and green outputs can differ. You can read or write one
   signal (`input["iron-plate"]`, `output.A = 5`) or a whole wire at once (`output = input * 2`,
-  `for sig, value in input.red:`).
+  `for sig, value in input.red:`). `input.red.quality(">=", "rare")` keeps only some qualities.
 - Functions are values. You get `lambda`, `sorted(xs, key=...)` and
   `wait_until(lambda: input.A > 5 and input.B == 0, timeout=600)`.
 - Event waits such as `wait_gt("iron-plate", 100)`, `wait_change()` and `wait_any("A", "B")` sleep

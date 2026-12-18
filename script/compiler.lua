@@ -8,6 +8,7 @@
 -- resolve_signal(str) -> key, SignalID   or   nil, error message
 -- consts[i] = { key = "item:iron-plate@normal", signal = SignalID }
 -- opts.repl: the console's line, which may call the internal _repl().
+-- opts.quality_level(name) -> level | nil: checks literal names in w.quality(...) (optional).
 
 local lexer = require("script.lexer")
 local parser = require("script.parser")
@@ -41,7 +42,7 @@ for name, kind in pairs(WAIT_EVENTS) do
 end
 -- Names added after 1.1.0: a program may still use them for its own variables, functions and
 -- parameters, which then hide the builtin (so older programs keep compiling).
-local SOFT = { unhook = true }
+local SOFT = { unhook = true, quality_of = true }
 for name in pairs(ON_EVENTS) do SOFT[name] = true end
 
 local RESERVED = { input = true, output = true, math = true }
@@ -584,6 +585,17 @@ local function compile_ast(ast, resolve_signal, opts)
         end
         emit("PUSH_NONE")
         return
+      end
+      if f.name == "quality" and #kwargs == 0 and (#args == 1 or #args == 2) then
+        -- w.quality("rare"), w.quality(">=", "rare"): literal names are checked now, like signal names
+        local op, q = nil, args[#args]
+        if #args == 2 then op = args[1] end
+        if op and op.k == "str" and not builtins.QUALITY_OPS[op.value] then
+          err_at(op, "quality() compares with ==, !=, <, <=, > or >=, e.g. w.quality(\">=\", \"rare\")")
+        end
+        if q.k == "str" and opts.quality_level and opts.quality_level(q.value) == nil then
+          err_at(q, "unknown quality '" .. q.value .. "'")
+        end
       end
       expr(f.obj)
       for _, a in ipairs(args) do expr(a) end

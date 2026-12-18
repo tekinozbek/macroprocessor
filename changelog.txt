@@ -1,4 +1,13 @@
 ---------------------------------------------------------------------------------------------------
+  Features:
+    - w.quality(name) keeps only the signals of a whole wire with that quality, for example
+      input.red.quality("rare"). w.quality(op, name) compares qualities with == != < <= > or >=, so
+      input.quality(">=", "rare") gives rare, epic and legendary signals. Qualities are ordered by
+      their level in the game, so qualities from other mods work too. See help(quality).
+    - quality_of(sig) gives the quality of a signal name: quality_of("iron-plate@rare") is "rare",
+      and a signal without @quality is "normal". Programs that use quality_of as their own name
+      keep working.
+---------------------------------------------------------------------------------------------------
 Version: 1.3.0
 Date: 2026-12-17
   Features:

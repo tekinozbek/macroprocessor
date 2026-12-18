@@ -6,6 +6,7 @@
 --   read_all = function(wire) -> array of {signal = SignalID, count = int} | nil
 --   resolve = function(name) -> key, SignalID  or  nil, error   (signal name at runtime)
 --   signal_name = function(key, SignalID) -> string     (optional; name shown to programs)
+--   quality_level = function(name) -> int | nil         (a quality's level; nil if there is none)
 --   tick = function() -> int
 -- }
 --
@@ -22,7 +23,7 @@ M.MAX_DEPTH = 200
 M.MAX_HANDLERS = 100 -- event handlers per processor (spec 6.2)
 -- Builtins added after 1.1.0 that a program may also use as its own global name
 -- (see compiler SOFT): until the program assigns it, the name is still the builtin.
-M.SOFT_BUILTINS = { unhook = true }
+M.SOFT_BUILTINS = { unhook = true, quality_of = true }
 
 local floor = math.floor
 local typename = V.typename
@@ -566,6 +567,10 @@ build_ctx = function(vm, host)
   ctx.resolve = function(name)
     if host.resolve then return host.resolve(name) end
     return nil, "signal names can't be resolved here"
+  end
+  ctx.quality_level = function(name)
+    if host.quality_level then return host.quality_level(name) end
+    return nil
   end
   ctx.name_of = function(key, sig)
     if host.signal_name then return host.signal_name(key, sig) end
