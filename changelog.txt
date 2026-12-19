@@ -7,6 +7,8 @@
     - quality_of(sig) gives the quality of a signal name: quality_of("iron-plate@rare") is "rare",
       and a signal without @quality is "normal". Programs that use quality_of as their own name
       keep working.
+    - You can select text in the console and copy it with Ctrl+C. Help headings in the console are
+      no longer shown in a different colour.
   Bugfixes:
     - math.log10 and math.log2 now give exact results for powers of 10 and 2, as in Python:
       math.log10(1000) is 3.0, not 2.9999999999999996. Other numbers give the same results as

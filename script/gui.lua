@@ -150,6 +150,11 @@ function M.open(player, unit, proc)
   head.add({ type = "label", caption = { "macroprocessor.console" }, style = "caption_label" })
   local log = inner.add({ type = "scroll-pane", name = "mp_log", style = "macroprocessor_log_pane",
     horizontal_scroll_policy = "auto", vertical_scroll_policy = "auto-and-reserve-space" })
+  -- one read-only text box, so the text can be selected and copied (Ctrl+C). It is sized to
+  -- fit its text and the pane scrolls it, since setting a text box's text resets its own scroll.
+  local logtext = log.add({ type = "text-box", name = "mp_log_text", style = "macroprocessor_log_textbox" })
+  logtext.read_only = true
+  logtext.word_wrap = false
   storage.console_follow = storage.console_follow or {}
   storage.console_follow[player.index] = true
   -- prompt line, with the follow and clear buttons at its right end
@@ -630,36 +635,30 @@ function M.render_debug(player, pane, proc)
   pane.tags = t
 end
 
--- Appends new lines as labels; rebuilds only after cls() or a different log.
+-- Shows the log in the console's text box. The box is sized to its text, so setting the text
+-- doesn't move the pane's scroll position. Selected text is lost when new lines arrive.
+local LOG_INNER_W, LOG_INNER_H = VIEW_W - 8 - SCROLLBAR, VIEW_H - 8 - SCROLLBAR -- macroprocessor_log_pane
 function M.render_console(player, pane, lines)
+  local box = pane.mp_log_text
+  if not (box and box.valid) then return end
   local seq, clears, edits = lines.seq or 0, lines.clears or 0, lines.edits or 0
-  local t = pane.tags or {}
+  local t = box.tags or {}
   local mode = M.time_mode(player)
   if t.seq == seq and t.clears == clears and t.n == #lines and (t.edits or 0) == edits
     and t.time == mode then return end
-  local children = {}
-  for i, c in ipairs(pane.children) do children[i] = c end
-  local fresh = t.clears ~= clears or t.seq == nil or seq < t.seq or (t.edits or 0) ~= edits
-    or t.time ~= mode
-  local added = fresh and #lines or math.min(seq - t.seq, #lines)
-  if fresh then
-    pane.clear()
-    children = {}
-  end
-  for i = #lines - added + 1, #lines do
+  local grew = t.seq == nil or t.clears ~= clears or seq ~= t.seq
+  local out, longest = {}, 0
+  for i = 1, #lines do
     local text = vm_mod.show_line(lines[i], mode)
-    local style = "macroprocessor_log_line"
-    if text:sub(1, 1) == "\1" then -- help() heading
-      text, style = text:sub(2), "macroprocessor_log_heading"
-    end
-    pane.add({ type = "label", caption = text ~= "" and text or " ", style = style,
-      ignored_by_interaction = true })
+    if text:sub(1, 1) == "\1" then text = text:sub(2) end -- help() heading
+    out[i] = text
+    if #text > longest then longest = #text end
   end
-  -- drop lines trimmed off the front of the log
-  local extra = #children + added - #lines
-  for i = 1, extra do children[i].destroy() end
-  pane.tags = { seq = seq, clears = clears, n = #lines, edits = edits, time = mode }
-  if added > 0 and M.following(player) then M.request_scroll(player) end
+  box.text = table.concat(out, "\n")
+  box.style.width = math.max(LOG_INNER_W, math.ceil(longest * CHAR_WIDTH) + PAD_H)
+  box.style.height = math.max(LOG_INNER_H, #lines * LINE_HEIGHT + PAD_V)
+  box.tags = { seq = seq, clears = clears, n = #lines, edits = edits, time = mode }
+  if grew and #lines > 0 and M.following(player) then M.request_scroll(player) end
 end
 
 -- How this player's console shows time stamps (the console-time setting).

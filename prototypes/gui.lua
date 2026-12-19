@@ -73,6 +73,20 @@ styles.macroprocessor_log_pane = {
   vertical_flow_style = { type = "vertical_flow_style", vertical_spacing = 0 },
 }
 
+-- The console's text: one read-only text box inside macroprocessor_log_pane, with no frame of
+-- its own, so it looks like plain lines but can be selected and copied (script/gui.lua)
+styles.macroprocessor_log_textbox = {
+  type = "textbox_style",
+  parent = "macroprocessor_code_textbox",
+  default_background = {},
+  active_background = {},
+  disabled_background = {},
+  selection_background_color = { 241, 190, 100 },
+  -- a read-only text box would draw its text greyed out; keep it like the old label lines
+  font_color = { 1, 1, 1 },
+  disabled_font_color = { 1, 1, 1 },
+}
+
 styles.macroprocessor_log_line = {
   type = "label_style",
   parent = "label",

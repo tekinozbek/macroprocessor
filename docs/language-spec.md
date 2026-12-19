@@ -14,7 +14,8 @@ be lost. The Editor auto-indent per-player setting turns it off.
 The console under the editor runs one line at a time against the live inputs, for example `help()`,
 `input.red.A * 2` or `sorted(input)`. A bare expression shows its `repr`, like the Python REPL. The
 console keeps its last 200 lines across Run, Stop and compile errors, and only `cls()` or the
-Clear button empties it. Lines are prefixed with the elapsed game time as `[HH:MM:SS]`
+Clear button empties it. You can select the console's text and copy it with Ctrl+C. New lines
+clear the selection, so copy while the program is quiet or paused. Lines are prefixed with the elapsed game time as `[HH:MM:SS]`
 (hours grow past 99 as needed), or with the game tick as `[1234]` if the per-player "Console time
 stamps" mod setting says so. The program's own lines say when it started, paused, resumed,
 stopped, finished (ran off the end or called `halt()`) or failed. Help text fits in 80 columns, and

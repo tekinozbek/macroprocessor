@@ -707,26 +707,17 @@ test("console time stamps", function()
   _G.storage = { console_follow = {} }
   _G.game = { tick = 0 }
   local function pane()
-    local p = { children = {}, tags = {} }
-    function p.add(spec)
-      local el = { caption = spec.caption }
-      function el.destroy() for i, c in ipairs(p.children) do if c == el then table.remove(p.children, i) end end end
-      p.children[#p.children + 1] = el
-      return el
-    end
-    function p.clear() p.children = {} end
-    return p
+    return { mp_log_text = { valid = true, text = "", style = {}, tags = {} } }
   end
   local setting = { value = "game-time" }
   local player = { index = 1, mod_settings = { ["macroprocessor-console-time"] = setting } }
   local lines = { line, seq = 1 }
   local p = pane()
   gui.render_console(player, p, lines)
-  eq(p.children[1].caption, "[01:02:03] hello")
+  eq(p.mp_log_text.text, "[01:02:03] hello")
   setting.value = "ticks"
   gui.render_console(player, p, lines)
-  eq(#p.children, 1)
-  eq(p.children[1].caption, "[223380] hello")
+  eq(p.mp_log_text.text, "[223380] hello")
   -- consoles from older saves get the marker on their stamped lines only
   local old = { "[12] a", ">>> 1", "\2[3] b", "[x] c" }
   vm_mod.mark_old_stamps(old)
@@ -746,47 +737,42 @@ test("editor fits 80 columns", function()
   eq(n, 3) -- editor, console and prompt
 end)
 
-test("console pane appends only new lines", function()
+test("console text box shows the log", function()
   local gui = require("script.gui")
-  _G.storage = { console_follow = {} }
+  _G.storage = { console_follow = { [1] = true } }
   _G.game = { tick = 0 }
-  local pane = { children = {}, tags = {} }
-  function pane.add(spec)
-    local el = { caption = spec.caption }
-    function el.destroy()
-      for i, c in ipairs(pane.children) do if c == el then table.remove(pane.children, i) break end end
-    end
-    pane.children[#pane.children + 1] = el
-    return el
-  end
-  function pane.clear() pane.children = {} end
+  local box = { valid = true, text = "", style = {}, tags = {} }
+  local pane = { mp_log_text = box }
   local player = { index = 1 }
-  local function captions()
-    local t = {}
-    for i, c in ipairs(pane.children) do t[i] = c.caption end
-    return table.concat(t, "|")
-  end
   local lines = {}
   vm_mod.append(lines, "a")
   vm_mod.append(lines, "")
   gui.render_console(player, pane, lines)
-  eq(captions(), "a| ")
-  local first = pane.children[1]
-  vm_mod.append(lines, "b")
+  eq(box.text, "a\n")
+  eq(storage.pending_scroll[1], 1, "following: scroll to the new line")
+  storage.pending_scroll = nil
   gui.render_console(player, pane, lines)
-  eq(captions(), "a| |b")
-  assert(pane.children[1] == first, "existing labels are kept")
+  eq(storage.pending_scroll, nil, "nothing new: no scroll")
+  vm_mod.append(lines, string.rep("x", 200))
+  gui.render_console(player, pane, lines)
+  eq(box.text, "a\n\n" .. string.rep("x", 200))
+  assert(box.style.width > gui.VIEW_W, "a long line widens the box")
   local old = vm_mod.LOG_LINES
   vm_mod.LOG_LINES = 3
   vm_mod.append(lines, "c")
   vm_mod.append(lines, "d")
   gui.render_console(player, pane, lines)
-  eq(captions(), "b|c|d")
+  eq(box.text, string.rep("x", 200) .. "\nc\nd")
   vm_mod.LOG_LINES = old
   vm_mod.clear_log(lines)
+  vm_mod.append(lines, "\1Heading")
+  gui.render_console(player, pane, lines)
+  eq(box.text, "Heading", "help headings lose their marker")
+  storage.console_follow[1] = nil
+  storage.pending_scroll = nil
   vm_mod.append(lines, "e")
   gui.render_console(player, pane, lines)
-  eq(captions(), "e")
+  eq(storage.pending_scroll, nil, "not following: no scroll")
   _G.storage, _G.game = nil, nil
 end)
 
