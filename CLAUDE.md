@@ -28,6 +28,10 @@ A Factorio 2.1 mod: a combinator that runs a small Python-like language.
    does or make it fail to compile. For every change, think about what could break: renamed or
    removed builtins, new keywords, changed results or errors, step costs, saved state, blueprints
    and library imports. If a change might break programs, say so and ask Tekin first.
+9. **Make one cohesive commit per feature or fix.** Fold follow-up tweaks, review fixes and
+   changes of direction into that commit (amend it, or squash before pushing) instead of adding
+   small commits like "drop the hint line". Before pushing, look at the commits since `origin/
+   experimental` and squash any that belong together.
 
 ## Factorio
 
