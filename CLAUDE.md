@@ -45,9 +45,10 @@ Run `lua tests/run.lua` from the repo root (Lua 5.4, with the tests shimming `bi
 
 1. Check every commit since the last release for anything that could break existing programs
    (rule 8). Read each diff, not just the message, and report what you found to Tekin.
-2. Ask Tekin to run the in-game test board on the build: paste `tests/ingame/board.txt`, connect
-   power, wait for the right-hand lamp to turn green, then save, load and check it is still green.
-   Run `python tests/ingame/make_board.py` first if a test changed.
+2. Run `python tests/ingame/make_board.py`, then ask Tekin to run the in-game test board on the
+   build: paste `tests/ingame/blueprint.txt` (or `blueprint_quality.txt` in a game with the quality
+   mod), connect power, wait for the right-hand lamp to turn green, then save, load and check it is
+   still green. The blueprints are built files and not in git.
 3. Fast-forward `main` to `experimental`.
 4. Set the version in `info.json` and add the changelog entry (ask Tekin first, rule 3).
 5. Commit, then tag `vX.Y.Z`.

@@ -4681,5 +4681,51 @@ test("determinism: saving and loading every tick changes nothing", function()
   assert(#plain.log > 0 and plain.log[#plain.log]:find("%[%d+%] %d+ %["), plain.log[#plain.log])
 end)
 
+-- The in-game test board (tests/ingame) and the examples must compile with the current compiler.
+local function py_files(dir)
+  local windows = package.config:sub(1, 1) == "\\"
+  local p = io.popen(windows and ("dir /b " .. dir:gsub("/", "\\")) or ("ls " .. dir))
+  local names = {}
+  for line in p:lines() do
+    if line:match("%.py$") then names[#names + 1] = dir .. "/" .. line end
+  end
+  p:close()
+  table.sort(names)
+  return names
+end
+
+local function read_file(path)
+  local f = assert(io.open(path, "rb"))
+  local s = f:read("*a"):gsub("\r\n", "\n")
+  f:close()
+  return s
+end
+
+test("in-game board and examples: every program compiles", function()
+  local tests = {}
+  for _, path in ipairs(py_files("tests/ingame")) do
+    if path:match("/%d%d_[^/]+$") then tests[#tests + 1] = path end
+  end
+  assert(#tests > 0, "no test programs found in tests/ingame")
+  local lib = {}
+  for _, path in ipairs(py_files("tests/ingame/lib")) do
+    lib[path:match("([^/]+)%.py$")] = read_file(path)
+  end
+  local opts = { modules = function(name) return lib[name] end,
+                 quality_level = function(q) return QUALITY_LEVELS[q] end }
+  local sources = {}
+  for _, path in ipairs(tests) do sources[path] = read_file(path) end
+  for _, path in ipairs(py_files("tests/ingame/helpers")) do sources[path] = read_file(path) end
+  for _, path in ipairs(py_files("examples")) do sources[path] = read_file(path) end
+  sources["tests/ingame/summary.py"] = read_file("tests/ingame/summary.py"):gsub("{tests}", tostring(#tests))
+  local n = 0
+  for path, src in pairs(sources) do
+    local prog, e = compiler.compile(src, resolve, opts)
+    assert(prog, path .. ": " .. tostring(e))
+    n = n + 1
+  end
+  assert(n >= #tests + 3, "only " .. n .. " programs compiled")
+end)
+
 print(string.format("%d passed, %d failed", passed, failed))
 if failed > 0 then os.exit(1) end
