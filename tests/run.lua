@@ -2209,6 +2209,37 @@ chain = input.red.quality(">=", "uncommon").quality("<=", "rare").keys()
   eq(vm.outputs.red["item:iron-plate@uncommon"], 4)
 end)
 
+test("math.log2 and math.log10 are exact for powers", function()
+  eq(show("math.log10(1000), math.log10(1e-3), math.log10(1)"), "(3.0, -3.0, 0.0)")
+  eq(show("math.log2(1024), math.log2(2 ** 29), math.log2(0.125), math.log2(1)"), "(10.0, 29.0, -3.0, 0.0)")
+  eq(show("type(math.log2(8))"), "'float'")
+  -- other numbers, and log with a base, give what they gave before
+  eq(show("math.log2(10) == math.log(10) / math.log(2)"), "True")
+  eq(show("math.log(1000, 10)"), "2.9999999999999996")
+  local vm = run("x = math.log10(0)")
+  assert(vm.error:find("math domain error"), vm.error)
+end)
+
+test("x.A on a signals value reads signal-A, like input.A", function()
+  local inputs = { red = { ["virtual:signal-A"] = 5, ["item:iron-plate"] = 3 } }
+  local vm = run([[
+snap = input.red
+a = snap.A
+b = (input.red * 2).A
+c = snap.B
+d = input.red.quality("normal").A
+]], { inputs = inputs })
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "a"), "5")
+  eq(gshow(vm, "b"), "10")
+  eq(gshow(vm, "c"), "0")
+  eq(gshow(vm, "d"), "5")
+  vm = run("snap = input.red\nx = snap.red", { inputs = inputs })
+  assert(vm.error:find("has no .red wire"), vm.error)
+  vm = run("x = [1].A")
+  assert(vm.error:find("'list' object has no attribute 'A'"), vm.error)
+end)
+
 test("quality: errors, compile-time checks and quality_of()", function()
   local function levels(name) return QUALITY_LEVELS[name] end
   local function cerr(src)

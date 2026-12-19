@@ -63,7 +63,9 @@ eq((math.floor(-2.5), math.ceil(2.1), math.trunc(-2.7)), (-3, 3, -2), "floor, ce
 eq(type(math.floor(2.5)), "int", "floor gives an int")
 check(abs(math.sin(math.pi / 2) - 1) < 1e-9 and abs(math.cos(0) - 1) < 1e-9, "sin and cos")
 check(abs(math.atan2(1, 1) - math.pi / 4) < 1e-9, "atan2")
-check(math.isclose(math.log(8, 2), 3) and math.log2(1024) == 10 and math.isclose(math.log10(1000), 3), "log")
+check(math.isclose(math.log(8, 2), 3) and math.log(math.e) == 1, "log")
+eq((math.log2(1024), math.log2(0.125), math.log10(1000), math.log10(0.001)), (10.0, -3.0, 3.0, -3.0),
+   "log2 and log10 are exact for powers")
 check(abs(math.exp(1) - math.e) < 1e-9 and abs(math.tau - 2 * math.pi) < 1e-9, "e and tau")
 eq((math.hypot(3, 4), math.fabs(-2), math.degrees(math.pi)), (5.0, 2.0, 180.0), "hypot, fabs, degrees")
 eq(math.gcd(12, 18), 6, "gcd")

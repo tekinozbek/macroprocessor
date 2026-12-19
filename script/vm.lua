@@ -282,6 +282,18 @@ local function ref_attr(ctx, obj, name)
   return nil, "'" .. typename(obj) .. "' object has no attribute '" .. name .. "'"
 end
 
+-- x.A on a signals value (a snapshot such as x = input.red, or input * 2): the value of
+-- virtual signal-A, like input.A. It has no wires, so x.red and x.green are errors.
+local function signals_attr(ctx, obj, name)
+  if name == "red" or name == "green" then
+    return nil, "a signals value has no ." .. name .. " wire; for the virtual signal, use x[\"signal-"
+      .. name .. "\"]"
+  end
+  local key, e = ctx.resolve("virtual:signal-" .. name)
+  if not key then return nil, e end
+  return obj.v[key] or 0
+end
+
 local function read_only(r)
   return "can't write through " .. V.ref_label(r) .. ": input wires are read-only"
 end
@@ -1219,8 +1231,13 @@ run_inner = function(vm, host, budget)
       stack[sp] = r
       pc = pc + 1
     elseif op == "GETATTR" then
-      -- w.A, w.red on a wire reference (spec 5.3)
-      local r, e = ref_attr(ctx, stack[sp], ins[2])
+      -- w.A, w.red on a wire reference (spec 5.3), x.A on a signals value (5.2)
+      local r, e
+      if typename(stack[sp]) == "signals" then
+        r, e = signals_attr(ctx, stack[sp], ins[2])
+      else
+        r, e = ref_attr(ctx, stack[sp], ins[2])
+      end
       if r == nil then
         err_out(e)
         return executed

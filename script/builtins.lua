@@ -945,8 +945,17 @@ math1("asin", math.asin, function(x) return x >= -1 and x <= 1 end)
 math1("acos", math.acos, function(x) return x >= -1 and x <= 1 end)
 math1("atan", math.atan)
 math1("exp", math.exp)
-math1("log2", function(x) return math.log(x) / math.log(2) end, function(x) return x > 0 end)
-math1("log10", function(x) return math.log(x) / math.log(10) end, function(x) return x > 0 end)
+-- log2 and log10 are exact for powers of 2 and 10, as in Python (log10(1000) is 3.0, not
+-- 2.9999999999999996). math.log(x, 10) is C's log10 in Lua 5.2. Lua 5.2 has no log2, so a power
+-- of 2 is checked for and given exactly. Other numbers keep log(x) / log(2).
+local LOG2 = math.log(2)
+math1("log2", function(x)
+  local r = math.log(x) / LOG2
+  local n = math.floor(r + 0.5)
+  if n >= -1074 and n <= 1023 and 2 ^ n == x then return n * 1.0 end
+  return r
+end, function(x) return x > 0 end)
+math1("log10", function(x) return math.log(x, 10) end, function(x) return x > 0 end)
 math1("fabs", math.abs)
 math1("degrees", function(x) return x * 180 / math.pi end)
 math1("radians", function(x) return x * math.pi / 180 end)

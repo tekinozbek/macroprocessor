@@ -190,7 +190,9 @@ Iterating a wire gives `(name, value)` pairs in a stable order (by type, then na
 again (`"iron-plate"`, `"signal-A"`, `"water"`, `"recipe:iron-plate"`, `"iron-plate@rare"`), so
 `output[sig] = value` gives back the same signal. You can also use `len(input)`,
 `"iron-plate" in input.red`, `input.red.items()/keys()/values()/get(name, 0)`, `dict(input.red)`,
-and `x = input.red` (which takes a snapshot).
+and `x = input.red` (which takes a snapshot). A snapshot, and any other `signals` value such as
+`input * 2`, reads like the wire: `x.A`, `x["iron-plate"]`. It has no wires, so `x.red` and
+`x.green` are errors (use `x["signal-red"]` for the virtual signal).
 
 `w.quality(name)` gives the signals of a whole wire with that quality, and `w.quality(op, name)`
 compares qualities, with `op` one of `==`, `!=`, `<`, `<=`, `>`, `>=`. The result is a snapshot,

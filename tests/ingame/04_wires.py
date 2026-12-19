@@ -51,7 +51,8 @@ eq((input.red.get("water"), input.red.get("B"), input.red.get("B", 9)), (20, 0, 
 eq(str(input.green), "{'signal-A': 7, 'signal-B': 1, 'signal-red': 4}", "print a wire")
 eq(type(input.red), "signals", "type of a wire")
 snap = input.red
-check(snap.get("A") == 5 and snap.get("water") == 20 and len(snap) == 5, "a snapshot reads like the wire")
+check(snap.A == 5 and snap["water"] == 20 and snap.get("water") == 20 and len(snap) == 5,
+      "a snapshot reads like the wire")
 
 # arithmetic on whole wires gives signals values
 eq(dict(input.red - input.green), {"iron-plate": 10, "stone-furnace": 2, "water": 20, "signal-0": 3,
@@ -59,8 +60,8 @@ eq(dict(input.red - input.green), {"iron-plate": 10, "stone-furnace": 2, "water"
 eq(dict(input.green * 2), {"signal-A": 14, "signal-B": 2, "signal-red": 8}, "wire * 2")
 eq(dict(input.green // 2), {"signal-A": 3, "signal-red": 2}, "wire // 2 drops zeros")
 eq(dict(input.green % 2), {"signal-A": 1, "signal-B": 1}, "wire % 2")
-eq(dict(input.green & 6)["signal-A"], 6, "wire & 6")
-eq(dict(input.green << 1)["signal-B"], 2, "wire << 1")
+eq((input.green & 6).A, 6, "wire & 6")
+eq((input.green << 1).B, 2, "wire << 1")
 eq(dict(input.green - input.green), {}, "signals that cancel go away")
 eq(sum(input.red.values()), 40, "sum of the values")
 eq(max(input.red.items(), key=lambda p: p[1]), ("water", 20), "max over items")
