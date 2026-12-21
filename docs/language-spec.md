@@ -719,7 +719,9 @@ booleans, or tables tagged with `t` (see `script/values.lua`).
 - Mod updates: `on_configuration_changed` recompiles every processor from its `source`. If the
   bytecode changed, the program restarts (or shows the compile error).
 - Blueprints, copy-paste and clones carry the source and the imported programs' text (6.5), never
-  the VM state.
+  the VM state. A copy starts from the top if the original was running or had finished (reached its
+  end or called `halt()`). If it was stopped, paused or failed, the copy is stopped. Undo and the
+  ghosts of destroyed processors work the same way.
 - Imports are linked before compiling: each module's names are prefixed with its name
   (`hysteresis.setup`), and its lines are numbered `i * 100000 + line` for the i-th module, so
   errors and the VM can name the module. A program without imports compiles exactly as before.

@@ -321,6 +321,15 @@ local function is_running(proc)
   return vm ~= nil and not vm.paused and (vm.status == "running" or vm.status == "waiting")
 end
 
+-- Whether a copy of this processor (blueprint, paste, clone, undo, ghost) starts running: yes
+-- when it runs, and when its program finished by itself (its end, or halt()). Not when it was
+-- stopped, is paused, or failed.
+local function copy_runs(proc)
+  if is_running(proc) then return true end
+  local vm = proc and proc.vm
+  return vm ~= nil and vm.status == "halted" and not vm.stopped and not vm.paused
+end
+
 local function is_paused(proc)
   return proc and proc.vm and proc.vm.paused or false
 end
@@ -458,15 +467,20 @@ end
 
 local function remember_removed(entity)
   local proc = storage.processors[entity.unit_number]
-  if not (proc and proc.source and proc.source ~= "") then return nil end
+  local key = pos_key(entity.surface_index, entity.position)
+  if not (proc and proc.source and proc.source ~= "") then
+    -- an empty one: its ghost must not get the program of an older processor that stood here
+    if storage.removed then storage.removed[key] = nil end
+    return nil
+  end
   storage.removed = storage.removed or {}
   for k, r in pairs(storage.removed) do
     if game.tick - r.tick > REMEMBER_TICKS then storage.removed[k] = nil end
   end
-  local stopped = not is_running(proc)
+  local stopped = not copy_runs(proc)
   local lib = not proc.lib_private and proc.lib_name or nil -- a player's own program isn't carried
   local imports = imports_of(proc)
-  storage.removed[pos_key(entity.surface_index, entity.position)] = { source = proc.source, stopped = stopped,
+  storage.removed[key] = { source = proc.source, stopped = stopped,
     lib = lib, imports = imports, tick = game.tick }
   return proc.source, stopped, lib, imports
 end
@@ -523,7 +537,7 @@ local function on_built(event)
   if event.source and event.source.valid then
     local src_proc = storage.processors[event.source.unit_number]
     source = src_proc and src_proc.source
-    stopped = not is_running(src_proc)
+    stopped = not copy_runs(src_proc)
     lib = src_proc and not src_proc.lib_private and src_proc.lib_name or nil
     imports = imports_of(src_proc)
   end
@@ -666,7 +680,7 @@ local function on_settings_pasted(event)
     -- My programs
     local lib, owner_name
     if sp.import_owner then lib, owner_name = library_owner(sp, event.player_index) end
-    start_program(dp, sp.source, is_running(sp), nil, carried(sp, dst.force.index, lib), owner_name)
+    start_program(dp, sp.source, copy_runs(sp), nil, carried(sp, dst.force.index, lib), owner_name)
     dp.import_owner = sp.import_owner
     dp.lib_name, dp.lib_private, dp.lib_owner = sp.lib_name, sp.lib_private, sp.lib_owner
   end
@@ -690,7 +704,7 @@ local function on_setup_blueprint(event)
       local proc = storage.processors[entity.unit_number]
       if proc and proc.source ~= "" then
         pcall(bp.set_blueprint_entity_tag, index, TAG, proc.source)
-        if not is_running(proc) then pcall(bp.set_blueprint_entity_tag, index, TAG_STOPPED, true) end
+        if not copy_runs(proc) then pcall(bp.set_blueprint_entity_tag, index, TAG_STOPPED, true) end
         if proc.lib_name and not proc.lib_private then pcall(bp.set_blueprint_entity_tag, index, TAG_LIB, proc.lib_name) end
         local imports = imports_of(proc)
         if imports then pcall(bp.set_blueprint_entity_tag, index, TAG_IMPORTS, imports) end
@@ -777,7 +791,7 @@ local function restart_by_circuit(proc, what)
   end
   proc.draft = draft
   if proc.vm then
-    proc.vm.status = "running"
+    proc.vm.status, proc.vm.stopped = "running", nil -- (nil: when it ends, it has finished, not been stopped)
     vm_mod.log(proc.vm, vm_mod.stamp(game.tick) .. " " .. what .. " by circuit")
   end
 end

@@ -3091,6 +3091,7 @@ local function with_control(fn)
     return proc.console
   end
   gui_stub.source_text = function(p) return p.text end
+  gui_stub.set_source_text = function(p, text) p.text = text end
   gui_stub.library_current = function(p) return p.cur, p.cur_shared or false end
   gui_stub.set_library_current = function(p, n, sh) p.cur, p.cur_shared = n, sh end
   gui_stub.library_message = function(p, m) p.msg = m end
@@ -4136,6 +4137,135 @@ test("paste: settings from a vanilla arithmetic combinator are cleared, the prog
     h.api().stop(p.entity.unit_number)
     h.paste(1, p.entity, q.entity)
     eq(q.vm.stopped, true)
+  end)
+end)
+
+test("copies: a finished program runs in every kind of copy; stopped, paused and failed ones don't", function()
+  with_control(function(h)
+    local api = h.api()
+    local player = h.player(1)
+    local function finished(src)
+      local p = h.build({ player_index = 1, tags = { macroprocessor_source = src } })
+      for t = 1, 3 do h.on_tick(t) end
+      eq(p.vm.status, "halted", p.vm.error)
+      eq(p.vm.stopped, nil)
+      return p
+    end
+    -- status and stopped of: blueprint, clone, paste, death ghost, undo tag, undo ghost
+    local function copies(p)
+      local out = {}
+      local tags = blueprint_of(h, { [1] = p.entity })[1]
+      out.blueprint = tags.macroprocessor_stopped
+      local b = h.build({ player_index = 1, tags = tags })
+      eq(b.vm and b.vm.stopped, out.blueprint)
+      out.clone = h.build({ source = p.entity }).vm.stopped
+      local q = h.build({ player_index = 1 })
+      h.paste(1, p.entity, q.entity)
+      out.paste = q.vm.stopped
+      h.handlers[defines.events.on_entity_died]({ entity = p.entity })
+      local ghost = { valid = true, position = p.entity.position }
+      h.handlers[defines.events.on_post_entity_died]({ prototype = { name = "macroprocessor" }, ghost = ghost,
+        surface_index = 1, position = p.entity.position })
+      out.ghost = ghost.tags.macroprocessor_stopped
+      local undo
+      player.undo_redo_stack = { get_undo_item_count = function() return 1 end,
+        get_undo_item = function() return { { type = "removed-entity",
+          target = { name = "macroprocessor", position = p.entity.position } } } end,
+        set_undo_tag = function(_, _, k, v) if k == "macroprocessor_stopped" then undo = v end end }
+      h.handlers[defines.events.on_player_mined_entity]({ entity = p.entity, player_index = 1 })
+      out.undo = undo
+      local s = {}
+      for _, k in ipairs({ "blueprint", "clone", "paste", "ghost", "undo" }) do s[#s + 1] = tostring(out[k]) end
+      return table.concat(s, " ")
+    end
+    local RUNS, STAYS = "nil nil nil nil nil", "true true true true true"
+    eq(copies(finished("output.A = 5\n")), RUNS, "ran off the end:")
+    eq(copies(finished("output.A = 5\nhalt()\n")), RUNS, "halt():")
+    -- the copy really runs
+    local p = finished("output.A = 5\n")
+    local c = h.build({ source = p.entity })
+    eq(c.vm.status, "running")
+    h.on_tick(10)
+    eq(c.vm.status, "halted")
+    eq(c.vm.outputs.red["virtual:signal-A@normal"], 5)
+    -- stopped by the player, also after it had finished
+    p = h.build({ player_index = 1, tags = { macroprocessor_source = "wait(1000)\n" } })
+    api.stop(p.entity.unit_number)
+    eq(copies(p), STAYS, "stopped:")
+    p = finished("x = 1\n")
+    api.stop(p.entity.unit_number)
+    eq(copies(p), STAYS, "finished, then stopped:")
+    -- paused, and failed
+    p = h.build({ player_index = 1, tags = { macroprocessor_source = "wait(1000)\n" } })
+    player.text = "wait(1000)\n"
+    h.click(player, "pause", p)
+    eq(p.vm.paused ~= nil and p.vm.paused ~= false, true)
+    storage.open_guis = {}
+    eq(copies(p), STAYS, "paused:")
+    p = h.build({ player_index = 1, tags = { macroprocessor_source = "x = 1 / 0\n" } })
+    h.on_tick(20)
+    eq(p.vm.status, "error")
+    eq(copies(p), STAYS, "failed:")
+    -- an old blueprint with the stopped tag stays stopped
+    eq(h.build({ player_index = 1, tags = { macroprocessor_source = "x = 1\n", macroprocessor_stopped = true } }).vm.stopped, true)
+    -- restarted by a circuit signal, then finished: finished, not stopped
+    p = finished("x = 1\n")
+    p.entity.wired = true
+    h.on_tick(21)
+    p.entity.red["macroprocessor-reset"] = 1
+    h.on_tick(22)
+    h.on_tick(23)
+    eq(p.vm.status, "halted")
+    eq(p.vm.stopped, nil)
+  end)
+end)
+
+test("ghosts: an empty processor's ghost doesn't get the program of an older one that stood there", function()
+  with_control(function(h)
+    h.player(1)
+    local died, post = defines.events.on_entity_died, defines.events.on_post_entity_died
+    local p = h.build({ player_index = 1, tags = { macroprocessor_source = "wait(1000)\n" } })
+    h.handlers[died]({ entity = p.entity })
+    local e = h.build({ player_index = 1 })
+    e.entity.position = p.entity.position
+    h.handlers[died]({ entity = e.entity })
+    local ghost = { valid = true }
+    h.handlers[post]({ prototype = { name = "macroprocessor" }, ghost = ghost, surface_index = 1, position = p.entity.position })
+    eq(ghost.tags, nil)
+  end)
+end)
+
+test("undo: other actions, surfaces that are gone and ghosts with a program are left alone", function()
+  with_control(function(h)
+    h.player(1)
+    local p = h.build({ player_index = 1, tags = { macroprocessor_source = "wait(1000)\n" } })
+    h.handlers[defines.events.on_robot_mined_entity]({ entity = p.entity })
+    local pos = p.entity.position
+    local ghost, searched = nil, 0
+    game.get_surface = function(i)
+      if i ~= 1 then return nil end
+      return { index = 1, find_entities_filtered = function(f)
+        searched = searched + 1
+        eq(f.ghost_name, "macroprocessor")
+        return { ghost }
+      end }
+    end
+    local function undo(action, tags)
+      ghost = { valid = true, position = pos, tags = tags }
+      h.handlers[defines.events.on_undo_applied]({ actions = { action } })
+      return ghost.tags and ghost.tags[TAG]
+    end
+    local target = { name = "macroprocessor", position = pos }
+    eq(undo({ type = "built-entity", surface_index = 1, target = target }), nil)
+    eq(undo({ type = "removed-entity", surface_index = 1, target = { name = "iron-chest", position = pos } }), nil)
+    eq(undo({ type = "removed-entity", surface_index = 1, target = { name = "macroprocessor" } }), nil)
+    eq(undo({ type = "removed-entity", surface_index = 1 }), nil)
+    eq(undo({ type = "removed-entity", surface_index = 7, target = target }), nil)
+    eq(searched, 0)
+    eq(undo({ type = "removed-entity", surface_index = 1, target = target }, { [TAG] = "x = 1\n" }), "x = 1\n")
+    eq(undo({ type = "removed-entity", surface_index = 1, target = target }), "wait(1000)\n")
+    eq(searched, 2)
+    h.handlers[defines.events.on_undo_applied]({}) -- no actions
   end)
 end)
 
