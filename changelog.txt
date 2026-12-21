@@ -67,6 +67,8 @@
       Before, they gave the error "expected one expression".
     - When two forces merge and Shared library programs get new names, each processor follows its
       own program. Before, one could end up linked to a different program.
+    - The steps per tick in the Debug pane are no longer wrong after you close an editor within a
+      second of opening it and open it again later.
 ---------------------------------------------------------------------------------------------------
 Version: 1.3.0
 Date: 2026-12-17

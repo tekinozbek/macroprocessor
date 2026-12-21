@@ -4364,6 +4364,36 @@ test("forces merging: each processor follows one rename, not a chain of them", f
   end)
 end)
 
+test("cost: an editor closed before its first window ends leaves nothing behind", function()
+  with_control(function(h)
+    h.player(1); h.player(2)
+    local p = h.build({ player_index = 1, tags = { macroprocessor_source = LOOP } })
+    local q = h.build({ player_index = 1, tags = { macroprocessor_source = LOOP } })
+    local u = p.entity.unit_number
+    for _, other in ipairs({ false, true }) do -- alone, and while another editor stays open
+      local t0 = other and 1200 or 0
+      storage.open_guis = { [1] = u, [2] = other and q.entity.unit_number or nil }
+      for t = t0 + 5, t0 + 20 do h.on_tick(t) end
+      local c = storage.cost
+      eq(c.begun[u], t0 + 5)
+      assert(c.steps[u] > 0)
+      storage.open_guis[1] = nil
+      h.on_tick(t0 + 21)
+      eq(c.begun[u], nil)
+      eq(c.steps[u], nil)
+      -- opened again: timed from now
+      storage.open_guis[1] = u
+      h.on_tick(t0 + 50)
+      eq(c.begun[u], t0 + 50)
+      h.on_tick(t0 + 60)
+      eq(c.ready[u], nil, "a part of a window isn't a readout")
+      storage.open_guis = {}
+      h.on_tick(t0 + 61)
+      eq(next(c.begun), nil)
+    end
+  end)
+end)
+
 test("remote interface: bad calls are answered, never raised", function()
   with_control(function(h)
     local api = h.api()

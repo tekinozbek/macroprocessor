@@ -3,7 +3,7 @@
 --
 -- Measuring is off unless someone looks: a processor is timed only while its
 -- editor is open, or while /macroprocessor-stats is sampling. When nobody
--- looks, on_tick pays one table lookup per tick.
+-- looks, on_tick pays a few table lookups per tick.
 --
 -- Time comes from LuaProfiler, which Lua cannot read (it differs between
 -- machines): it can only be shown, inside a localised string. The profilers
@@ -55,13 +55,17 @@ end
 -- The processors to time this tick: a set of unit numbers, or nil for none.
 function M.watched(now)
   local c = data()
-  local open = next(storage.open_guis) ~= nil
-  if not open and next(c.ready) then -- editors closed: drop their old readouts
-    for unit in pairs(c.ready) do M.forget(unit) end
-  end
-  if not open and not c.stats then return nil end
+  if not c.stats and next(storage.open_guis) == nil and next(c.begun) == nil and next(c.ready) == nil then return nil end
   local w = {}
   for _, unit in pairs(storage.open_guis) do w[unit] = true end
+  -- editors closed: drop what was measured, also a window that hasn't ended
+  for unit in pairs(c.begun) do
+    if not w[unit] then M.forget(unit) end
+  end
+  for unit in pairs(c.ready) do
+    if not w[unit] then M.forget(unit) end
+  end
+  if next(w) == nil and not c.stats then return nil end
   return w, c.stats ~= nil
 end
 
