@@ -4340,6 +4340,30 @@ test("console: assignments run as statements, and 1, 2 prints a tuple", function
   end)
 end)
 
+test("forces merging: each processor follows one rename, not a chain of them", function()
+  with_control(function(h)
+    local lib = h.lib
+    h.player(1); h.player(2, 2)
+    -- "a" becomes "a (2)", and the old "a (2)" becomes something else
+    lib.save(lib.shared(1), "a", "d1 = 1\n", "P1", 0)
+    lib.save(lib.shared(2), "a", "s1 = 1\n", "P2", 0)
+    lib.save(lib.shared(2), "a (2)", "s2 = 1\n", "P2", 0)
+    lib.save(lib.shared(2), "a (2) (2)", "s3 = 1\n", "P2", 0)
+    local procs = {}
+    for name, src in pairs({ ["a"] = "s1 = 1\n", ["a (2)"] = "s2 = 1\n", ["a (2) (2)"] = "s3 = 1\n" }) do
+      for i = 1, 3 do
+        local p = h.build({ player_index = 2, tags = { macroprocessor_source = src } }, 2)
+        p.lib_name = name
+        procs[#procs + 1] = p
+      end
+    end
+    h.handlers[defines.events.on_forces_merging]({ source = h.forces[2], destination = h.forces[1] })
+    for _, p in ipairs(procs) do
+      eq(lib.get(lib.shared(1), p.lib_name).source, p.source, p.lib_name .. ":")
+    end
+  end)
+end)
+
 test("remote interface: bad calls are answered, never raised", function()
   with_control(function(h)
     local api = h.api()

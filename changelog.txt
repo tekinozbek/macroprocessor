@@ -65,6 +65,8 @@
       console says so.
     - The console runs assignments such as x = 5 and output = {'A': 5}, and prints (1, 2) for 1, 2.
       Before, they gave the error "expected one expression".
+    - When two forces merge and Shared library programs get new names, each processor follows its
+      own program. Before, one could end up linked to a different program.
 ---------------------------------------------------------------------------------------------------
 Version: 1.3.0
 Date: 2026-12-17

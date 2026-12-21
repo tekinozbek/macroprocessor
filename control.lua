@@ -1090,21 +1090,19 @@ local function set_current(player, name, shared)
   end
 end
 
+-- Is this processor's library link one to this shelf?
+local function linked_to(proc, shelf)
+  if shelf.shared then return not proc.lib_private and proc.entity.force.index == shelf.index end
+  return proc.lib_private and proc.lib_owner == shelf.index
+end
+
 -- A program was renamed (new), deleted (new = nil) or shared (to_shared):
 -- every processor linked to it follows or is unlinked. shelf: where it was.
 local function relink(shelf, old, new, to_shared)
   for _, proc in pairs(storage.processors) do
-    if proc.lib_name == old and proc.entity.valid then
-      local linked
-      if shelf.shared then
-        linked = not proc.lib_private and proc.entity.force.index == shelf.index
-      else
-        linked = proc.lib_private and proc.lib_owner == shelf.index
-      end
-      if linked then
-        proc.lib_name = new
-        if to_shared or not new then proc.lib_private, proc.lib_owner = nil, nil end
-      end
+    if proc.lib_name == old and proc.entity.valid and linked_to(proc, shelf) then
+      proc.lib_name = new
+      if to_shared or not new then proc.lib_private, proc.lib_owner = nil, nil end
     end
   end
 end
@@ -1499,8 +1497,13 @@ script.on_event(defines.events.on_gui_text_changed, on_gui_text_changed)
 script.on_event(defines.events.on_gui_selection_state_changed, on_gui_selection_state_changed)
 script.on_event(defines.events.on_forces_merging, function(event)
   -- runs before the entities change force: clashing names that merge renamed are followed
-  for old, new in pairs(library.merge(event.source.index, event.destination.index)) do
-    relink(library.shared(event.source.index), old, new)
+  -- (each processor once: "a" can become "a (2)" while the old "a (2)" is renamed too)
+  local renamed = library.merge(event.source.index, event.destination.index)
+  for _, proc in pairs(storage.processors) do
+    if proc.lib_name and renamed[proc.lib_name] and proc.entity.valid
+        and linked_to(proc, library.shared(event.source.index)) then
+      proc.lib_name = renamed[proc.lib_name]
+    end
   end
 end)
 
