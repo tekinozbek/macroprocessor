@@ -450,6 +450,7 @@ local function set_slice(ctx, obj, lo, hi, value)
   if not idx then return nil, e end
   local arr, e2 = builtins.array_of(ctx, value)
   if not arr then return nil, e2 end
+  if obj.n - #idx + arr.n > V.MAX_LEN then return nil, "list too long (over 100,000 items)" end
   local first = idx[1]
   if not first then
     -- empty range: insert at the clamped start

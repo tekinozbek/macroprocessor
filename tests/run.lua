@@ -2279,6 +2279,32 @@ test("help(events): the costs of wait_empty and wait_nonempty agree", function()
   assert(line and line:find("1 per 16 signals", 1, true), line)
 end)
 
+test("limits: slice assignment can't make a list longer than 100,000 items", function()
+  local big = "a = [0] * 100000\nb = [1, 2]\n"
+  local vm = run(big .. "a[0:1] = b\n", { budget = 1e7 })
+  eq(vm.status, "error")
+  assert(vm.error:find("line 3: list too long (over 100,000 items)", 1, true), vm.error)
+  eq(var(vm, "a").n, 100000) -- unchanged
+  eq(var(vm, "a")[1], 0)
+  vm = run(big .. "a[5:5] = [1]\n", { budget = 1e7 })
+  assert(vm.error and vm.error:find("list too long", 1, true), vm.error)
+  -- exactly at the limit is fine
+  vm = run(big .. "a[0:2] = b\nn = len(a)\n", { budget = 1e7 })
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "n"), "100000")
+end)
+
+test("limits: len(range()) and enumerate() stay within 32-bit ints", function()
+  eq(show("len(range(0, 2147483647)), len(range(-5, 5)), len(range(5, 0))"), "(2147483647, 10, 0)")
+  local vm = run("n = len(range(-2147483648, 2147483647))\n")
+  eq(vm.error, "line 1: range too large for len() (over 2147483647 items)")
+  vm = run("n = len(range(2147483647, -2147483648, -1))\n")
+  eq(vm.status, "error")
+  -- the numbers wrap, like 2147483647 + 1
+  eq(show("enumerate('abc', 2147483646)"), "[(2147483646, 'a'), (2147483647, 'b'), (-2147483648, 'c')]")
+  eq(show("enumerate('ab', start=2147483647)"), "[(2147483647, 'a'), (-2147483648, 'b')]")
+end)
+
 test("quality: errors, compile-time checks and quality_of()", function()
   local function levels(name) return QUALITY_LEVELS[name] end
   local function cerr(src)

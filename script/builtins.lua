@@ -234,7 +234,11 @@ FUNCS.len = function(ctx, args, nargs, kw)
   local t = typename(x)
   if t == "str" then return #x end
   if t == "list" or t == "tuple" or t == "dict" or t == "set" then return x.n end
-  if t == "range" then return V.range_len(x) end
+  if t == "range" then
+    local n = V.range_len(x)
+    if n > 2147483647 then return nil, "range too large for len() (over 2147483647 items)" end
+    return n
+  end
   if t == "signals" then
     local n = 0
     for _ in pairs(x.v) do n = n + 1 end
@@ -399,7 +403,7 @@ FUNCS.enumerate = function(ctx, args, nargs, kw)
   if not intlike(start) then return nil, "enumerate() start must be an int" end
   start = num(start)
   local r = { t = "list", n = arr.n }
-  for i = 1, arr.n do r[i] = V.tuple({ start + i - 1, arr[i] }, 2) end
+  for i = 1, arr.n do r[i] = V.tuple({ int32.wrap(start + i - 1), arr[i] }, 2) end
   return r
 end
 

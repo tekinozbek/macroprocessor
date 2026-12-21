@@ -27,6 +27,11 @@
       range(3)]), now works. Before, it was an error, or changed the program's own variable i if it
       had one.
     - wait(math.nan) now stops the program with an error. Before, it waited forever.
+    - Slice assignment such as a[0:1] = b now stops with an error when the list would get longer
+      than 100,000 items, like append and extend.
+    - len() of a range with more than 2147483647 numbers is now an error, and enumerate() wraps its
+      numbers at 2147483647 like + does. Before, both could give a number that doesn't fit in an
+      int.
 ---------------------------------------------------------------------------------------------------
 Version: 1.3.0
 Date: 2026-12-17
