@@ -13,6 +13,12 @@
     - wait_empty() and wait_nonempty() on both wires now look at red + green, like len(input) and
       input.A. When red has 5 of a signal and green has -5, that signal counts as not there. This
       can change when an existing program goes on.
+    - round(x, n) now gives exactly what Python gives: round(2.675, 2) is 2.67 (before: 2.68) and
+      round(0.15, 1) is 0.1 (before: 0.2). This can change the last digit in an existing program.
+      round(1e300, 20) is 1e+300, not inf.
+    - // and % with floats now give exactly what Python gives: 1 // 0.1 is 9.0 (before: 10.0) and 1
+      % 0.1 is 0.09999999999999995 (before: 0.0). divmod(), //= and %= follow. This can change
+      results in an existing program that uses // or % with floats. Ints are not affected.
   Bugfixes:
     - math.log10 and math.log2 now give exact results for powers of 10 and 2, as in Python:
       math.log10(1000) is 3.0, not 2.9999999999999996. Other numbers give the same results as

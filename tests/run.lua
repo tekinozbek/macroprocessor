@@ -212,7 +212,7 @@ test("builtins", function()
   eq(show("any([0, 0, 3]), all([1, 0])"), "(True, False)")
   eq(show("int('42') + int(3.9) + int(-3.9)"), "42")
   eq(show("float('1.5'), str(12), repr('x'), type([])"), "(1.5, '12', \"'x'\", 'list')")
-  eq(show("round(2.5), round(3.5), round(2.675, 2), round(7)"), "(2, 4, 2.68, 7)")
+  eq(show("round(2.5), round(3.5), round(2.675, 2), round(7)"), "(2, 4, 2.67, 7)")
   eq(show("divmod(-7, 2)"), "(-4, 1)")
   eq(show("dict(a=1, b=2)"), "{'a': 1, 'b': 2}")
   eq(show("bool([]), bool('x')"), "(False, True)")
@@ -2319,6 +2319,39 @@ test("w.0 on a wire reference or a signals value reads signal-0, like input.0", 
   -- floats and other values are read as before
   eq(show("1.0 + .5, [1.5][0]"), "(1.5, 1.5)")
   assert(run("x = [1]\ny = x.0\n").status == "error")
+end)
+
+test("round(x, n) gives the same digits as Python", function()
+  eq(show("round(2.675, 2), round(0.15, 1), round(0.25, 1), round(0.35, 1), round(1.005, 2)"), "(2.67, 0.1, 0.2, 0.3, 1.0)")
+  eq(show("round(-2.675, 2), round(1.115, 2), round(5.015, 2), round(3.14159, 3)"), "(-2.67, 1.11, 5.01, 3.142)")
+  eq(show("round(1e300, 20), round(1.7e308, 5), round(5e-324, 400) == 5e-324, round(1e-30, 25), round(1.5e-23, 23)"),
+    "(1e+300, 1.7e+308, True, 0.0, 2e-23)")
+  eq(show("round(1250.0, -2), round(1350.0, -2), round(1e300, -299), round(5e299, -300), round(-0.04, 1)"),
+    "(1200.0, 1400.0, 1e+300, 1e+300, -0.0)")
+  eq(show("round(1250, -2), round(1350, -2), round(-15, -1), round(7, 3), round(2147483647, -1)"),
+    "(1200, 1400, -20, 7, -2147483646)")
+  eq(show("round(math.inf, 2), round(math.nan, 2)"), "(inf, nan)")
+  eq(run("x = round(1.7e308, -308)\n").error, "line 1: round() result is too large for a float")
+end)
+
+test("// and % on floats give the same results as Python", function()
+  eq(show("1 % 0.1, 1 // 0.1, 1e17 % 3, 0.3 % 0.1"), "(0.09999999999999995, 9.0, 1.0, 0.09999999999999998)")
+  eq(show("divmod(1, 0.1), divmod(-1, 0.1), divmod(-7.5, 2)"),
+    "((9.0, 0.09999999999999995), (-10.0, 5.551115123125783e-17), (-4.0, 0.5))")
+  eq(show("-7.5 % 2, 7.5 % -2, -7.5 % -2, -7.5 // -2, 7.5 // -2"), "(0.5, -0.5, -1.5, 3.0, -4.0)")
+  -- infinity and signed zeros
+  eq(show("5 % math.inf, -5 % math.inf, 5 % -math.inf, -5 // math.inf, 5 // math.inf"), "(5.0, inf, -inf, -1.0, 0.0)")
+  eq(show("math.inf % 2, math.inf // 2, math.nan % 2"), "(nan, nan, nan)")
+  eq(show("4.0 % 2, -4.0 % 2, 4.0 % -2, 0.0 // -3, -0.0 // 3, 0.0 // 3"), "(0.0, 0.0, -0.0, -0.0, -0.0, 0.0)")
+  -- in variables and with augmented assignment
+  local vm = run("a = 1\nb = 0.1\nc = a % b\nd = a // b\na %= b\ne = 1\ne //= b\n")
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "c") .. " " .. gshow(vm, "d") .. " " .. gshow(vm, "a") .. " " .. gshow(vm, "e"),
+    "0.09999999999999995 9.0 0.09999999999999995 9.0")
+  -- ints are as before
+  eq(show("-7 // 2, -7 % 3, 7 % -3, divmod(-7, 2)"), "(-4, 2, -2, (-4, 1))")
+  eq(run("x = 1.0 % 0\n").error, "line 1: modulo by zero")
+  eq(run("x = 1.0 // 0.0\n").error, "line 1: division by zero")
 end)
 
 test("quality: errors, compile-time checks and quality_of()", function()

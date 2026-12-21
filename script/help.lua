@@ -377,7 +377,8 @@ f"{x!r}" is the same as repr(x). Lists, dicts and tuples always show
 their items this way: str(["a"]) -> ['a'].
 The console shows a bare expression with repr, so typing "hi" shows 'hi'.]],
   round = "round(x): nearest int (halves go to even).\n"
-    .. "round(x, n): float with n decimals.",
+    .. "round(x, n): float with n decimals. As in Python, round(2.675, 2) is 2.67,\n"
+    .. "because the float 2.675 is a little less than 2.675.",
   type = "type(x): the type name as a string, e.g. 'int', 'list'.",
   quality = [[
 ## quality

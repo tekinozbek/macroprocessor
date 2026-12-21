@@ -755,6 +755,53 @@ FUNCS.type = function(ctx, args, nargs, kw)
   return typename(args[1])
 end
 
+-- |x| rounded to nd decimals, exactly as Python does it: the double nearest to the exact
+-- decimal value, halves to even. x >= 0 and finite. nil when the result is too large.
+local function round_digits(x, nd)
+  if x == 0 or nd > 323 then return x end
+  if nd >= 0 and nd <= 22 then
+    -- 10^nd is exact here; p + err is exactly x * 10^nd (Dekker's product)
+    local m = 10.0 ^ nd
+    local p = x * m
+    if p >= 9007199254740992 then return x end -- x has no digits after the nd-th decimal
+    local c = 134217729 * x
+    local xh = c - (c - x)
+    local xl = x - xh
+    c = 134217729 * m
+    local mh = c - (c - m)
+    local ml = m - mh
+    local err = ((xh * mh - p) + xh * ml + xl * mh) + xl * ml
+    local n = floor(p)
+    local d = p - n - 0.5
+    if p == n and err < 0 then n, d = n - 1, 0.5 end
+    if d > -err or (d == -err and n % 2 == 1) then n = n + 1 end
+    return n / m
+  end
+  if nd < 0 and nd >= -22 then
+    local m = 10.0 ^ -nd
+    local r = math.fmod(x + 0.0, m)
+    local up = r > m / 2 or (r == m / 2 and math.fmod(x + 0.0, 2 * m) >= m)
+    if up then return x + (m - r) end
+    return x - r
+  end
+  -- 10^nd isn't exact: let string.format round to the digits that stay
+  -- (and x stays when half of 10^-nd is less than the step between doubles near x)
+  local scaled = nd > 0 and x * 10.0 ^ math.min(nd, 300) * 10.0 ^ math.max(nd - 300, 0) or x / 10.0 ^ math.min(-nd, 308)
+  if scaled >= 9007199254740992 then return x end
+  local digits, exp = string.format("%.60e", x):match("^(.-)e(.*)$")
+  local keep = nd + tonumber(exp) + 1
+  if keep < 0 then return 0.0 end
+  local r
+  if keep == 0 then
+    if digits <= "5." .. string.rep("0", 60) then return 0.0 end
+    r = tonumber("1e" .. -nd)
+  else
+    r = tonumber(string.format("%." .. (keep - 1) .. "e", x))
+  end
+  if r == math.huge then return nil end
+  return r
+end
+
 -- Python's round: half to even; ndigits -> float
 FUNCS.round = function(ctx, args, nargs, kw)
   local e = argn("round", nargs, 1, 2) or no_kw("round", kw)
@@ -779,12 +826,12 @@ FUNCS.round = function(ctx, args, nargs, kw)
   local nd, err = check_int("round", args[2], "ndigits")
   if nd == nil then return nil, err end
   if intlike(x) and nd >= 0 then return v end
-  -- beyond a double's range, 10^nd is inf or 0: round(1.5, 400) is 1.5, round(123, -400) is 0
-  if nd > 300 then return intlike(x) and v or F(v) end
-  if nd < -300 then return intlike(x) and 0 or F(0 * v) end
-  local m = 10 ^ nd
-  local r = half_even(v * m) / m
+  if v ~= v or v == math.huge or v == -math.huge then return F(v) end
+  local r = round_digits(math.abs(v), nd)
+  if r == nil then return nil, "round() result is too large for a float" end
+  if v < 0 then r = -r end
   if intlike(x) then return V.trunc(r) end
+  if v == 0 then r = v end -- (-0.0 stays -0.0)
   return F(r)
 end
 

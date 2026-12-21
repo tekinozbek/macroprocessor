@@ -614,6 +614,33 @@ local INT_OPS = {
   ["<<"] = int32.shl, [">>"] = int32.shr,
 }
 
+-- a // b and a % b for floats, step by step as Python does it: fmod is exact, while
+-- a - b * floor(a / b) rounds (1 % 0.1 would be 0.0). b is not 0.
+local function float_divmod(a, b)
+  local mod
+  if (b == math.huge or b == -math.huge) and a == a and a ~= math.huge and a ~= -math.huge then
+    mod = a
+  else
+    mod = math.fmod(a, b)
+  end
+  local div = (a - mod) / b
+  if mod ~= 0 then
+    if (b < 0) ~= (mod < 0) then -- the result takes the sign of b
+      mod = mod + b
+      div = div - 1
+    end
+  else
+    mod = b < 0 and -0.0 or 0.0
+  end
+  if div == 0 then -- a zero with the sign of a / b
+    local q = a / b
+    return (q < 0 or (q == 0 and 1 / q < 0)) and -0.0 or 0.0, mod
+  end
+  local q = floor(div)
+  if div - q > 0.5 then q = q + 1 end
+  return q, mod
+end
+
 local function float_op(op, a, b)
   if op == "+" then return F(a + b) end
   if op == "-" then return F(a - b) end
@@ -624,16 +651,12 @@ local function float_op(op, a, b)
   end
   if op == "//" then
     if b == 0 then return nil, "division by zero" end
-    return F(floor(a / b))
+    return F((float_divmod(a, b)))
   end
   if op == "%" then
     if b == 0 then return nil, "modulo by zero" end
-    if (b == math.huge or b == -math.huge) and a == a and a ~= math.huge and a ~= -math.huge then
-      -- Python: x % inf is x when the signs agree (or x == 0), else inf with b's sign
-      if a == 0 or (a > 0) == (b > 0) then return F(a) end
-      return F(b)
-    end
-    return F(a - b * floor(a / b))
+    local _, mod = float_divmod(a, b)
+    return F(mod)
   end
   if op == "**" then
     if a < 0 and b ~= floor(b) then return nil, "math domain error (negative number to a fractional power)" end

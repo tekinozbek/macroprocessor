@@ -116,7 +116,7 @@ These work as in Python:
 `print(*args, sep=" ", end="\n")`, `len`, `range`, `abs`, `min`/`max` (args or iterable, `key=`, `default=`), `sum`,
 `sorted(it, key=, reverse=)`, `reversed`, `enumerate(it, start=)`, `zip`, `any`, `all`, `list`, `tuple`,
 `dict` (also `dict(a=1)`, `dict(pairs)`, `dict(input.red)`), `set`, `str`, `repr`, `int`, `float`,
-`bool`, `round(x[, n])` (half to even), `divmod`, `pow`, `type` (returns the name as a string),
+`bool`, `round(x[, n])` (half to even, on the exact value as in Python: `round(2.675, 2)` is `2.67`), `divmod`, `pow`, `type` (returns the name as a string),
 `format(x, spec="")`, `tick()`, `wait(n=1)`, the `random` module (`random.randint` and friends,
 see below), the event waits in 6.1, the event handlers in 6.2 (`on_gt(...)`, `unhook(h)` and friends), `halt()`, `clear(x)`, `cls()` (clears the console), `help([name])` and
 `quality_of(sig)` (see 5.2).

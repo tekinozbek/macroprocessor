@@ -34,6 +34,8 @@ eq(type(6 / 2), "float", "type of 6 / 2")
 eq(0.1 + 0.2, 0.30000000000000004, "float addition")
 eq(1.5 // 1, 1.0, "// on a float")
 eq(7.5 % 2, 1.5, "% on a float")
+eq((1 % 0.1, 1 // 0.1, 1e17 % 3), (0.09999999999999995, 9.0, 1.0), "% and // on floats, as in Python")
+eq((-7.5 % 2, 7.5 % -2, 5 % -math.inf), (0.5, -0.5, -math.inf), "% takes the sign of the divisor, floats")
 eq((.5, 1e3, 2.5e-3), (0.5, 1000.0, 0.0025), "float literals")
 check(1 == 1.0 and 1.0 == True, "1 == 1.0 == True")
 
