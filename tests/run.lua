@@ -130,9 +130,11 @@ local function gshow(vm, name)
   return V.repr(var(vm, name))
 end
 
-local function compile_err(src)
+-- The error of a program that must not compile; `want` is text it must contain.
+local function compile_err(src, want)
   local prog, err = compiler.compile(src, resolve)
   assert(not prog, "expected compile error")
+  if want then assert(err:find(want, 1, true), "expected '" .. want .. "' in: " .. err) end
   return err
 end
 
@@ -421,6 +423,29 @@ d = scale([1, 2], k=3)
   eq(gshow(vm, "x"), "3")
   vm = run("def f():\n    y = y + 1\nf()\n")
   eq(vm.error, "line 2 in f(): local variable 'y' used before it was assigned")
+end)
+
+test("functions: comprehensions in parameter defaults", function()
+  -- called with and without the argument, by name and through a function value
+  local vm = run("def f(a=[i * 2 for i in range(3)]):\n    return a\nx = f()\ny = f([9])\ng = f\nz = g()\n")
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "x") .. gshow(vm, "y") .. gshow(vm, "z"), "[0, 2, 4][9][0, 2, 4]")
+  -- a variable of the program with the same name isn't touched, and is still readable outside it
+  vm = run("i = 7\nn = 2\ndef f(a=[i for i in range(n)], b=i):\n    return (a, b)\nx = f()\ng = f\ny = g()\nz = i\n")
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "x") .. gshow(vm, "y") .. gshow(vm, "z"), "([0, 1], 7)([0, 1], 7)7")
+  -- nested ones with the same name, conditions, unpacking, dicts, sets and an outer first iterable
+  vm = run("def f(a=[[i for i in range(i)] + [i] for i in range(3) if i], b={k: v for k, v in [('p', 1)]},\n"
+    .. "      c={j for j in [1, 1]}):\n    return (a, b, c)\nx = f()\n")
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "x"), "([[0, 1], [0, 1, 2]], {'p': 1}, {1})")
+  -- called from a function with locals of the same name, and with a lambda in the default
+  vm = run("def f(a=[i for i in 'ab'], key=lambda i: [j + i for j in range(2)]):\n    return (a, key(5))\n"
+    .. "def g():\n    i = 1\n    j = 2\n    r = f()\n    return (r, i, j)\nx = g()\n")
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "x"), "((['a', 'b'], [5, 6]), 1, 2)")
+  -- the name exists only inside the comprehension
+  assert(compile_err("def f(a=[i for i in range(3)]):\n    return i\nf()\n"):find("'i' is never assigned"))
 end)
 
 test("clear()", function()
@@ -2648,6 +2673,47 @@ test("imports: modules can't see the program's names, or each other's", function
   eq(vm.outputs.red["virtual:signal-A@normal"], 5)
 end)
 
+test("imports: a function can assign a module's variables", function()
+  local m = "x = 1\ny = 0\nlog = []\ndef get():\n    return x\ndef own():\n    x = 50\n    return x\n"
+    .. "def set_global(v):\n    global x\n    x = v\n"
+  local vm = run_lib("import m\ndef f():\n    m.x = 5\n    m.x += 2\n    return m.x\na = f()\nb = m.get()\n"
+    .. "c = m.own()\nd = m.x\nm.set_global(9)\ne = m.x\n", { m = m })
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "a") .. " " .. gshow(vm, "b"), "7 7", "the module sees the new value")
+  eq(gshow(vm, "c") .. " " .. gshow(vm, "d"), "50 7", "a module's own function still makes a local")
+  eq(gshow(vm, "e"), "9")
+  -- += alone, and reading before the assignment
+  vm = run_lib("import m\ndef f():\n    before = m.x\n    m.x += 1\n    return before\na = f()\n", { m = m })
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "a") .. " " .. gshow(vm, "m.x"), "1 2")
+  -- unpacking, chained assignment, for loops and comprehensions
+  vm = run_lib("import m\ndef f():\n    m.x, k = 3, 4\n    m.y = z = k\n    m.log.append((m.x, m.y, z))\n"
+    .. "    for m.x in range(3): pass\n    m.log.append(m.get())\n    r = [m.get() for m.x in [7, 8]]\n    return r\n"
+    .. "a = f()\n", { m = m })
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "m.log"), "[(3, 4, 4), 2]")
+  eq(gshow(vm, "a"), "[7, 8]")
+  -- in a lambda, through import ... as, a nested import and a shared program
+  local lib = { m = m, n = "import m\ndef bump():\n    m.x += 10\n", ["shared.s"] = "v = 1\ndef get():\n    return v\n" }
+  vm = run_lib("import n\nimport n as q\nimport shared.s\nfrom shared import s as t\ndef f():\n    n.m.x = 2\n    n.bump()\n"
+    .. "    q.m.x += 1\n    shared.s.v = 6\n    t.v += 1\n    return [n.m.get(), shared.s.get()]\na = f()\n"
+    .. "g = lambda: [n.m.get() for n.m.x in [4]]\nb = g()\nc = n.m.x\n", lib)
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "a") .. " " .. gshow(vm, "b") .. " " .. gshow(vm, "c"), "[13, 7] [4] 4")
+  -- the same limits as at the top level: functions and modules can't be replaced, del takes no m.x
+  assert(lib_err("import m\ndef f():\n    m.get = 1\n", lib):find("it is a function of m", 1, true))
+  assert(lib_err("import n\ndef f():\n    n.m = 1\n", lib):find("it is a module", 1, true))
+  assert(lib_err("import m\ndef f():\n    for m.get in [1]: pass\n", lib):find("it is a function of m", 1, true))
+  assert(lib_err("import m\ndef f():\n    del m.x\n", lib):find("del only works on names and items", 1, true))
+end)
+
+test("imports: a comprehension in a module's parameter default", function()
+  local vm = run_lib("import m\ni = 1\na = m.f()\nb = i\nc = m.i\n",
+    { m = "i = 5\nk = 2\ndef f(a=[i * k for i in range(3)]):\n    return a\n" })
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "a") .. gshow(vm, "b") .. gshow(vm, "c"), "[0, 2, 4]15")
+end)
+
 test("imports: errors", function()
   local lib = { h = HYST, bad = "x = (\n", cyc1 = "import cyc2\n", cyc2 = "import cyc1\n", self = "import self\n",
     rt = "def f():\n    return 1 // 0\n" }
@@ -4182,6 +4248,14 @@ test("editor: opens and refreshes for every state a program can be in", function
       gui.close(player)
       eq(storage.open_guis[1], nil)
     end
+  end)
+end)
+
+test("editor: the Debug pane leaves out the compiler's own names", function()
+  with_gui(function(gui, player, find)
+    local vm = run("shown = 1\ndef f(a=[i for i in range(3)]):\n    return a\nx = f()\n")
+    local text = table.concat(gui.variable_lines(vm), "|")
+    assert(text:find("shown = 1", 1, true) and not text:find("default", 1, true), text)
   end)
 end)
 

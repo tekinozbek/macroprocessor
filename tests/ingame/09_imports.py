@@ -36,6 +36,11 @@ eq(count, 0, "from ... import copies a value at the import")
 eq(counter.doubled(), 6, "a module that imports another module")
 counter.count = 10
 eq(counter.bump(), 11, "assign to a module variable")
+def set_count(n):
+    counter.count = n
+    counter.count += 1
+set_count(20)
+eq((counter.count, counter.bump()), (21, 22), "a function assigns to a module variable")
 eq(math.floor(2.5), 2, "import math does nothing")
 
 if failed:

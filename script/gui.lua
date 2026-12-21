@@ -502,7 +502,8 @@ local function variable_lines(vm)
     local rows = {}
     for slot, name in pairs(names) do
       local v = values[slot]
-      if v ~= nil and not (type(v) == "table" and v.t == "func") then
+      -- (a name with a bracket is the compiler's own, see hide_default_names)
+      if v ~= nil and not (type(v) == "table" and v.t == "func") and not name:find("(", 1, true) then
         rows[#rows + 1] = { name, v }
       end
     end
@@ -522,6 +523,7 @@ local function variable_lines(vm)
   if add("  ", vm.var_names or {}, vm.vars or {}) == 0 then out[#out + 1] = "  (none yet)" end
   return out
 end
+M.variable_lines = variable_lines
 
 -- A wire's signals as slot tiles, like the game's circuit network windows:
 -- the wire's colour, the signal's icon, the value in the corner, the name as tooltip.

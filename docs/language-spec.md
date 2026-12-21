@@ -92,6 +92,7 @@ These work as in Python:
 - `if/elif/else`, `while`, `for x in iterable`, `break`, `continue`, `pass`. No `else` on loops.
 - `def f(a, b=1): ... return v`, at the top level only, with positional and keyword arguments and
   defaults. Defaults are evaluated at each call, so `def f(x=[])` gets a fresh list every time.
+  A comprehension in a default keeps its loop variables to itself.
   Names assigned in a function are local unless declared `global`. Recursion works (depth 200).
 - Functions are values: `f = add`, `[abs, len]`, `{"+": lambda a, b: a + b}`, `g(f)`. Builtins
   are too (`key=len`). `lambda a, b: expr` makes an unnamed function (without default arguments).
@@ -635,7 +636,8 @@ from shared.hysteresis import (low,  # parentheses let the list run over several
   or through another module. Later imports of the same module only bind names.
 - `from m import f` makes `f` another name for `m`'s function `f` (keyword arguments and defaults
   work). For a variable, `from m import x` copies its value at the import, as Python does. To
-  share a variable that changes, read it as `m.x`. `m.x = v` assigns to the module's variable.
+  share a variable that changes, read it as `m.x`. `m.x = v` assigns to the module's variable,
+  inside a `def` too, without `global`.
 - `import math` and `import random` are allowed and do nothing, since both are always available.
   `from m import *` isn't supported.
 - `import` and `from` must be at the top level of the program, not inside a block or a `def`.

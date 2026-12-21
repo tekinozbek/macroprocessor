@@ -99,6 +99,63 @@ local function collect(node, set, globals_decl)
   end
 end
 
+-- A name with a dot is a module's variable (link() writes m.x as the name "m.x"), so assigning
+-- it inside a function never makes a local.
+local function is_module_name(name) return name:find(".", 1, true) ~= nil end
+
+-- Parameter defaults run with only the top-level names in sight, so the loop variables of a
+-- comprehension in one can't be locals. They get a name no program can write instead, one per
+-- comprehension: they never overwrite a variable of the program.
+local function hide_default_names(ast)
+  local fname, count
+  local rename
+  local function children(node, map, in_lambda)
+    -- in a fixed order: the names below must be the same on every computer
+    local keys = {}
+    for key, v in pairs(node) do if type(v) == "table" then keys[#keys + 1] = key end end
+    table.sort(keys, function(a, b)
+      if type(a) ~= type(b) then return type(a) == "number" end
+      return a < b
+    end)
+    for _, key in ipairs(keys) do rename(node[key], map, in_lambda) end
+  end
+  rename = function(node, map, in_lambda)
+    if node.k == "name" then
+      node.name = map[node.name] or node.name
+    elseif node.k == "lambda" then
+      -- its parameters and its own comprehensions' variables are its locals
+      local own, inner = {}, {}
+      for _, prm in ipairs(node.params) do own[prm.name] = true end
+      collect(node.body, own)
+      for name, hidden in pairs(map) do if not own[name] then inner[name] = hidden end end
+      rename(node.body, inner, true)
+    elseif node.k == "comp" and not in_lambda then
+      count = count + 1
+      local targets, inner = {}, {}
+      for _, g in ipairs(node.gens) do add_target_names(g.target, targets) end
+      for name, hidden in pairs(map) do inner[name] = hidden end
+      for name in pairs(targets) do inner[name] = name .. " (" .. fname .. " default " .. count .. ")" end
+      for i, g in ipairs(node.gens) do
+        rename(g.iter, i == 1 and map or inner) -- the first iterable is outside the comprehension
+        rename(g.target, inner)
+        children(g.conds, inner)
+      end
+      for _, key in ipairs({ "elt", "key", "val" }) do
+        if node[key] then rename(node[key], inner) end
+      end
+    else
+      children(node, map, in_lambda)
+    end
+  end
+  for _, s in ipairs(ast) do
+    if s.k == "def" then
+      fname, count = s.name, 0
+      for _, prm in ipairs(s.params) do if prm.default then rename(prm.default, {}) end end
+    end
+  end
+  return ast
+end
+
 ---------------------------------------------------------------------------
 -- Compiler
 ---------------------------------------------------------------------------
@@ -131,6 +188,7 @@ local function compile_ast(ast, resolve_signal, opts)
       if assigned[name] then assigned_global[name] = true end
     end
     f.global_decl = decl
+    for _, prm in ipairs(f.node.params) do collect(prm.default, assigned_global) end -- (see hide_default_names)
   end
   for name in pairs(assigned_global) do
     if func_index[name] then
@@ -607,7 +665,6 @@ local function compile_ast(ast, resolve_signal, opts)
     callv(n)
   end
 
-  -- comprehension: container on stack, then nested for/if, then add
   -- f"..." -> each part as a string, then joined
   local function fstring(parts, n)
     for _, part in ipairs(parts) do
@@ -631,6 +688,7 @@ local function compile_ast(ast, resolve_signal, opts)
     if #parts ~= 1 or not parts[1].lit then emit("CALL", "_join", #parts) end
   end
 
+  -- comprehension: container on stack, then nested for/if, then add
   local function comprehension(n)
     local kind = n.kind
     cur_line = n.line
@@ -1026,7 +1084,7 @@ local function compile_ast(ast, resolve_signal, opts)
       add_local(prm.name, prm)
     end
     for name in pairs(assigned) do
-      if not f.global_decl[name] then add_local(name) end
+      if not f.global_decl[name] and not is_module_name(name) then add_local(name) end
     end
     -- sort non-param locals for deterministic slot order
     local extra = {}
@@ -1084,7 +1142,9 @@ local function compile_ast(ast, resolve_signal, opts)
     end
     local assigned, extra = {}, {}
     collect(n.body, assigned)
-    for name in pairs(assigned) do if not locals[name] then extra[#extra + 1] = name end end
+    for name in pairs(assigned) do
+      if not locals[name] and not is_module_name(name) then extra[#extra + 1] = name end
+    end
     table.sort(extra)
     for _, name in ipairs(extra) do
       names[#names + 1] = name
@@ -1358,7 +1418,7 @@ local function link(main_ast, main_source, opts, info)
     local placeholder = { name = name, at = at, source = source }
     modules[index] = placeholder
     by_name[name] = placeholder
-    local ok, ast = pcall(function() return parser.parse(lexer.tokenize(source)) end)
+    local ok, ast = pcall(function() return hide_default_names(parser.parse(lexer.tokenize(source))) end)
     if not ok then
       if type(ast) == "table" and ast.compile_error then err(ast.line + base, ast.col, ast.msg) end
       error(ast, 0)
@@ -1562,7 +1622,7 @@ function M.compile(source, resolve_signal, opts)
   local info = {}
   local ok, result = pcall(function()
     local tokens = lexer.tokenize(source)
-    local ast = parser.parse(tokens)
+    local ast = hide_default_names(parser.parse(tokens))
     local linked
     ast, linked = link(ast, source, opts, info)
     local prog = compile_ast(ast, resolve_signal, opts)
