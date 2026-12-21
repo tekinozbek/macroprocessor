@@ -138,6 +138,58 @@ local function compile_err(src, want)
   return err
 end
 
+-- A program's console lines without their time stamps: one per line, or joined with "|".
+local function joined(vm, sep)
+  local l = {}
+  for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^\2%[%d+%] ", "")) end
+  return table.concat(l, sep)
+end
+local function lines(vm) return joined(vm, "\n") end
+local function plain(vm) return joined(vm, "|") end
+
+local function deepcopy(x, seen)
+  if type(x) ~= "table" then return x end
+  seen = seen or {}
+  if seen[x] then return seen[x] end
+  local r = {}
+  seen[x] = r
+  for k, v in pairs(x) do r[deepcopy(k, seen)] = deepcopy(v, seen) end
+  return r
+end
+
+-- Runs f() and fails when it takes more than `max` Lua instructions, or searches a long string
+-- with a pattern that backtracks over spaces, like "%s+$" or "^%s*(.-)%s*$" (quadratic time).
+-- Neither depends on the machine's speed.
+local function bounded(max, f)
+  local count, bad = 0, nil
+  local saved = {}
+  for _, name in ipairs({ "find", "match", "gmatch", "gsub" }) do
+    local real = string[name]
+    saved[name] = real
+    string[name] = function(s, pattern, a, b, ...)
+      if #tostring(s) > 10000 and not (name == "find" and b) then
+        -- S: a run of spaces (or of anything)
+        local p = pattern:gsub("%%s[%*%+%-]", "S"):gsub("%f[%%%.]%.[%*%+%-]", "S"):gsub("[()]", "")
+        local _, runs = p:gsub("S", "")
+        if runs > 1 or (runs == 1 and p:sub(1, 1) ~= "^" and p:sub(-1) ~= "S") then
+          bad = bad or pattern
+          error("slow pattern " .. pattern, 0) -- (now, not after a minute of searching)
+        end
+      end
+      return real(s, pattern, a, b, ...)
+    end
+  end
+  debug.sethook(function()
+    count = count + 1000
+    if count > max then error("took more than " .. max .. " Lua instructions", 0) end
+  end, "", 1000)
+  local ok, e = pcall(f)
+  debug.sethook()
+  for name, real in pairs(saved) do string[name] = real end
+  if not ok then error(e, 0) end
+  assert(not bad, "a pattern that backtracks on a long string: " .. tostring(bad))
+end
+
 -- Arithmetic -----------------------------------------------------------------
 
 test("basic arithmetic", function()
@@ -279,6 +331,21 @@ a[1:3] = ['x']
   eq(gshow(vm, "s"), "[3, 5]")
   vm = run("a = [1]\nx = a[5]\n")
   eq(vm.error, "line 2: list index out of range")
+end)
+
+test("chained assignment", function()
+  local vm = run("a = b = c = 5\nx = y = [1]\ny.append(2)\nd = {}\nd['k'] = e = (1, 2)\np, q = r = (3, 4)\n"
+    .. "output.A = n = 7\ndef f():\n    u = v = 1\n    v += 1\n    return (u, v)\nz = f()\n")
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "a") .. gshow(vm, "b") .. gshow(vm, "c"), "555")
+  eq(gshow(vm, "x"), "[1, 2]") -- the same list
+  eq(gshow(vm, "d") .. gshow(vm, "e"), "{'k': (1, 2)}(1, 2)")
+  eq(gshow(vm, "p") .. gshow(vm, "q") .. gshow(vm, "r"), "34(3, 4)")
+  eq(vm.outputs.red["virtual:signal-A@normal"], 7)
+  eq(gshow(vm, "n") .. gshow(vm, "z"), "7(1, 2)")
+  -- the value is computed once
+  vm = run("n = 0\ndef f():\n    global n\n    n += 1\n    return n\na = b = f()\n")
+  eq(gshow(vm, "a") .. gshow(vm, "b") .. gshow(vm, "n"), "111")
 end)
 
 test("dicts, sets, tuples", function()
@@ -801,7 +868,7 @@ test("console text box shows the log", function()
   _G.storage, _G.game = nil, nil
 end)
 
-test("review: hangs, recursion and size limits", function()
+test("limits: lists and dicts that hold themselves print and compare", function()
   -- self-referencing containers print and compare without crashing
   local vm = run("a = []\na.append(a)\nprint(a)\nb = a == a\nd = {}\nd['x'] = d\nprint(d)\n")
   eq(vm.status, "halted", vm.error)
@@ -811,8 +878,11 @@ test("review: hangs, recursion and size limits", function()
   vm = run("a = []\na.append(a)\nb = []\nb.append(b)\nc = a == b\n")
   eq(vm.status, "error")
   assert(vm.error:find("nesting depth"), vm.error)
+end)
+
+test("limits: strings, lists and operations that get too big are errors", function()
   -- a Lua error inside a builtin becomes a program error
-  vm = run("x = math.isclose(None, 1)\n")
+  local vm = run("x = math.isclose(None, 1)\n")
   eq(vm.status, "error")
   -- string building is capped and charged
   vm = run('s = "x" * 100000\nt = s + "y"\n')
@@ -827,6 +897,9 @@ test("review: hangs, recursion and size limits", function()
   assert(vm.error:find("too long"), vm.error)
   vm = run('a = [0] * 100000\na.insert(0, 1)\n')
   assert(vm.error:find("too long"), vm.error)
+end)
+
+test("limits: big work costs steps, and one step can't do unbounded work", function()
   -- big work spreads over ticks instead of running in one
   local _, host = run('a = [[i] for i in range(20000)]\nb = [[i] for i in range(20000)]\nc = a == b\nhalt()\n', { budget = 64, ticks = 100000 })
   assert(host.now > 300, "deep compare should cost steps, took " .. host.now .. " ticks")
@@ -834,10 +907,13 @@ test("review: hangs, recursion and size limits", function()
   assert(host.now > 100, "str() of a big list should cost steps, took " .. host.now .. " ticks")
   -- one step can't do unbounded work
   -- (rows shared, so the lists hold little memory but compare 300,000 elements)
-  vm = run('r = [0] * 1000\ns = [0] * 1000\na = [r] * 300\nb = [s] * 300\nc = a == b\n', { ticks = 200000 })
+  local vm = run('r = [0] * 1000\ns = [0] * 1000\na = [r] * 300\nb = [s] * 300\nc = a == b\n', { ticks = 200000 })
   assert(vm.error and vm.error:find("operation too large"), tostring(vm.error))
+end)
+
+test("limits: long str() output, errors and console lines are cut", function()
   -- str() output is capped
-  vm = run('s = str(list(range(50000)))\nn = len(s)\n', { ticks = 100000 })
+  local vm = run('s = str(list(range(50000)))\nn = len(s)\n', { ticks = 100000 })
   eq(var(vm, "n"), 100003)
   -- long error messages are cut
   vm = run('d = {}\nx = d["k" * 3000]\n')
@@ -845,31 +921,46 @@ test("review: hangs, recursion and size limits", function()
   -- console lines are cut
   vm = run('print("x" * 5000)\n')
   eq(#vm.log[1], vm_mod.MAX_LINE + 3)
+end)
+
+test("limits: deeply nested source is a compile error", function()
   -- deeply nested source is a compile error
   assert(compile_err("x = " .. string.rep("(", 500) .. "1" .. string.rep(")", 500) .. "\n"):find("nested too deeply"))
   assert(compile_err("x = " .. string.rep("-", 500) .. "1\n"):find("nested too deeply"))
 end)
 
-test("review: semantics", function()
+test("dict.get and setdefault with a default", function()
   eq(show('{"a": 1}.get("x", False)'), "False")
   eq(show('{"a": 1}.get("x")'), "None")
   local vm = run('d = {}\nr = d.setdefault("y", False)\n')
   eq(gshow(vm, "d"), "{'y': False}")
+end)
+
+test("functions: parameter defaults see top-level names, not the caller's", function()
   -- defaults see top-level names, not the caller's locals
-  vm = run("y = 1\ndef f(x=y):\n    return x\ndef g():\n    y = 99\n    return f()\nr = g()\n")
+  local vm = run("y = 1\ndef f(x=y):\n    return x\ndef g():\n    y = 99\n    return f()\nr = g()\n")
   eq(var(vm, "r"), 1)
+end)
+
+test("augmented assignment changes lists, sets and dicts in place", function()
   -- += changes lists / sets / dicts in place
-  vm = run("a = [1]\nb = a\na += [2]\na += (3,)\ns = {1}\nt = s\ns |= {2}\nd = {'k': 1}\ne = d\nd |= {'j': 2}\nn = 5\nm = n\nn += 1\n")
+  local vm = run("a = [1]\nb = a\na += [2]\na += (3,)\ns = {1}\nt = s\ns |= {2}\nd = {'k': 1}\ne = d\nd |= {'j': 2}\nn = 5\nm = n\nn += 1\n")
   eq(gshow(vm, "b"), "[1, 2, 3]")
   eq(gshow(vm, "t"), "{1, 2}")
   eq(gshow(vm, "e"), "{'k': 1, 'j': 2}")
   eq(var(vm, "m"), 5)
   vm = run("a = [[1]]\na[0] += [2]\n")
   eq(gshow(vm, "a"), "[[1, 2]]")
+end)
+
+test("strings: escapes", function()
   -- escapes
   eq(expr_val([["a\qb"]]), "a\\qb")
   eq(expr_val([["\x41\r"]]), "A\r")
   eq(show([["x\ry"]]), [['x\ry']])
+end)
+
+test("math edge cases, and comparing sets", function()
   -- math edge cases
   eq(expr_val("math.gcd(-2147483648, 0)"), -2147483648)
   local e = run('x = math.isnan("abc")\n')
@@ -880,8 +971,11 @@ test("review: semantics", function()
   eq(show("{1, 2} < {1, 2, 3}"), "True")
   eq(show("{1, 2} < {1, 2}"), "False")
   eq(show("{1, 2, 3} > {1}"), "True")
+end)
+
+test("print: end= and sep=", function()
   -- print end= and sep=
-  vm = run('print("a", end="")\nprint("b", "c", sep="-")\nprint("x", end="!\\n")\nprint("y")\n')
+  local vm = run('print("a", end="")\nprint("b", "c", sep="-")\nprint("x", end="!\\n")\nprint("y")\n')
   eq(vm.log[1], "\2[0] ab-c")
   eq(vm.log[2], "\2[0] x!")
   eq(vm.log[3], "\2[0] y")
@@ -1183,12 +1277,7 @@ test("editor auto-indent, tabs and smart backspace", function()
   eq(t, "x:\n  y")
 end)
 
-test("1.2.1 review fixes", function()
-  local function lines(vm)
-    local l = {}
-    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^\2%[%d+%] ", "")) end
-    return table.concat(l, "\n")
-  end
+test("wait_until: the timeout holds while f() is blocked, nested or saved", function()
   -- wait_until's timeout holds while f() is blocked in another wait or runs past the budget
   local vm = run("def p():\n    wait_gt('signal-A', 0)\n    return True\nprint(wait_until(p, timeout=3), tick())\nprint('after')")
   eq(vm.status, "halted", vm.error)
@@ -1206,15 +1295,6 @@ test("1.2.1 review fixes", function()
   local prog = assert(compiler.compile("def p():\n    wait(100)\n    return 1\nprint(wait_until(p, timeout=7), tick())", resolve))
   local host = make_host()
   local v = vm_mod.new(prog)
-  local function deepcopy(x, seen)
-    if type(x) ~= "table" then return x end
-    seen = seen or {}
-    if seen[x] then return seen[x] end
-    local r = {}
-    seen[x] = r
-    for k, val in pairs(x) do r[deepcopy(k, seen)] = deepcopy(val, seen) end
-    return r
-  end
   for t = 0, 20 do
     host.now = t
     vm_mod.wake(v, t, host, 50)
@@ -1222,15 +1302,19 @@ test("1.2.1 review fixes", function()
     v = deepcopy(v)
   end
   eq(lines(v), "None 7")
+end)
 
+test("waits: timeout=0 checks once without waiting", function()
   -- timeout=0 checks once without yielding, for every wait
   eq(lines(run("print(wait_change(timeout=0), tick())")), "None 0")
   eq(lines(run("print(wait_signal('signal-A', timeout=0), wait_until(lambda: 0, timeout=0), tick())")), "None None 0")
   eq(lines(run("print(wait_gt('signal-A', 5, timeout=0))", { inputs = { red = { ["virtual:signal-A"] = 9 } } })),
     "('signal-A', 9)")
+end)
 
+test("wait_any: a trailing wire, and lists of names", function()
   -- wait_any takes a trailing wire like the other waits
-  vm = run("print(wait_any('signal-A', 'signal-B', input.red, timeout=2))\nprint(wait_any('signal-A', input.green))",
+  local vm = run("print(wait_any('signal-A', 'signal-B', input.red, timeout=2))\nprint(wait_any('signal-A', input.green))",
     { inputs = { green = { ["virtual:signal-A"] = 5 } } })
   eq(lines(vm), "None\n('signal-A', 5)")
   -- wait_any takes a list or tuple of names too, alone or mixed with names, and with a wire
@@ -1248,33 +1332,41 @@ test("1.2.1 review fixes", function()
   assert(vm.error and vm.error:find("empty list"), tostring(vm.error))
   vm = run("wait_any(['signal-A', 5])")
   assert(vm.error and vm.error:find("signal names are strings"), tostring(vm.error))
+end)
 
+test("lambdas: a local that had no value yet says why", function()
   -- a lambda reading a def local that had no value when it was made says why
-  vm = run("def g():\n    f = lambda n: f(n - 1)\n    return f(3)\ng()")
+  local vm = run("def g():\n    f = lambda n: f(n - 1)\n    return f(3)\ng()")
   eq(vm.status, "error")
   assert(vm.error:find("had no value yet when this lambda was made"), vm.error)
+end)
 
+test("describe_wait: uses the namer it is given", function()
   -- describe_wait uses the namer it is given
-  prog = assert(compiler.compile("wait_gt('signal-A', 3)", resolve))
-  v = vm_mod.new(prog)
+  local prog = assert(compiler.compile("wait_gt('signal-A', 3)", resolve))
+  local v = vm_mod.new(prog)
   vm_mod.run(v, make_host(), 100)
   eq(vm_mod.describe_wait(v.wait, function() return "A!" end), "A! > 3")
   eq(vm_mod.describe_wait(v.wait), "signal-A > 3")
+end)
 
+test("waits: an error while checking a wait stops the program", function()
   -- an error raised while checking a wait stops the program with its message
-  prog = assert(compiler.compile("x = 1\nwait_change()", resolve))
-  v = vm_mod.new(prog)
-  host = make_host()
+  local prog = assert(compiler.compile("x = 1\nwait_change()", resolve))
+  local v = vm_mod.new(prog)
+  local host = make_host()
   vm_mod.run(v, host, 100)
   host.read_all = function() error({ vm_error = "boom" }, 0) end
   vm_mod.wake(v, 1, host, 100)
   eq(v.status, "error")
   eq(v.error, "line 2: boom")
+end)
 
+test("wait_change: checks of big wires are paid from the tick budget", function()
   -- wait_change pays for big wires out of the tick budget: checks get rarer, never free
-  prog = assert(compiler.compile("print(wait_change(), tick())", resolve))
-  v = vm_mod.new(prog)
-  host = make_host()
+  local prog = assert(compiler.compile("print(wait_change(), tick())", resolve))
+  local v = vm_mod.new(prog)
+  local host = make_host()
   for i = 1, 400 do host.red["item:x" .. i] = i end
   local reads = 0
   local read_all = host.read_all
@@ -1482,29 +1574,41 @@ test("random", function()
   eq(distinct, 200) -- neighbouring large seeds give different streams
 end)
 
-test("1.3.0 review fixes", function()
-  local function lines(vm)
-    local l = {}
-    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^\2%[%d+%] ", "")) end
-    return table.concat(l, "\n")
-  end
+test("wildcard signals can't be read or written", function()
   -- wildcards can't be read or written, only waited on
   assert(run("x = input[ANY_SIGNAL]").error:find("wildcard"))
   assert(run("output[EVERY_SIGNAL] = 1").error:find("wildcard"))
   assert(compile_err("x = input['signal-each']"):find("wildcard")) -- a literal name: at compile time
+end)
+
+test("help(repr) is its own entry", function()
   -- help(repr) is its own entry, not str's
   local h = lines(run("help(repr)"))
   assert(h:find("repr%(\"hi\"%)"), h)
   assert(not h:find("methods: upper"), h)
+end)
+
+test("import math and import random are allowed", function()
   -- import math / import random: allowed, and do nothing (they are always available)
   eq(run("import math, random\nx = math.floor(2.5) + random.randint(1, 1)\n").status, "halted")
+end)
+
+test("steps are counted per run when a VM runs over several ticks", function()
   -- a VM run over several ticks reuses its ctx and still counts cost per run
   local prog = assert(compiler.compile("while True:\n    x = sorted(range(400))\n", resolve))
   local v = vm_mod.new(prog)
   local hst = make_host()
-  local n1 = vm_mod.run(v, hst, 50)
-  local n2 = vm_mod.run(v, hst, 50)
-  assert(n1 >= 50 and n2 >= 0, n1 .. " " .. n2)
+  local costs, total = {}, 0
+  for _ = 1, 100 do
+    local n = vm_mod.run(v, hst, 50)
+    total = total + n
+    if n > 100 then costs[#costs + 1] = n end -- (others only paid off debt, or jumped back)
+  end
+  assert(#costs >= 5, #costs)
+  for i = 2, #costs do -- each sorted() costs the same: earlier ones aren't counted again
+    assert(costs[i] <= costs[1] + 5, "sort " .. i .. " cost " .. costs[i] .. ", the first " .. costs[1])
+  end
+  assert(total <= 100 * 50 + costs[1], "over the budget: " .. total)
 end)
 
 test("pause and resume", function()
@@ -1722,7 +1826,7 @@ test("event handlers: end of program, unhook(), halt() and errors", function()
   -- handler errors and arity errors stop the program, with the line
   vm = run("x = 0\non_gt('signal-A', 0, lambda: 1 // x)\nwait(10)", { on_tick = setter({ [2] = 1 }) })
   eq(vm.status, "error")
-  assert(vm.error:find("^line 2 in <lambda>%(%)") or vm.error:find("^line 2"), vm.error)
+  eq(vm.error, "line 2 in <lambda>(): division by zero")
   vm = run("on_gt('signal-A', 0, lambda x: x)\nwait(10)", { on_tick = setter({ [2] = 1 }) })
   eq(vm.status, "error")
   assert(vm.error:find("^line 1: on_gt%(%)'s handler <lambda>%(%) takes 1 argument%(s%), but on_gt%(%) passes 2"), vm.error)
@@ -1868,18 +1972,16 @@ test("bare letters and digits name virtual signals", function()
   eq(table.concat(seen, ""), "011100011") -- on below 25 (t1, t7), off above 50 (t4)
 end)
 
-test("event handlers: review fixes", function()
-  local function plain(vm)
-    local l = {}
-    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^\2%[%d+%] ", "")) end
-    return table.concat(l, "|")
-  end
+test("event handlers: programs that use unhook, off or on_* as their own names", function()
   -- 1.1.0 programs that use off, unhook / on_* as their own names still compile and run
   eq(plain(run("unhook = 0\nprint(unhook)")), "0")
   eq(plain(run("off = 1\nprint(off)")), "1") -- off is an ordinary name again
   eq(plain(run("def on_change(x):\n    return x * 2\nprint(on_change(2))")), "4")
   eq(plain(run("def f(unhook, on_gt):\n    return unhook + on_gt\nprint(f(1, 2), (lambda unhook: unhook)(3))")), "3 3")
   eq(plain(run("def g():\n    unhook = 5\n    return unhook\nprint(g())")), "5")
+end)
+
+test("event handlers: debt is paid once per tick", function()
   -- debt is paid once per tick while handlers are installed and the main program runs
   local vm = vm_mod.new(assert(compiler.compile("on_gt('signal-A', 0, print)\nx = 0\nwhile True:\n    x += 1", resolve)))
   local h = make_host()
@@ -1889,9 +1991,12 @@ test("event handlers: review fixes", function()
   vm_mod.wake(vm, 1, h, 30)
   vm_mod.run(vm, h, 30)
   eq(vm.debt, 70)
+end)
+
+test("event handlers: on_power fires again after a blackout", function()
   -- on_power fires again after a full blackout (no_power: the processor doesn't run)
-  vm = vm_mod.new(assert(compiler.compile("on_power(lambda: print('power', tick()))\nwait(100)", resolve)))
-  h = make_host()
+  local vm = vm_mod.new(assert(compiler.compile("on_power(lambda: print('power', tick()))\nwait(100)", resolve)))
+  local h = make_host()
   for t = 0, 10 do
     h.now = t
     if t >= 3 and t <= 5 then
@@ -1902,14 +2007,20 @@ test("event handlers: review fixes", function()
     end
   end
   eq(plain(vm), "power 6") -- not at install, only when power comes back
+end)
+
+test("event handlers: builtins without parameters work as handlers", function()
   -- builtins without parameters work as handlers
-  vm = run("print('x')\non_gt('signal-A', 0, cls)\non_gt('signal-A', 0, tick)\nwait(5)\nhalt()",
+  local vm = run("print('x')\non_gt('signal-A', 0, cls)\non_gt('signal-A', 0, tick)\nwait(5)\nhalt()",
     { on_tick = function(t, hh) if t == 2 then hh.red["virtual:signal-A"] = 1 end end })
   eq(vm.status, "halted", vm.error)
   eq(#vm.log, 0)
+end)
+
+test("event handlers: unhook() in the console acts on the running program", function()
   -- unhook() in the console acts on the running program; a program at its end then finishes
-  vm = vm_mod.new(assert(compiler.compile("h = on_change(print)", resolve)))
-  h = make_host()
+  local vm = vm_mod.new(assert(compiler.compile("h = on_change(print)", resolve)))
+  local h = make_host()
   vm_mod.run(vm, h, 100)
   eq(vm.status, "waiting")
   local c = vm_mod.new(assert(compiler.compile("print(unhook(1), unhook(1))", resolve)))
@@ -1918,8 +2029,11 @@ test("event handlers: review fixes", function()
   eq(c.log[1], "\2[0] True False")
   vm_mod.wake(vm, 1, h, 32)
   eq(vm.status, "halted")
+end)
+
+test("\"A\" and \"signal-A\" name the same signal in set, reads and waits", function()
   -- "A" and "signal-A" name the same signal for set, reads and waits
-  vm = run("output.set('A', 1)\noutput.red.set('signal-B', 2)\nprint(output['signal-A'], output['B'], input['A'], "
+  local vm = run("output.set('A', 1)\noutput.red.set('signal-B', 2)\nprint(output['signal-A'], output['B'], input['A'], "
     .. "input.red['signal-A'], wait_gt('A', 0), wait_gt('signal-A', 0))", { inputs = { red = { ["virtual:signal-A"] = 7 } } })
   eq(plain(vm), "1 2 7 7 ('signal-A', 7) ('signal-A', 7)")
 end)
@@ -1941,38 +2055,48 @@ test("event handlers: an extra parameter gets the handle", function()
   assert(vm.status == "error" and vm.error:find("passes 2 argument%(s%) %(3 with the handle%)"), vm.error)
 end)
 
-test("1.2.0 review: limits, costs and nits", function()
-  local function plain(vm)
-    local l = {}
-    for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^\2%[%d+%] ", "")) end
-    return table.concat(l, "|")
-  end
+test("limits: str.format is capped like f-strings", function()
   -- str.format is capped like f-strings
   local vm = run("x = ('{0}' * 30000).format('a' * 1000)")
   eq(vm.status, "error")
   assert(vm.error:find("string too large"), vm.error)
   eq(plain(run("print(len('{}-{}'.format('ab', 'c')), '{{}}'.format())")), "4 {}")
+end)
+
+test("repeating an empty sequence a huge number of times returns at once", function()
   -- repeating an empty sequence a huge number of times returns at once
-  local t0 = os.clock()
-  eq(plain(run("print(len('' * 2**30), len([] * 2**30), len(() * 2**30))\nx = []\nx *= 2**30\nprint(x)")), "0 0 0|[]")
-  assert(os.clock() - t0 < 0.1, "took " .. (os.clock() - t0))
+  bounded(1000000, function()
+    eq(plain(run("print(len('' * 2**30), len([] * 2**30), len(() * 2**30))\nx = []\nx *= 2**30\nprint(x)")), "0 0 0|[]")
+  end)
+end)
+
+test("sum() over lists costs steps for the copying", function()
   -- sum() over lists charges for the copying, like +
   local prog = assert(compiler.compile("x = sum([[0] * 400 for i in range(50)], [])\nprint(len(x))", resolve))
-  vm = vm_mod.new(prog)
+  local vm = vm_mod.new(prog)
   local ticks = 0
   local h = make_host()
   while vm.status == "running" and ticks < 1000 do vm_mod.run(vm, h, 100); ticks = ticks + 1 end
   eq(vm.log[1], "\2[0] 20000")
   assert(ticks > 50, "sum ran in " .. ticks .. " ticks")
+end)
+
+test("round with a huge ndigits, the order of dict(**kw), and methods without arguments", function()
   -- round with a huge ndigits, dict(**kw) order, no-argument methods
   eq(plain(run("print(round(1.5, 400), round(123, -400), round(2.5, 10**6), round(-1.5, -400))")), "1.5 0 2.5 -0.0")
   eq(plain(run("print(dict(b=1, a=2, c=3))")), "{'b': 1, 'a': 2, 'c': 3}")
-  vm = run("x = ' a '.strip(1)")
+  local vm = run("x = ' a '.strip(1)")
   assert(vm.status == "error" and vm.error:find("strip() needs a string, not int", 1, true), vm.error)
   vm = run("x = {}.keys(1)")
   eq(vm.status, "error")
+end)
+
+test("a global named unhook is the builtin until it is assigned", function()
   -- a global named unhook is the builtin until it is assigned
   eq(plain(run("print(unhook(5))\nunhook = 3\nprint(unhook)")), "False|3")
+end)
+
+test("library: merged names stay within 40 characters", function()
   -- library merges keep names within 40 characters
   local library = require("script.library")
   local saved = storage
@@ -2048,14 +2172,14 @@ test("example: train loader", function()
   eq(next(outs.green), nil)
 end)
 
-test("1.2.1 review: no quadratic text patterns", function()
+test("text: trimming and long runs of spaces take linear time", function()
   local text = require("script.text")
   eq(text.trim("  a b \t\n"), "a b")
   eq(text.trim(" \t "), "")
   eq(text.rtrim("a  \n"), "a")
   eq(text.rtrim(""), "")
   -- a long run of spaces inside the string used to take quadratic time (seconds at 20,000)
-  local t0 = os.clock()
+  bounded(20000000, function()
   local vm = run('s = "x" + " " * 99996 + "x"\nn = len(s.strip())\nm = len((" " + s + " ").strip())\n',
     { ticks = 100000 })
   eq(var(vm, "n"), 99998, vm.error)
@@ -2071,10 +2195,10 @@ test("1.2.1 review: no quadratic text patterns", function()
   assert(p, "f-string with spaces should compile")
   vm = run('x = 1\ny = f"{x = }"\n')
   eq(var(vm, "y"), "x = 1")
-  assert(os.clock() - t0 < 2, "trimming took " .. (os.clock() - t0) .. " s")
+  end)
 end)
 
-test("1.2.1 review: program size limits", function()
+test("limits: program size", function()
   local _, e = compiler.compile(string.rep("x = 1\n", 12000), resolve)
   assert(e and e:find("program too long"), tostring(e))
   _, e = compiler.compile(string.rep("\n", 5000) .. "x = 1", resolve)
@@ -2082,7 +2206,7 @@ test("1.2.1 review: program size limits", function()
   assert(compiler.compile(string.rep("\n", 4998) .. "x = 1", resolve), "4999 lines compile")
 end)
 
-test("1.2.1 review: console stamps can't be forged", function()
+test("console: stamps can't be forged, and internal builtins stay internal", function()
   -- the lines after a newline in end= are the program's text: no stamp marker at their start
   local vm = run('print("a", end="\\n\\x02[999999999999999999999999999999] x\\n\\x01head")\n'
     .. 'print("", end="")\nprint("\\x02[5] y")\n')
@@ -2110,7 +2234,7 @@ test("1.2.1 review: console stamps can't be forged", function()
   assert(compiler.compile('def _join(a):\n    return a\nprint(_join(1))\n', resolve), "_join is an ordinary name")
 end)
 
-test("1.2.1 review: sorting is correct and its work is counted", function()
+test("sorting is correct and its work is counted", function()
   -- the C fast paths give the same result as the merge sort
   local items = {}
   local seed = 12345
@@ -2150,7 +2274,7 @@ test("1.2.1 review: sorting is correct and its work is counted", function()
   eq(var(vm, "m"), 2)
 end)
 
-test("1.2.1 review: memory limit", function()
+test("limits: memory", function()
   local vm = run("a = []\nwhile True:\n    a.append([0] * 99999)\n", { ticks = 100000, budget = 1000 })
   assert(vm.error and vm.error:find("out of memory"), tostring(vm.error))
   -- shared objects are counted once
@@ -2160,7 +2284,7 @@ test("1.2.1 review: memory limit", function()
   assert(vm.mem and vm.mem < vm_mod.MAX_MEMORY, tostring(vm.mem))
 end)
 
-test("1.2.1 review: library names can't hold rich text", function()
+test("library: names can't hold rich text", function()
   local lib = require("script.library")
   local name, e = lib.clean_name("loader [img=item/coal]")
   eq(name, nil)
@@ -2169,12 +2293,6 @@ test("1.2.1 review: library names can't hold rich text", function()
 end)
 
 -- References (ref(), spec 5.3) -------------------------------------------------
-
-local function plain_log(vm)
-  local l = {}
-  for _, line in ipairs(vm.log) do l[#l + 1] = (line:gsub("^\2%[%d+%] ", "")) end
-  return table.concat(l, "|")
-end
 
 -- Quality: w.quality(...) and quality_of() --------------------------------------
 
@@ -2501,9 +2619,9 @@ test("quality: errors, compile-time checks and quality_of()", function()
   vm = run('x = quality_of(5)')
   assert(vm.error:find("takes a signal name"), vm.error)
   -- older programs that use quality_of as their own name keep working
-  eq(plain_log(run("quality_of = 3\nprint(quality_of)")), "3")
-  eq(plain_log(run("def quality_of(s):\n    return 'mine'\nprint(quality_of('iron-plate@rare'))")), "mine")
-  eq(plain_log(run("def f(quality_of):\n    return quality_of + 1\nprint(f(1))")), "2")
+  eq(plain(run("quality_of = 3\nprint(quality_of)")), "3")
+  eq(plain(run("def quality_of(s):\n    return 'mine'\nprint(quality_of('iron-plate@rare'))")), "mine")
+  eq(plain(run("def f(quality_of):\n    return quality_of + 1\nprint(f(1))")), "2")
   -- and a quality method name on other values is only checked when it is a wire
   assert(compiler.compile('x = input.quality("rare")', resolve))
 end)
@@ -2537,7 +2655,7 @@ test("ref: signal references read live and act like numbers", function()
   eq(var(vm, "f"), 0)
   eq(var(vm, "g"), "xxxxxxx")
   eq(var(vm, "h"), 80)
-  eq(plain_log(vm), "3 {'signal-B': 7}")
+  eq(plain(vm), "3 {'signal-B': 7}")
 end)
 
 test("ref: slice bounds and method arguments take a reference's value", function()
@@ -2686,7 +2804,7 @@ test("ref: waits and handlers watch references", function()
       if t == 9 then h.red["virtual:signal-E"] = 4 end
     end })
   eq(vm.status, "halted", vm.error)
-  eq(plain_log(vm), "gt signal-A 9 2|change [('signal-A', 1)] 2|('signal-B', 2) 4|change [('signal-C', 1)] 6|"
+  eq(plain(vm), "gt signal-A 9 2|change [('signal-A', 1)] 2|('signal-B', 2) 4|change [('signal-C', 1)] 6|"
     .. "('signal-C', 1) 7|('signal-E', 4) 9|None")
   -- signals on different wires, and output references, are errors
   local function err(src)
@@ -2744,7 +2862,7 @@ test("ref: references survive save/load and count for memory", function()
     vm_mod.wake(restored, t, host)
     if restored.status == "running" then vm_mod.run(restored, host, 100) end
   end
-  eq(plain_log(restored), "end of program, waiting for events|hit 3")
+  eq(plain(restored), "end of program, waiting for events|hit 3")
   -- a reference counts as one item, however many signals its wire has
   vm = run("a = [ref(input.red.A)] * 1000\nb = [ref(input)] * 1000\nc = [ref(input.red[str('A')]) for i in range(1000)]\n")
   eq(vm.status, "halted", vm.error)
@@ -2775,10 +2893,59 @@ test("ref: help", function()
   assert(table.concat(vm.log, "\n"):find("A live reference"))
 end)
 
-test("ref: existing programs compile to the same bytecode", function()
-  -- the waits and attribute changes only add code paths for references
+test("bytecode: programs from before ref() compile to the bytecode they always had", function()
+  -- Saved programs keep their state over a mod update only when their bytecode is the same.
+  -- This is the bytecode of 1.3.0. If it has to change, running programs restart: say so in
+  -- the changelog.
   local prog = assert(compiler.compile("on_lt(input.red.A, 5, lambda: 0)\nwait_gt('B', 1, input.green)\n"
-    .. "wait_any('A', 'B', wire=input.red)\nx = input.red['A']\noutput.A = 1\n", resolve))
+    .. "wait_any('A', 'B', wire=input.red)\nx = input.red['A']\noutput.A = 1\nx += len([1, 'a'])\n"
+    .. "if x > 2:\n    print(x)\n", resolve))
+  local out = {}
+  for i, ins in ipairs(prog.code) do
+    local words = {}
+    for j = 1, 6 do
+      if ins[j] ~= nil then words[#words + 1] = tostring(ins[j]) end
+    end
+    out[i] = table.concat(words, " ")
+  end
+  eq(table.concat(out, "\n"), [[
+PUSH virtual:signal-A
+PUSH 5
+MKFUNC 1 0
+ON_EV lt red
+POP
+PUSH B
+PUSH 1
+PUSH_NONE
+WAIT_EV gt green
+POP
+PUSH A
+PUSH B
+PUSH_NONE
+WAIT_EV any red 2
+POP
+READ red 1
+STORE_G 1
+PUSH 1
+WRITE 1 both
+LOAD_G 1
+PUSH 1
+PUSH a
+BUILD_LIST 2
+CALL len 1
+BIN_I +
+STORE_G 1
+LOAD_G 1
+PUSH 2
+CMP >
+JZ 34
+LOAD_G 1
+CALL print 1
+POP
+HALT
+PUSH 0
+RET]])
+  -- the waits and attribute changes only add code paths for references
   for _, ins in ipairs(prog.code) do
     assert(ins[1] ~= "SREF" and ins[1] ~= "GETATTR" and ins[1] ~= "SETATTR" and ins[3] ~= "dyn", ins[1])
   end
@@ -3245,6 +3412,44 @@ test("library: a processor keeps the imported text it carries", function()
     -- a blueprint without a text it needs still takes it from the library
     local p5 = h.build({ player_index = 2, tags = { macroprocessor_source = "import shared.util\n" } })
     eq(h.imported(p5, "shared.util"), "def g():\n    return 'saved, not deployed'\n")
+  end)
+end)
+
+test("library: Save on a loaded program saves it, and changes no processor", function()
+  with_control(function(h)
+    local lib, api = h.lib, h.api()
+    local a, b = h.player(1), h.player(2)
+    lib.save(lib.shared(1), "u", "x = 1\n", "P1", 0)
+    lib.save(lib.private(1), "u", "mine = 1\n", "P1", 0)
+    local user = h.build({ player_index = 1 })
+    api.set_source(user.entity.unit_number, "import shared.u\nprint(shared.u.x)\nwait(100)\n", 1)
+    local p = h.build({ player_index = 1, tags = { macroprocessor_source = LOOP } })
+    local vm, user_vm = p.vm, user.vm
+    -- text that doesn't compile can be saved (only Save and deploy checks it)
+    a.text, a.cur, a.cur_shared = "x = (\n", "u", true
+    h.tick(77)
+    h.click(a, "lib_save", p)
+    eq(a.msg[1], "macroprocessor.lib-saved")
+    eq(a.msg[2], "u")
+    eq(lib.get(lib.shared(1), "u").source, "x = (\n")
+    eq(lib.get(lib.private(1), "u").source, "mine = 1\n", "the other section's program of that name is left alone")
+    eq(p.lib_name, "u")
+    eq(p.lib_private, nil)
+    assert(p.vm == vm and user.vm == user_vm, "saving restarts nothing")
+    eq(h.imported(user, "shared.u"), "x = 1\n")
+    -- a player's own program
+    a.text, a.cur, a.cur_shared = "mine = 2\n", "u", false
+    h.click(a, "lib_save", p)
+    eq(lib.get(lib.private(1), "u").source, "mine = 2\n")
+    eq(p.lib_private, true)
+    eq(p.lib_owner, 1)
+    -- nothing loaded, or a program that is gone: it asks for a name instead
+    for _, name in ipairs({ false, "gone" }) do
+      b.text, b.cur, b.cur_shared = "y = 1\n", name or nil, true
+      h.click(b, "lib_save", p)
+      eq(b.msg[1], "macroprocessor.lib-name-prompt")
+    end
+    eq(lib.get(lib.shared(1), "gone"), nil)
   end)
 end)
 
@@ -4683,6 +4888,24 @@ test("editor: a long Library note or program name can't widen the centre column"
   end)
 end)
 
+test("editor: setting another text shows it and clears the breakpoints (paste)", function()
+  with_gui(function(gui, player, find)
+    game.get_player = function() return player end
+    local entity = { valid = true, unit_number = 5, get_signals = function() end, status = 1,
+      force = { index = 1 }, surface = {}, position = { x = 0, y = 0 } }
+    local proc = { entity = entity, source = "a = 1\nb = 2\n", breakpoints = { [2] = true } }
+    storage.processors[5] = proc
+    gui.open(player, 5, proc)
+    eq(find("mp_code").text, "a = 1\nb = 2\n")
+    gui.set_source_text(player, "a = 1\nb = 2\n")
+    eq(proc.breakpoints[2], true) -- the same text keeps them
+    gui.set_source_text(player, "c = 3\n")
+    eq(find("mp_code").text, "c = 3\n")
+    eq(gui.source_text(player), "c = 3\n")
+    eq(proc.breakpoints, nil)
+  end)
+end)
+
 test("editor: opens and refreshes for every state a program can be in", function()
   with_gui(function(gui, player, find)
     local function proc_with(src, ticks, setup)
@@ -5261,6 +5484,32 @@ local function read_file(path)
   f:close()
   return s
 end
+
+test("in-game board: the programs that need no wires pass", function()
+  for _, name in ipairs({ "01_values", "02_", "03_builtins", "09_imports", "12_" }) do
+    local path
+    for _, p in ipairs(py_files("tests/ingame")) do
+      if p:find("/" .. name, 1, true) then path = p end
+    end
+    assert(path, name)
+    local lib = {}
+    for _, p in ipairs(py_files("tests/ingame/lib")) do lib[p:match("([^/]+)%.py$")] = read_file(p) end
+    local prog = assert(compiler.compile(read_file(path), resolve, { modules = function(n) return lib[n] end,
+      quality_level = function(q) return QUALITY_LEVELS[q] end }))
+    local vm, host = vm_mod.new(prog), make_host()
+    for t = 0, 5000 do
+      host.now = t
+      vm_mod.wake(vm, t, host)
+      if vm.status == "running" then vm_mod.run(vm, host, 1000) end
+      if vm.status == "halted" or vm.status == "error" then break end
+    end
+    local said = path .. ": " .. tostring(vm.error) .. "\n" .. lines(vm)
+    eq(vm.status, "halted", said)
+    eq(vm.outputs.red["virtual:signal-green@normal"], 1, said)
+    eq(vm.outputs.red["virtual:signal-red@normal"], nil, said)
+    assert(("\n" .. lines(vm)):find("\nPASS"), said)
+  end
+end)
 
 test("in-game board and examples: every program compiles", function()
   local tests = {}
