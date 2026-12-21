@@ -20,9 +20,8 @@ from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-SIGNAL_FONT = os.environ.get(
-    "FACTORIO_SIGNAL_FONT",
-    "C:/Program Files (x86)/Steam/steamapps/common/Factorio/data/core/fonts/DejaVuSans-Bold.ttf")
+# DejaVuSans-Bold.ttf, from data/core/fonts/ in the Factorio install
+SIGNAL_FONT = os.environ.get("FACTORIO_SIGNAL_FONT")
 SIGNAL_CHARS = {"run": "\u25B6", "stop": "\u25A0", "reset": "\u21BB"}  # ▶ ■ ↻ (pause is drawn: ❚❚)
 SIGNAL_GLYPH_SIZE = {"run": 28, "stop": 22, "reset": 30}  # ink extent in 64 px units
 SIGNAL_FACE = (44, 112, 52)  # PCB green, as the body tint
@@ -46,6 +45,8 @@ def _signal_glyph(kind, S):
     if kind == "pause":
         return _pause_glyph(S)
     from PIL import ImageFont
+    if not SIGNAL_FONT:
+        sys.exit("set FACTORIO_SIGNAL_FONT to data/core/fonts/DejaVuSans-Bold.ttf in the Factorio install")
     font = ImageFont.truetype(SIGNAL_FONT, 50 * S)
     tmp = Image.new("L", (100 * S, 100 * S), 0)
     ImageDraw.Draw(tmp).text((10 * S, 10 * S), SIGNAL_CHARS[kind], font=font, fill=255)

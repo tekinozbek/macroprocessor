@@ -4,7 +4,7 @@ The Macroprocessor entity art is a Blender model, built and rendered headless fr
 (Blender 5.3, Cycles; an NVIDIA GPU is used through OptiX if present).
 
     blender -b --factory-startup -P blender/build_and_render.py -- --samples 256
-    python blender/compose.py --install
+    python blender/compose.py --factorio <Factorio install folder> --install
 
 - `build_and_render.py` builds the model (saved as `macroprocessor.blend`) and renders it at
   Factorio's angle (orthographic, 45 degrees, 1 Blender unit = 1 tile, 128 px/tile) for N, E, S, W:

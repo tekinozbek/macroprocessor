@@ -1344,20 +1344,20 @@ test("program library", function()
   local saved_storage = storage
   storage = {}
   local lib = require("script.library")
-  assert(lib.save(lib.shared(1), "  Belt counter ", "x = 1", "tekin", 10))
+  assert(lib.save(lib.shared(1), "  Belt counter ", "x = 1", "P1", 10))
   assert(lib.save(lib.shared(1), "alarm", "y = 2", "sam", 11))
   assert(lib.save(lib.shared(1), "Zeta", "z = 3", "sam", 12))
   assert(lib.save(lib.shared(2), "alarm", "other force", "kim", 13))
   eq(table.concat(lib.names(lib.shared(1)), ","), "alarm,Belt counter,Zeta")
   eq(lib.get(lib.shared(1), "Belt counter").source, "x = 1")
-  eq(lib.get(lib.shared(1), "Belt counter").by, "tekin")
+  eq(lib.get(lib.shared(1), "Belt counter").by, "P1")
   eq(lib.get(lib.shared(2), "alarm").source, "other force") -- forces don't see each other's programs
   local ok, e = lib.save(lib.shared(1), "   ", "x")
   eq(not ok and e[1], "macroprocessor.lib-err-no-name") -- errors are LocalisedStrings
   ok, e = lib.save(lib.shared(1), string.rep("n", 41), "x")
   eq(not ok and e[1], "macroprocessor.lib-err-too-long")
   eq(e[2], 40)
-  assert(lib.save(lib.shared(1), "alarm", "y = 3", "tekin", 20)) -- overwrite (the GUI asks first)
+  assert(lib.save(lib.shared(1), "alarm", "y = 3", "P1", 20)) -- overwrite (the GUI asks first)
   eq(lib.get(lib.shared(1), "alarm").source, "y = 3")
   assert(lib.delete(lib.shared(1), "Zeta"))
   assert(not lib.delete(lib.shared(1), "Zeta"))
@@ -1377,7 +1377,7 @@ test("program library", function()
   eq(#lib.names(lib.shared(2)), 0)
   -- private libraries: per player, apart from the shared one
   local mine, theirs = lib.private(1), lib.private(2)
-  assert(lib.save(mine, "alarm", "private alarm", "tekin", 30))
+  assert(lib.save(mine, "alarm", "private alarm", "P1", 30))
   assert(lib.save(theirs, "solo", "s", "sam", 31))
   eq(lib.get(mine, "alarm").source, "private alarm")
   eq(lib.get(lib.shared(1), "alarm").source, "y = 3") -- same name, different shelf
@@ -1824,7 +1824,7 @@ test("bare letters and digits name virtual signals", function()
   prototypes = saved
   package.loaded["script.signals"] = nil
   assert(prog, err)
-  -- Tekin's program: E turns on below 25 and off above 50
+  -- a two-handler program: E turns on below 25 and off above 50
   local vm = run('on_lt(input.red.A, 25, lambda: output.set("E", 1))\non_gt(input.red.A, 50, lambda: output.set("E", 0))',
     { ticks = 12, on_tick = function(t, h) h.red["virtual:signal-A"] = ({ [0] = 30, 10, 10, 40, 60, 60, 30, 20 })[t] or 20 end })
   eq(vm.status, "waiting", vm.error)
@@ -3108,7 +3108,7 @@ test("debug pane: the owner comes last", function()
   local saved = { game = _G.game, settings = _G.settings, defines = _G.defines, storage = _G.storage }
   local ok, e = pcall(function()
     _G.storage = {}
-    _G.game = { tick = 0, get_player = function(i) return i == 1 and { name = "Tekin" } or nil end }
+    _G.game = { tick = 0, get_player = function(i) return i == 1 and { name = "P1" } or nil end }
     _G.settings = { global = { ["macroprocessor-instructions-per-tick"] = { value = 1000 } } }
     _G.defines = { wire_connector_id = { combinator_input_red = 1, combinator_input_green = 2 } }
     local function pane()
@@ -3126,7 +3126,7 @@ test("debug pane: the owner comes last", function()
     local p = pane()
     gui.render_debug({ index = 1 }, p, proc)
     eq(p.children[#p.children - 1].caption, "Owner")
-    eq(p.children[#p.children].caption, "Tekin")
+    eq(p.children[#p.children].caption, "P1")
     proc.import_owner = nil
     gui.render_debug({ index = 1 }, p, proc)
     eq(p.children[#p.children].caption, "(none yet)")
@@ -4447,7 +4447,7 @@ test("fuzz: every corpus program compiles and runs cleanly", function()
 end)
 
 test("fuzz: mutated programs never raise Lua errors in the compiler or the VM", function()
-  local r = prng(424983)
+  local r = prng(31415926)
   local seen = { compile = 0, error = 0, halted = 0, other = 0 }
   local corpus = { example("backup_power.py"), example("train_loader.py") }
   for _, s in ipairs(FUZZ_CORPUS) do corpus[#corpus + 1] = s end

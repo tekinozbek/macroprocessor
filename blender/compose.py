@@ -1,6 +1,8 @@
 """Turn the Blender renders in blender/out into Factorio sprite sheets, wire points and previews.
 
-  python blender/compose.py [--factorio <install dir>]
+  python blender/compose.py --factorio <install dir> [--install]
+
+The previews put the sprites next to the vanilla combinators, so it needs the Factorio install.
 
 Writes to blender/out/sheets/ (nothing is written into the mod):
   macroprocessor.png          body, 4 frames N E S W (hr, scale 0.5)
@@ -20,8 +22,9 @@ SHEETS = os.path.join(OUT, "sheets")
 PREV = os.path.join(OUT, "preview")
 os.makedirs(SHEETS, exist_ok=True)
 os.makedirs(PREV, exist_ok=True)
-FACTORIO = sys.argv[sys.argv.index("--factorio") + 1] if "--factorio" in sys.argv else \
-    r"C:\Program Files (x86)\Steam\steamapps\common\Factorio"
+if "--factorio" not in sys.argv[:-1]:
+    sys.exit("compose.py needs the Factorio install folder: python blender/compose.py --factorio <install dir>")
+FACTORIO = sys.argv[sys.argv.index("--factorio") + 1]
 VAN = os.path.join(FACTORIO, "data", "base", "graphics", "entity", "combinator")
 
 meta = json.load(open(os.path.join(OUT, "meta.json")))

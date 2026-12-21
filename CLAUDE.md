@@ -10,7 +10,7 @@ A Factorio 2.1 mod: a combinator that runs a small Python-like language.
 2. **Only two remote branches: `experimental` and `main`.** Don't push any other branch to origin.
    Delete any other remote branch that turns up, such as a `claude/...` branch.
 3. **Only change the version for a release.** Leave the version in `info.json` and in the changelog
-   headers alone until a release, and ask Tekin before changing it.
+   headers alone until a release, and ask the user before changing it.
 4. **`changelog.txt` follows [Factorio's changelog format](https://lua-api.factorio.com/latest/auxiliary/changelog-format.html).**
    A line of 99 dashes, then `Version: X.Y.Z` and `Date: YYYY-MM-DD`. Category lines are indented
    2 spaces and end with `:` (e.g. `Features:`, `Changes:`, `Bugfixes:`, `Balancing:`,
@@ -21,13 +21,13 @@ A Factorio 2.1 mod: a combinator that runs a small Python-like language.
 6. **Write in simple, plain English.** Many players are not native English speakers. This covers
    in-game strings, help, docs, the changelog, the README and commit messages. Use short
    sentences and common words, write like a person would, and avoid typical AI phrasing.
-7. **Work only in Tekin's local repo, and push only when Tekin says so.** Do all work on the
-   local `main` or `experimental` branch in `D:\Projects\macroprocessor`, never in a cloud copy
-   of the repo. Commit locally, and don't push to GitHub until Tekin asks.
+7. **Work only in the user's local repo, and push only when the user says so.** Do all work on the
+   local `main` or `experimental` branch, never in a cloud copy of the repo. Commit locally, and
+   don't push to GitHub until the user asks.
 8. **Never break players' existing programs.** An update must not change what a working program
    does or make it fail to compile. For every change, think about what could break: renamed or
    removed builtins, new keywords, changed results or errors, step costs, saved state, blueprints
-   and library imports. If a change might break programs, say so and ask Tekin first.
+   and library imports. If a change might break programs, say so and ask the user first.
 9. **Make one cohesive commit per feature or fix.** Fold follow-up tweaks, review fixes and
    changes of direction into that commit (amend it, or squash before pushing) instead of adding
    small commits like "drop the hint line". Before pushing, look at the commits since `origin/
@@ -36,10 +36,9 @@ A Factorio 2.1 mod: a combinator that runs a small Python-like language.
 ## Factorio
 
 - Mod code must stay Lua 5.2-compatible (Factorio's Lua).
-- The game is Factorio 2.1 on Steam, in `C:\Program Files (x86)\Steam\steamapps\common\Factorio`.
-  The API docs are local, in that folder's `doc-html/`.
-- The mod is MIT. `LICENSE` here is a copy of the master in `D:\Projects\factorio-mods`: change it
-  there first.
+- The game is Factorio 2.1. The API docs are in the `doc-html/` folder of the Factorio install.
+- The mod is MIT. A master copy of `LICENSE` is kept outside this repo: ask the user before
+  changing it.
 
 ## Testing
 
@@ -48,13 +47,13 @@ Run `lua tests/run.lua` from the repo root (Lua 5.4, with the tests shimming `bi
 ## Releasing
 
 1. Check every commit since the last release for anything that could break existing programs
-   (rule 8). Read each diff, not just the message, and report what you found to Tekin.
-2. Run `python tests/ingame/make_board.py`, then ask Tekin to run the in-game test board on the
+   (rule 8). Read each diff, not just the message, and report what you found to the user.
+2. Run `python tests/ingame/make_board.py`, then ask the user to run the in-game test board on the
    build: paste `tests/ingame/blueprint.txt` (or `blueprint_quality.txt` in a game with the quality
    mod), connect power, wait for the right-hand lamp to turn green, then save, load and check it is
    still green. The blueprints are built files and not in git.
 3. Fast-forward `main` to `experimental`.
-4. Set the version in `info.json` and add the changelog entry (ask Tekin first, rule 3).
+4. Set the version in `info.json` and add the changelog entry (ask the user first, rule 3).
 5. Commit, then tag `vX.Y.Z`.
 6. Build the zip with `python package.py` (writes `dist/macroprocessor_X.Y.Z.zip`).
    `.gitattributes` keeps dev-only files out of it.

@@ -1,8 +1,8 @@
 # Graphics
 
 The entity is a Blender model; nothing from `__base__` is drawn or shipped. Its sources and render
-scripts are in `../blender/` (see `../blender/README.md`). `python blender/compose.py --install`
-writes these files, plus `../prototypes/model.lua` with the sprite sizes, shifts and wire connection
+scripts are in `../blender/` (see `../blender/README.md`).
+`python blender/compose.py --factorio <Factorio install folder> --install` writes these files, plus `../prototypes/model.lua` with the sprite sizes, shifts and wire connection
 points that `../prototypes/graphics.lua` reads:
 
 - `entity/macroprocessor/body.png`, `shadow.png`: the body and its shadow, four frames (N, E, S, W)
@@ -31,6 +31,7 @@ The signal icons are wired up in `prototypes/signals.lua`, the button icons in `
 ## Credits
 
 The ▶ ■ ↻ glyphs in the signal icons are rendered from DejaVu Sans Bold (the pause bars are drawn). The font is read from
-Factorio's `data/core/fonts` when the icons are generated, and the font file is not shipped. DejaVu
+Factorio's `data/core/fonts` when the icons are generated (set `FACTORIO_SIGNAL_FONT` to
+`DejaVuSans-Bold.ttf` there), and the font file is not shipped. DejaVu
 fonts are free software under the Bitstream Vera license plus public domain changes; see
 https://dejavu-fonts.github.io/License.html.
