@@ -1506,6 +1506,7 @@ run_inner = function(vm, host, budget)
       for i = 1, argc do args[i] = stack[first + i] end
       local obj = op == "CALLM" and stack[first] or nil
       local r, e
+      ctx.kw_order = kwnames -- dict(a=1, b=2) and d.update(a=1, b=2) keep the order they were written in
       if op == "CALL" then
         if refs and not SEES_REFS[name] then
           -- a builtin gets the values of references (abs(w.A), len(w)), not the references
@@ -1519,14 +1520,13 @@ run_inner = function(vm, host, budget)
             end
           end
         end
-        ctx.kw_order = kwnames -- dict(a=1, b=2) keeps the order they were written in
         r, e = builtins.FUNCS[name](ctx, args, argc, kw)
-        ctx.kw_order = nil
       elseif refs and type(obj) == "table" and (obj.t == "sigref" or obj.t == "wireref") then
         r, e = ref_method(ctx, obj, name, args, argc, kw)
       else
         r, e = builtins.call_method(ctx, obj, name, args, argc, kw)
       end
+      ctx.kw_order = nil
       if r == nil then
         err_out(e or (name .. "() failed"))
         return executed

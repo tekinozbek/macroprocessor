@@ -126,6 +126,14 @@ check("hello".startswith("he") and "hello".endswith("lo"), "startswith and endsw
 eq(("hello".find("l"), "hello".find("z")), (2, -1), "find")
 eq("aXbX".replace("X", "-"), "a-b-", "replace")
 
+# method arguments, as in Python
+eq(("a,b,c".split(sep=",", maxsplit=1), "banana".find("a", 2)), (["a", "b,c"], 3), "split and find arguments")
+eq(("banana".count("a", 2), "aaa".replace("a", "b", 2), "xax".strip("x")), (2, "bba", "a"), "count, replace, strip")
+check("abc".startswith("b", 1) and "abc".endswith(("x", "c")), "startswith and endswith arguments")
+eq([1, 2, 1].index(1, 1), 2, "index with a start")
+ws = ["ccc", "a", "bb"]; ws.sort(key=len); eq(ws, ["a", "bb", "ccc"], "sort key=")
+eq("{:!>5}".format(3), "!!!!3", "'!' as a fill")
+
 if failed:
     output["signal-red"] = 1
 else:

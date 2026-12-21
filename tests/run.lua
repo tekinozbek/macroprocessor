@@ -1968,7 +1968,7 @@ test("1.2.0 review: limits, costs and nits", function()
   eq(plain(run("print(round(1.5, 400), round(123, -400), round(2.5, 10**6), round(-1.5, -400))")), "1.5 0 2.5 -0.0")
   eq(plain(run("print(dict(b=1, a=2, c=3))")), "{'b': 1, 'a': 2, 'c': 3}")
   vm = run("x = ' a '.strip(1)")
-  assert(vm.status == "error" and vm.error:find("takes 0 argument"), vm.error)
+  assert(vm.status == "error" and vm.error:find("strip() needs a string, not int", 1, true), vm.error)
   vm = run("x = {}.keys(1)")
   eq(vm.status, "error")
   -- a global named unhook is the builtin until it is assigned
@@ -2352,6 +2352,118 @@ test("// and % on floats give the same results as Python", function()
   eq(show("-7 // 2, -7 % 3, 7 % -3, divmod(-7, 2)"), "(-4, 2, -2, (-4, 1))")
   eq(run("x = 1.0 % 0\n").error, "line 1: modulo by zero")
   eq(run("x = 1.0 // 0.0\n").error, "line 1: division by zero")
+end)
+
+test("methods: str methods take the arguments Python takes", function()
+  eq(show("'a,b'.split(sep=','), 'a,b,c'.split(',', 1), 'a,b,c'.split(sep=',', maxsplit=1), 'a,b'.split(',', 0)"),
+    "(['a', 'b'], ['a', 'b,c'], ['a', 'b,c'], ['a,b'])")
+  eq(show("' a b  c '.split(None, 1), ' a b '.split(maxsplit=0), 'a b'.split(maxsplit=-1), ''.split(), ''.split(',')"),
+    "(['a', 'b  c '], ['a b '], ['a', 'b'], [], [''])")
+  eq(show("'banana'.find('a', 2), 'banana'.find('a', 2, 3), 'banana'.find('a', -1), 'banana'.find('', 9), 'banana'.find('na', None, 4)"),
+    "(3, -1, 5, -1, 2)")
+  eq(show("'banana'.index('n'), 'banana'.index('n', 3), 'banana'.count('a'), 'banana'.count('a', 2), 'aaaa'.count('aa'), 'abc'.count('')"),
+    "(2, 4, 3, 2, 2, 4)")
+  eq(show("'abc'.startswith('b', 1), 'abc'.startswith('bc', 1, 2), 'abc'.endswith('b', 0, 2), 'abc'.startswith(('x', 'a')), 'abc'.endswith(())"),
+    "(True, False, True, True, False)")
+  eq(show("'aaa'.replace('a', 'b', 2), 'aaa'.replace('a', 'b', count=1), 'aaa'.replace('a', 'b', -1), 'ab'.replace('', '-'), 'ab'.replace('', '-', 1)"),
+    "('bba', 'baa', 'bbb', '-a-b-', '-ab')")
+  eq(show("'xxaxbx'.strip('x'), 'abcba'.strip('ab'), ' a '.strip(None)"), "('axb', 'c', 'a')")
+  eq(run("x = 'abc'.index('z')\n").error, "line 1: substring not found")
+  -- a reference acts as its value
+  local vm = run("w = ref(input.red)\nx = ('banana'.find('a', w.A), 'a,b,c'.split(',', maxsplit=w.B))\n",
+    { inputs = { red = { ["virtual:signal-A"] = 2, ["virtual:signal-B"] = 1 } } })
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "x"), "(3, ['a', 'b,c'])")
+end)
+
+test("methods: list, tuple, dict and set methods take the arguments Python takes", function()
+  eq(show("[1, 2, 1, 2].index(2, 2), [1, 2, 1].index(1, -1), (1, 2, 1, 2).index(1, 1, 3), (1, 1).count(1)"), "(3, 2, 2, 2)")
+  assert(run("x = [1, 2].index(2, 0, 1)\n").error:find("2 is not in list", 1, true))
+  assert(run("x = (1, 2).index(5)\n").error:find("5 is not in tuple", 1, true))
+  eq(show("{1, 2, 3}.union([4], (5,)), {1, 2, 3}.intersection([1, 2], {2}), {1, 2, 3}.difference({1}, [2]), {1}.union()"),
+    "({1, 2, 3, 4, 5}, {2}, {3}, {1})")
+  local vm = run([[
+d = {"a": 1}
+d.update(c=3, b=2)
+d.update({"a": 9}, z=0)
+d.update()
+xs = ["ccc", "a", "bb"]
+ys = xs
+xs.sort(key=len)
+s1 = list(ys)
+xs.sort(key=lambda s: s, reverse=True)
+s2 = list(ys)
+xs.sort(key=None)
+s3 = list(ys)
+r = xs.sort(key=len)
+s = {1}
+t = s.union()
+t.add(2)
+]])
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "d"), "{'a': 9, 'c': 3, 'b': 2, 'z': 0}")
+  eq(gshow(vm, "s1") .. gshow(vm, "s2") .. gshow(vm, "s3"), "['a', 'bb', 'ccc']['ccc', 'bb', 'a']['a', 'bb', 'ccc']")
+  eq(gshow(vm, "r") .. gshow(vm, "s"), "None{1}")
+  assert(run("x = {}.sort(key=len)\n").error:find("'dict' object has no method 'sort'", 1, true))
+end)
+
+test("methods: wrong arguments are errors, never ignored", function()
+  local function err(e, want)
+    local vm = run("d = {}\nxs = [1]\ns = {1}\nx = " .. e .. "\n")
+    assert(vm.status == "error" and vm.error:find(want, 1, true), e .. ": " .. tostring(vm.error))
+  end
+  err("d.get('x', default=5)", "get() takes no keyword arguments")
+  err("d.pop('x', default=5)", "pop() takes no keyword arguments")
+  err("d.setdefault('x', default=5)", "setdefault() takes no keyword arguments")
+  err("'a,b'.split(',', limit=1)", "split() got an unexpected keyword argument 'limit'")
+  err("'a,b'.split(',', sep=',')", "split() got multiple values for argument 'sep'")
+  err("'a,b'.split(maxsplit='1')", "split() maxsplit must be an int, not str")
+  err("'a'.replace('a')", "replace() takes 2 to 3 argument(s), got 1")
+  err("'a'.replace('a', 'b', old='c')", "replace() got an unexpected keyword argument 'old'")
+  err("'a'.find()", "find() takes 1 to 3 argument(s), got 0")
+  err("'a'.find('a', 0, 1, 2)", "find() takes 1 to 3 argument(s), got 4")
+  err("'a'.find('a', start=1)", "find() takes no keyword arguments")
+  err("'a'.startswith('a', 'b')", "startswith() start must be an int, not str")
+  err("'a'.endswith(sub='a')", "endswith() takes 1 to 3 argument(s), got 0")
+  err("'a'.upper(1)", "upper() takes 0 argument(s), got 1")
+  err("'a'.join(iterable=['b'])", "join() takes 1 argument(s), got 0")
+  err("xs.append(1, end=2)", "append() takes no keyword arguments")
+  err("xs.insert(0, 1, at=2)", "insert() takes no keyword arguments")
+  err("xs.clear(1)", "clear() takes 0 argument(s), got 1")
+  err("xs.copy(deep=True)", "copy() takes no keyword arguments")
+  err("xs.sort(True)", "sort() takes 0 argument(s), got 1")
+  err("xs.sort(order=1)", "sort() got an unexpected keyword argument 'order'")
+  err("xs.sort(key=lambda x: x, order=1)", "sort() got an unexpected keyword argument 'order'")
+  err("s.add(1, 2)", "add() takes 1 argument(s), got 2")
+  err("s.union([1], strict=True)", "union() takes no keyword arguments")
+  err("d.keys(sort=True)", "keys() takes no keyword arguments")
+  err("d.update({}, {})", "update() takes 0 to 1 argument(s), got 2")
+  err("input.red.get('A', default=1)", "get() takes no keyword arguments")
+  err("input.red.items(1)", "items() takes 0 argument(s), got 1")
+  err("ref(input.red).values(all=1)", "values() takes no keyword arguments")
+  -- every method says what it takes
+  local b = require("script.builtins")
+  for t, methods in pairs(b.METHODS) do
+    for name in pairs(methods) do assert(b.TAKES[t][name], t .. "." .. name) end
+  end
+  -- output methods, which Python doesn't have
+  assert(compile_err("output.set('A', 1, 2)"):find("set", 1, true))
+  assert(compile_err("output.set('A', value=1)"):find("set", 1, true))
+  assert(run("o = ref(output)\no.set('A', value=1)\n").status == "error")
+end)
+
+test("str.format reads references like f-strings, and takes '!' as a fill", function()
+  local vm = run("s = ref(input.red.A)\nx = ('{:d}'.format(s), '{:05}'.format(s), '{}'.format(s), '{v:.1f}'.format(v=s), '{!r}'.format(s))\n"
+    .. "y = (f'{s:d}', f'{s:05}', f'{s}', f'{s:.1f}', f'{s!r}')\nz = '{:>6}'.format(ref(input.red))\n",
+    { inputs = { red = { ["virtual:signal-A"] = 7 } } })
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "x"), gshow(vm, "y"))
+  eq(gshow(vm, "x"), "('7', '00007', '7', '7.0', 'ref(input.red.A)')")
+  eq(gshow(vm, "z"), "\"{'signal-A': 7}\"")
+  eq(show("'{:!>5}'.format(3), '{0:!<4}'.format('a'), '{!r:!^5}'.format('a'), '{n:!=+4}'.format(n=2)"),
+    "('!!!!3', 'a!!!', \"!'a'!\", '+!!2')")
+  eq(run("x = '{!x}'.format(3)\n").error, "line 1: conversion must be !r or !s")
+  eq(run("x = '{!r5}'.format(3)\n").error, "line 1: expected ':' after conversion specifier")
 end)
 
 test("quality: errors, compile-time checks and quality_of()", function()

@@ -314,6 +314,22 @@ local function compile_ast(ast, resolve_signal, opts)
     emit("MKFUNC", #funcs + #lambdas, #caps)
   end
 
+  -- key=f for sorted / min / max and xs.sort: the items are on the stack as a list
+  local function sort_by_key(n, name, key_kw, rest)
+    expr(key_kw.value)
+    cur_line = n.line
+    emit("KEYS_BEGIN")
+    local loop = here()
+    local j = emit("KEYS_NEXT")
+    emit("CALLV", 1)
+    emit("KEYS_STORE")
+    emit("JMP", loop)
+    patch(j, here())
+    for _, kw in ipairs(rest) do expr(kw.value) end
+    cur_line = n.line
+    emit("KEYS_END", name, #rest > 0 and kwargs_table(rest) or nil)
+  end
+
   local function call(n)
     local f = n.func
     local args, kwargs = n.args, n.kwargs
@@ -421,18 +437,7 @@ local function compile_ast(ast, resolve_signal, opts)
           for _, a in ipairs(args) do expr(a) end
           emit("BUILD_LIST", #args)
         end
-        expr(key_kw.value)
-        cur_line = n.line
-        emit("KEYS_BEGIN")
-        local loop = here()
-        local j = emit("KEYS_NEXT")
-        emit("CALLV", 1)
-        emit("KEYS_STORE")
-        emit("JMP", loop)
-        patch(j, here())
-        for _, kw in ipairs(rest) do expr(kw.value) end
-        cur_line = n.line
-        emit("KEYS_END", name, #rest > 0 and kwargs_table(rest) or nil)
+        sort_by_key(n, name, key_kw, rest)
         return
       end
       if WAIT_EVENTS[name] or ON_EVENTS[name] then
@@ -653,6 +658,22 @@ local function compile_ast(ast, resolve_signal, opts)
         end
         if q.k == "str" and opts.quality_level and opts.quality_level(q.value) == nil then
           err_at(q, "unknown quality '" .. q.value .. "'")
+        end
+      end
+      if f.name == "sort" and #args == 0 then
+        -- xs.sort(key=f): sorted(xs, key=f), then put in xs
+        local key_kw, rest = nil, {}
+        for _, kw in ipairs(kwargs) do
+          if kw.name == "key" then key_kw = kw else rest[#rest + 1] = kw end
+        end
+        if key_kw then
+          expr(f.obj)
+          cur_line = n.line
+          emit("DUP")
+          emit("CALL", "list", 1)
+          sort_by_key(n, "sort", key_kw, rest)
+          emit("CALLM", "sort(key)", 1)
+          return
         end
       end
       expr(f.obj)

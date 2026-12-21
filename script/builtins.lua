@@ -351,11 +351,11 @@ FUNCS.sorted = function(ctx, args, nargs, kw)
   return list_from_array(arr)
 end
 
--- sorted / min / max with key=: the VM computed keys[i] for items[i].
+-- sorted / min / max (and xs.sort, as "sort") with key=: the VM computed keys[i] for items[i].
 function M.keyed(ctx, name, items, keys, kw)
   local n = items.n
-  if name == "sorted" then
-    local e = kw_only("sorted", kw, { reverse = true })
+  if name == "sorted" or name == "sort" then
+    local e = kw_only(name, kw, { reverse = true })
     if e then return nil, e end
     local idx = {}
     for i = 1, n do idx[i] = i end
@@ -1110,10 +1110,31 @@ end
 
 ---------------------------------------------------------------------------
 -- Methods: METHODS[type][name](ctx, self, args, nargs, kw)
+-- call_method has checked the arguments against TAKES (below) and put keyword arguments
+-- that have a position in args.
 ---------------------------------------------------------------------------
 
 local METHODS = { list = {}, dict = {}, set = {}, str = {}, signals = {}, tuple = {} }
 M.METHODS = METHODS
+
+-- An optional int argument: its value, or nil when it isn't given (or None, where allowed).
+local function opt_int(name, x, what, none_ok)
+  if x == nil or (none_ok and V.is_none(x)) then return nil end
+  return check_int(name, x, what)
+end
+
+-- start and end arguments as in Python: positions 0..n, negative ones count from the end.
+-- Returns start, end (0-based, end not included; start can be past n), or nil, error.
+local function span(name, n, lo, hi, none_ok)
+  local a, e = opt_int(name, lo, "start", none_ok)
+  if e then return nil, e end
+  local b, e2 = opt_int(name, hi, "end", none_ok)
+  if e2 then return nil, e2 end
+  a, b = a or 0, b or n
+  if a < 0 then a = math.max(a + n, 0) end
+  if b < 0 then b = math.max(b + n, 0) end
+  return a, math.min(b, n)
+end
 
 local function norm_index(i, n)
   if i < 0 then i = i + n end
@@ -1122,8 +1143,6 @@ end
 
 -- list
 METHODS.list.append = function(ctx, self, args, nargs)
-  local e = argn("append", nargs, 1, 1)
-  if e then return nil, e end
   if self.n >= V.MAX_LEN then return nil, "list too long (over 100,000 items)" end
   self.n = self.n + 1
   self[self.n] = args[1]
@@ -1131,8 +1150,6 @@ METHODS.list.append = function(ctx, self, args, nargs)
 end
 
 METHODS.list.extend = function(ctx, self, args, nargs)
-  local e = argn("extend", nargs, 1, 1)
-  if e then return nil, e end
   local arr, err = array_of(ctx, args[1])
   if not arr then return nil, err end
   if self.n + arr.n > V.MAX_LEN then return nil, "list too long (over 100,000 items)" end
@@ -1142,8 +1159,6 @@ METHODS.list.extend = function(ctx, self, args, nargs)
 end
 
 METHODS.list.insert = function(ctx, self, args, nargs)
-  local e = argn("insert", nargs, 2, 2)
-  if e then return nil, e end
   local i, err = check_int("insert", args[1], "index")
   if i == nil then return nil, err end
   if self.n >= V.MAX_LEN then return nil, "list too long (over 100,000 items)" end
@@ -1158,8 +1173,6 @@ METHODS.list.insert = function(ctx, self, args, nargs)
 end
 
 METHODS.list.pop = function(ctx, self, args, nargs)
-  local e = argn("pop", nargs, 0, 1)
-  if e then return nil, e end
   if self.n == 0 then return nil, "pop from empty list" end
   local i = self.n - 1
   if nargs == 1 then
@@ -1178,8 +1191,6 @@ METHODS.list.pop = function(ctx, self, args, nargs)
 end
 
 METHODS.list.remove = function(ctx, self, args, nargs)
-  local e = argn("remove", nargs, 1, 1)
-  if e then return nil, e end
   for i = 1, self.n do
     if (V.touch(1) or true) and V.eq(self[i], args[1]) then
       for j = i, self.n - 1 do self[j] = self[j + 1] end
@@ -1193,20 +1204,18 @@ METHODS.list.remove = function(ctx, self, args, nargs)
 end
 
 local function seq_index(ctx, self, args, nargs)
-  local e = argn("index", nargs, 1, 1)
-  if e then return nil, e end
+  local a, b = span("index", self.n, args[2], args[3])
+  if not a then return nil, b end
   ctx.cost = ctx.cost + floor(self.n / 4)
-  for i = 1, self.n do
+  for i = a + 1, b do
     if (V.touch(1) or true) and V.eq(self[i], args[1]) then return i - 1 end
   end
-  return nil, V.repr(args[1]) .. " is not in list"
+  return nil, V.repr(args[1]) .. " is not in " .. self.t
 end
 METHODS.list.index = seq_index
 METHODS.tuple.index = seq_index
 
 local function seq_count(ctx, self, args, nargs)
-  local e = argn("count", nargs, 1, 1)
-  if e then return nil, e end
   ctx.cost = ctx.cost + floor(self.n / 4)
   local c = 0
   for i = 1, self.n do
@@ -1218,7 +1227,7 @@ METHODS.list.count = seq_count
 METHODS.tuple.count = seq_count
 
 METHODS.list.sort = function(ctx, self, args, nargs, kw)
-  local e = argn("sort", nargs, 0, 0) or kw_only("sort", kw, { reverse = true })
+  local e = kw_only("sort", kw, { reverse = true }) -- (the compiler handles key=)
   if e then return nil, e end
   ctx.cost = ctx.cost + self.n
   local arr = { n = self.n }
@@ -1229,9 +1238,16 @@ METHODS.list.sort = function(ctx, self, args, nargs, kw)
   return V.none()
 end
 
+-- xs.sort(key=f): the compiler sorts a copy with the bytecode of sorted(xs, key=f), then
+-- calls this with it. (No program can write this name.)
+METHODS.list["sort(key)"] = function(ctx, self, args)
+  local sorted = args[1]
+  if sorted.n ~= self.n then return nil, "list changed size while it was sorted" end
+  for i = 1, self.n do self[i] = sorted[i] end
+  return V.none()
+end
+
 METHODS.list.reverse = function(ctx, self, args, nargs)
-  local e = argn("reverse", nargs, 0, 0)
-  if e then return nil, e end
   local n = self.n
   for i = 1, floor(n / 2) do self[i], self[n - i + 1] = self[n - i + 1], self[i] end
   ctx.cost = ctx.cost + floor(n / 4)
@@ -1253,8 +1269,6 @@ end
 
 -- dict
 METHODS.dict.get = function(ctx, self, args, nargs)
-  local e = argn("get", nargs, 1, 2)
-  if e then return nil, e end
   local v, err = V.dict_get(self, args[1])
   if err then return nil, err end
   if v == nil then
@@ -1286,8 +1300,6 @@ METHODS.dict.items = function(ctx, self)
 end
 
 METHODS.dict.pop = function(ctx, self, args, nargs)
-  local e = argn("pop", nargs, 1, 2)
-  if e then return nil, e end
   local v, err = V.dict_del(self, args[1])
   if err then return nil, err end
   if v == nil then
@@ -1298,8 +1310,6 @@ METHODS.dict.pop = function(ctx, self, args, nargs)
 end
 
 METHODS.dict.setdefault = function(ctx, self, args, nargs)
-  local e = argn("setdefault", nargs, 1, 2)
-  if e then return nil, e end
   local v, err = V.dict_get(self, args[1])
   if err then return nil, err end
   if v ~= nil then return v end
@@ -1308,10 +1318,8 @@ METHODS.dict.setdefault = function(ctx, self, args, nargs)
   return v
 end
 
-METHODS.dict.update = function(ctx, self, args, nargs)
-  local e = argn("update", nargs, 1, 1)
-  if e then return nil, e end
-  local other, err = FUNCS.dict(ctx, args, 1)
+METHODS.dict.update = function(ctx, self, args, nargs, kw)
+  local other, err = FUNCS.dict(ctx, args, nargs, kw)
   if not other then return nil, err end
   for _, en in ipairs(other.order) do V.dict_set(self, other.keys[en], other.vals[en]) end
   return V.none()
@@ -1330,16 +1338,12 @@ end
 
 -- set
 METHODS.set.add = function(ctx, self, args, nargs)
-  local e = argn("add", nargs, 1, 1)
-  if e then return nil, e end
   local ok, err = V.set_add(self, args[1])
   if not ok then return nil, err end
   return V.none()
 end
 
 METHODS.set.remove = function(ctx, self, args, nargs)
-  local e = argn("remove", nargs, 1, 1)
-  if e then return nil, e end
   local ok, err = V.set_del(self, args[1])
   if ok == nil then return nil, err end
   if not ok then return nil, "KeyError: " .. V.repr(args[1]) end
@@ -1347,8 +1351,6 @@ METHODS.set.remove = function(ctx, self, args, nargs)
 end
 
 METHODS.set.discard = function(ctx, self, args, nargs)
-  local e = argn("discard", nargs, 1, 1)
-  if e then return nil, e end
   local ok, err = V.set_del(self, args[1])
   if ok == nil then return nil, err end
   return V.none()
@@ -1375,16 +1377,19 @@ end
 
 local function set_method(op, name)
   METHODS.set[name] = function(ctx, self, args, nargs)
-    local e = argn(name, nargs, 1, 1)
-    if e then return nil, e end
-    local other = args[1]
-    if typename(other) ~= "set" then
-      local err
-      other, err = FUNCS.set(ctx, args, 1)
-      if not other then return nil, err end
+    if nargs == 0 then return METHODS.set.copy(ctx, self) end
+    local r = self
+    for i = 1, nargs do
+      local other = args[i]
+      if typename(other) ~= "set" then
+        local err
+        other, err = FUNCS.set(ctx, { other }, 1)
+        if not other then return nil, err end
+      end
+      ctx.cost = ctx.cost + floor((r.n + other.n) / 4)
+      r = V.binop(op, r, other)
     end
-    ctx.cost = ctx.cost + floor((self.n + other.n) / 4)
-    return V.binop(op, self, other)
+    return r
   end
 end
 set_method("|", "union")
@@ -1399,19 +1404,40 @@ end
 
 METHODS.str.upper = function(ctx, self) return self:upper() end
 METHODS.str.lower = function(ctx, self) return self:lower() end
-METHODS.str.strip = function(ctx, self)
+METHODS.str.strip = function(ctx, self, args)
+  local chars = args[1]
   V.touch(floor(#self / 16))
-  return text.trim(self)
+  if chars == nil or V.is_none(chars) then return text.trim(self) end
+  local s, err = str_check("strip", chars)
+  if not s then return nil, err end
+  local drop = {}
+  for i = 1, #s do drop[s:byte(i)] = true end
+  local i, j = 1, #self
+  while i <= j and drop[self:byte(i)] do i = i + 1 end
+  while j >= i and drop[self:byte(j)] do j = j - 1 end
+  return self:sub(i, j)
 end
 
 METHODS.str.split = function(ctx, self, args, nargs)
-  local e = argn("split", nargs, 0, 1)
-  if e then return nil, e end
   local r = { t = "list", n = 0 }
   local sep = args[1]
+  local max, e = opt_int("split", args[2], "maxsplit")
+  if e then return nil, e end
+  if max == nil or max < 0 then max = math.huge end
   if sep == nil or V.is_none(sep) then
-    for w in self:gmatch("%S+") do r.n = r.n + 1; r[r.n] = w end
     V.touch(floor(#self / 16))
+    local pos = self:find("%S")
+    while pos do
+      if r.n >= max then
+        r.n = r.n + 1
+        r[r.n] = self:sub(pos)
+        break
+      end
+      local stop = self:find("%s", pos) or #self + 1
+      r.n = r.n + 1
+      r[r.n] = self:sub(pos, stop - 1)
+      pos = self:find("%S", stop)
+    end
   else
     local s, err = str_check("split", sep)
     if not s then return nil, err end
@@ -1419,7 +1445,8 @@ METHODS.str.split = function(ctx, self, args, nargs)
     local pos = 1
     V.touch(floor(#self / 16))
     while true do
-      local i, j = self:find(s, pos, true)
+      local i, j
+      if r.n < max then i, j = self:find(s, pos, true) end
       r.n = r.n + 1
       if r.n > V.MAX_LEN then return nil, "split() result too long (over 100,000 items)" end
       if not i then r[r.n] = self:sub(pos) break end
@@ -1432,8 +1459,6 @@ METHODS.str.split = function(ctx, self, args, nargs)
 end
 
 METHODS.str.join = function(ctx, self, args, nargs)
-  local e = argn("join", nargs, 1, 1)
-  if e then return nil, e end
   local arr, err = array_of(ctx, args[1])
   if not arr then return nil, err end
   local parts = {}
@@ -1448,37 +1473,86 @@ METHODS.str.join = function(ctx, self, args, nargs)
   return table.concat(parts, self)
 end
 
-METHODS.str.startswith = function(ctx, self, args, nargs)
-  local s, err = str_check("startswith", args[1])
+-- startswith / endswith: a string, or a tuple of strings of which one must fit
+local function affix(name, at_end)
+  return function(ctx, self, args)
+    local a, b = span(name, #self, args[2], args[3], true)
+    if not a then return nil, b end
+    local list = args[1]
+    if typename(list) ~= "tuple" then list = { n = 1, args[1] } end
+    for i = 1, list.n do
+      local s, err = str_check(name, list[i])
+      if not s then return nil, err end
+      if a + #s <= b then
+        local from = at_end and b - #s or a
+        if self:sub(from + 1, from + #s) == s then return true end
+      end
+    end
+    return false
+  end
+end
+METHODS.str.startswith = affix("startswith", false)
+METHODS.str.endswith = affix("endswith", true)
+
+local function find_in(name, self, args)
+  local s, err = str_check(name, args[1])
   if not s then return nil, err end
-  return self:sub(1, #s) == s
+  local a, b = span(name, #self, args[2], args[3], true)
+  if not a then return nil, b end
+  if a > b then return -1 end
+  local i, j = self:find(s, a + 1, true)
+  return i and j <= b and (i - 1) or -1
 end
 
-METHODS.str.endswith = function(ctx, self, args, nargs)
-  local s, err = str_check("endswith", args[1])
-  if not s then return nil, err end
-  return s == "" or self:sub(-#s) == s
+METHODS.str.find = function(ctx, self, args) return find_in("find", self, args) end
+
+METHODS.str.index = function(ctx, self, args)
+  local i, err = find_in("index", self, args)
+  if i == -1 then return nil, "substring not found" end
+  return i, err
 end
 
-METHODS.str.find = function(ctx, self, args, nargs)
-  local s, err = str_check("find", args[1])
+METHODS.str.count = function(ctx, self, args)
+  local s, err = str_check("count", args[1])
   if not s then return nil, err end
-  local i = self:find(s, 1, true)
-  return i and (i - 1) or -1
+  local a, b = span("count", #self, args[2], args[3], true)
+  if not a then return nil, b end
+  if a > b then return 0 end
+  if s == "" then return b - a + 1 end
+  V.touch(floor(#self / 16))
+  local c, pos = 0, a + 1
+  while true do
+    local i, j = self:find(s, pos, true)
+    if not i or j > b then return c end
+    c = c + 1
+    pos = j + 1
+  end
 end
 
 METHODS.str.replace = function(ctx, self, args, nargs)
-  local e = argn("replace", nargs, 2, 2)
-  if e then return nil, e end
   local a, err = str_check("replace", args[1])
   if not a then return nil, err end
   local b, err2 = str_check("replace", args[2])
   if not b then return nil, err2 end
-  if a == "" then return self end
+  local max, e = opt_int("replace", args[3], "count")
+  if e then return nil, e end
   V.touch(floor(#self / 16))
   local out, pos = {}, 1
   local size = #self
-  while true do
+  if max == nil or max < 0 then max = math.huge end
+  if a == "" then -- as in Python: b goes before each character and at the end
+    local k = math.min(max, #self + 1)
+    if size + k * #b > V.MAX_STR then return nil, "string too large (over 100,000 characters)" end
+    for i = 1, k do
+      out[#out + 1] = b
+      out[#out + 1] = self:sub(i, i)
+    end
+    out[#out + 1] = self:sub(k + 1)
+    return table.concat(out)
+  end
+  local done = 0
+  while done < max do
+    done = done + 1
     local i, j = self:find(a, pos, true)
     if not i then break end
     size = size + #b - #a
@@ -1517,8 +1591,15 @@ METHODS.str.format = function(ctx, self, args, nargs, kw)
       local j = self:find("}", i + 1, true)
       if not j then return nil, "single '{' encountered in format string" end
       local field = self:sub(i + 1, j - 1)
-      local name, conv, spec = field:match("^([^!:]*)!?([rs]?):?(.*)$")
-      if conv == "" and field:find("!") then return nil, "conversion must be !r or !s" end
+      -- name, then !r or !s, then :spec; after the first ":" a "!" is part of the spec
+      local name, rest = field:match("^([^!:]*)(.*)$")
+      local conv, spec = "", rest:sub(2)
+      if rest:sub(1, 1) == "!" then
+        conv, spec = rest:match("^!([rs])(.*)$")
+        if not conv then return nil, "conversion must be !r or !s" end
+        if spec ~= "" and spec:sub(1, 1) ~= ":" then return nil, "expected ':' after conversion specifier" end
+        spec = spec:sub(2)
+      end
       local v
       if name == "" then
         auto = auto + 1
@@ -1532,6 +1613,7 @@ METHODS.str.format = function(ctx, self, args, nargs, kw)
         v = kw and kw[name]
         if v == nil then return nil, "format() missing keyword argument '" .. name .. "'" end
       end
+      if V.is_ref(v) and conv ~= "r" then v = V.deref(v) end -- a reference acts as its value, as in f-strings
       if conv == "r" then v = V.repr(v) elseif conv == "s" then v = V.str(v) end
       local s, e = M.format_value(v, spec)
       if not s then return nil, e end
@@ -1591,8 +1673,6 @@ local function quality_level(ctx, name)
 end
 
 METHODS.signals.quality = function(ctx, self, args, nargs, kw)
-  local e = argn("quality", nargs, 1, 2) or no_kw("quality", kw)
-  if e then return nil, e end
   local op, name = "==", args[1]
   if nargs == 2 then op, name = args[1], args[2] end
   if nargs == 2 and (type(op) ~= "string" or not QUALITY_OPS[op]) then
@@ -1625,8 +1705,6 @@ METHODS.signals.quality = function(ctx, self, args, nargs, kw)
 end
 
 METHODS.signals.get = function(ctx, self, args, nargs)
-  local e = argn("get", nargs, 1, 2)
-  if e then return nil, e end
   if type(args[1]) ~= "string" then return nil, "signal names are strings" end
   local key, err = ctx.resolve(args[1])
   if not key then return nil, err end
@@ -1638,29 +1716,59 @@ METHODS.signals.get = function(ctx, self, args, nargs)
   return v
 end
 
--- Methods that take no arguments: called with some, they're an error, as in Python.
-local NO_ARG_METHODS = {
-  str = { upper = true, lower = true, strip = true },
-  dict = { keys = true, values = true, items = true, clear = true, copy = true },
-  set = { pop = true, clear = true, copy = true },
-  signals = { items = true, keys = true, values = true },
+-- What each method takes, as in Python: the fewest and most positional arguments (no most:
+-- any number), then the names that can also be written as keywords, by their position.
+-- kw = true: the method checks its keyword arguments itself.
+local TAKES = {
+  list = { append = { 1, 1 }, extend = { 1, 1 }, insert = { 2, 2 }, pop = { 0, 1 }, remove = { 1, 1 },
+    index = { 1, 3 }, count = { 1, 1 }, sort = { 0, 0, kw = true }, ["sort(key)"] = { 1, 1 },
+    reverse = { 0, 0 }, clear = { 0, 0 }, copy = { 0, 0 } },
+  tuple = { index = { 1, 3 }, count = { 1, 1 } },
+  dict = { get = { 1, 2 }, keys = { 0, 0 }, values = { 0, 0 }, items = { 0, 0 }, pop = { 1, 2 },
+    setdefault = { 1, 2 }, update = { 0, 1, kw = true }, clear = { 0, 0 }, copy = { 0, 0 } },
+  set = { add = { 1, 1 }, remove = { 1, 1 }, discard = { 1, 1 }, pop = { 0, 0 }, clear = { 0, 0 }, copy = { 0, 0 },
+    union = { 0 }, intersection = { 0 }, difference = { 0 } },
+  str = { upper = { 0, 0 }, lower = { 0, 0 }, strip = { 0, 1 }, split = { 0, 2, names = { sep = 1, maxsplit = 2 } },
+    join = { 1, 1 }, startswith = { 1, 3 }, endswith = { 1, 3 }, find = { 1, 3 }, index = { 1, 3 },
+    count = { 1, 3 }, replace = { 2, 3, names = { count = 3 } }, format = { 0, kw = true } },
+  signals = { items = { 0, 0 }, keys = { 0, 0 }, values = { 0, 0 }, get = { 1, 2 }, quality = { 1, 2 } },
 }
+M.TAKES = TAKES
+
+-- Checks a method's arguments and puts keyword arguments in their positions.
+-- Returns args, nargs, kw, or nil, error.
+local function method_args(name, takes, args, nargs, kw)
+  local e = argn(name, nargs, takes[1], takes[2])
+  if e then return nil, e end
+  if takes.kw or not kw or next(kw) == nil then return args, nargs, kw end
+  local names = takes.names
+  e = names and kw_only(name, kw, names) or not names and no_kw(name, kw)
+  if e then return nil, e end
+  local all = {}
+  for i = 1, nargs do all[i] = args[i] end
+  local n = nargs
+  for k, v in pairs(kw) do
+    local i = names[k]
+    if i <= nargs then return nil, name .. "() got multiple values for argument '" .. k .. "'" end
+    all[i] = v
+    if i > n then n = i end
+  end
+  return all, n, nil
+end
 
 function M.call_method(ctx, obj, name, args, nargs, kw)
   local t = typename(obj)
   local tbl = METHODS[t]
   local f = tbl and tbl[name]
-  if f and NO_ARG_METHODS[t] and NO_ARG_METHODS[t][name] then
-    local e = argn(name, nargs, 0, 0) or no_kw(name, kw)
-    if e then return nil, e end
-  end
   if not f then
     if name == "clear" and t == "signals" then
       return nil, "only output can be cleared: clear(output), clear(output.red)"
     end
-    return nil, "'" .. t .. "' object has no method '" .. name .. "'"
+    return nil, "'" .. t .. "' object has no method '" .. (name == "sort(key)" and "sort" or name) .. "'"
   end
-  return f(ctx, obj, args, nargs, kw)
+  local all, n, rest = method_args(name, TAKES[t][name], args, nargs, kw)
+  if not all then return nil, n end
+  return f(ctx, obj, all, n, rest)
 end
 
 return M

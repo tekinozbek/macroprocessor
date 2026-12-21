@@ -363,7 +363,9 @@ See help(events).]],
 'text' or "text". str(x) gives the text form of x. repr(x) adds quotes.
 
   s + t   s * 3   s[0]   s[1:3]   x in s   len(s)
-  methods: upper lower strip split join startswith endswith find replace
+  methods: upper lower strip(chars) split(sep, maxsplit) join
+           find index count startswith endswith: (text, start, end)
+           replace(old, new, count)
            format ("{} and {:.2f}".format(a, b))
   f"x = {x}" fills in values: see help(f)]],
   repr = [[
@@ -426,8 +428,8 @@ multiplayer, and they continue the same way after a save and load.]],
 [1, 2, 3]
 
   a[0]  a[-1]  a[1:3]  a[::-1]  len(a)  x in a  a + b  a * 3
-  methods: append extend insert pop remove index count sort(reverse=)
-           reverse clear copy
+  methods: append extend insert pop remove reverse clear copy
+           index(x, start, end) count sort(key=, reverse=)
   [x * 2 for x in a if x > 0]   builds a new list]],
   tuple = "tuple: (1, 2) or 1, 2. Like a list, but it can't be changed, and it\n"
     .. "can be a dict key. a, b = b, a swaps two values.",
@@ -436,14 +438,16 @@ multiplayer, and they continue the same way after a save and load.]],
 {"a": 1, "b": 2}. Keys keep insertion order.
 
   d[key]  d[key] = v  del d[key]  key in d  len(d)
-  methods: get(k, default) keys values items pop setdefault update clear copy
+  methods: get(k, default) keys values items pop(k, default)
+           setdefault(k, default) update(d, a=1) clear copy
   for k in d: ...    for k, v in d.items(): ...    {k: v for k, v in pairs}]],
   set = [[
 ## set
 {1, 2, 3} (empty: set())
 
   x in s  len(s)  a | b  a & b  a - b  a ^ b
-  methods: add remove discard pop clear copy union intersection difference]],
+  methods: add remove discard pop clear copy
+           union intersection difference (of any number of collections)]],
   f = [[
 ## f-strings
 f"text {expr} more {expr:spec}" puts values into text.

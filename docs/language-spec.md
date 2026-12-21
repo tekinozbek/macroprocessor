@@ -131,13 +131,19 @@ types `d n b o x X c` for ints, `f F e E g G %` for numbers, `s` for anything (p
 radians isnan isinf isclose gcd`, plus `floor ceil trunc`, which return ints. Constants: `pi e tau inf
 nan`. You don't need to `import` it.
 
-Methods:
-- list: `append extend insert pop remove index count sort(reverse=) reverse clear copy`
-- dict: `get keys values items pop setdefault update clear copy`
-- set: `add remove discard pop clear copy union intersection difference`, operators `| & - ^ <= >=`
-- str: `upper lower strip split join startswith endswith find replace format` (`{}`, `{0}`, `{name}`,
-  `{!r}`, `{:spec}`, but no nested specs or attribute/index fields)
-- signals: `items keys values get quality`
+Methods (they take the arguments Python takes, and wrong ones are an error):
+- list: `append(x) extend(it) insert(i, x) pop([i]) remove(x) index(x[, start[, end]]) count(x)
+  sort(key=, reverse=) reverse() clear() copy()`
+- tuple: `index(x[, start[, end]]) count(x)`
+- dict: `get(k[, default]) keys() values() items() pop(k[, default]) setdefault(k[, default])
+  update([d], name=value ...) clear() copy()`. As in Python, `default` has no keyword form.
+- set: `add(x) remove(x) discard(x) pop() clear() copy()`, `union intersection difference` with any
+  number of collections, operators `| & - ^ <= >=`
+- str: `upper() lower() strip([chars]) split(sep=None, maxsplit=-1) join(it)
+  find index count startswith endswith` (all `(text[, start[, end]])`, and `startswith` and
+  `endswith` also take a tuple of texts), `replace(old, new, count=-1)`, `format` (`{}`, `{0}`,
+  `{name}`, `{!r}`, `{:spec}`, but no nested specs or attribute/index fields)
+- signals: `items() keys() values() get(name[, default]) quality([op, ]name)`
 
 `random` works like Python's module, and you don't need to import it. It has `random.randint(a, b)`
 (both ends included), `random.random()` in [0, 1), `random.uniform(a, b)`, `random.choice(seq)`,
