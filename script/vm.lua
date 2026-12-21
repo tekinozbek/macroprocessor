@@ -1786,7 +1786,12 @@ run_inner = function(vm, host, budget)
         err_out("wait() needs a number of ticks")
         return executed
       end
-      n = floor(V.num(n))
+      n = V.num(n)
+      if n ~= n then
+        err_out("wait() needs a number of ticks, got nan")
+        return executed
+      end
+      n = floor(n)
       if n < 1 then
         err_out("wait() needs n >= 1, got " .. n)
         return executed
@@ -1969,6 +1974,16 @@ function M.check_wait(vm, host, w, first)
       V.touch(floor(#entries / 4))
       for i = 1, #entries do
         if entries[i].count ~= 0 then has = true break end
+      end
+      if has and w.chan == "both" then
+        -- a signal that is +5 on red and -5 on green isn't there, as in len(input)
+        local sum = {}
+        for i = 1, #entries do
+          local key = signal_key(entries[i].signal)
+          sum[key] = int32.wrap((sum[key] or 0) + entries[i].count)
+        end
+        has = false
+        for _, v in pairs(sum) do if v ~= 0 then has = true break end end
       end
     end
     if kind == "empty" then return (not has) or nil end

@@ -202,7 +202,7 @@ When a wait ends, the program goes on in the same tick with the steps left.
 Often several waits can do the same job. Use the most specific one,
 because it costs the least:
   wait for one signal        wait_gt("A", 5)                    free
-  anything / nothing there   wait_nonempty(), wait_empty()      free
+  anything / nothing there   wait_nonempty(), wait_empty()  1 per 16 signals
   a threshold on any signal  wait_gt(ANY_SIGNAL, 100)           per signal
   or on all of them          wait_gt(EVERY_SIGNAL, 0)           per signal
   anything else              wait_until(lambda: input.A > input.B)

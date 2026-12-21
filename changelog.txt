@@ -9,6 +9,10 @@
       keep working.
     - You can select text in the console and copy it with Ctrl+C. Help headings in the console are
       no longer shown in a different colour.
+  Changes:
+    - wait_empty() and wait_nonempty() on both wires now look at red + green, like len(input) and
+      input.A. When red has 5 of a signal and green has -5, that signal counts as not there. This
+      can change when an existing program goes on.
   Bugfixes:
     - math.log10 and math.log2 now give exact results for powers of 10 and 2, as in Python:
       math.log10(1000) is 3.0, not 2.9999999999999996. Other numbers give the same results as
@@ -22,6 +26,7 @@
     - A list, set or dict comprehension in a parameter default, as in def f(a=[i for i in
       range(3)]), now works. Before, it was an error, or changed the program's own variable i if it
       had one.
+    - wait(math.nan) now stops the program with an error. Before, it waited forever.
 ---------------------------------------------------------------------------------------------------
 Version: 1.3.0
 Date: 2026-12-17

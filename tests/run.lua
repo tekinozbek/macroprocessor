@@ -2251,6 +2251,34 @@ d = input.red.quality("normal").A
   assert(vm.error:find("'list' object has no attribute 'A'"), vm.error)
 end)
 
+test("waits: wait_empty and wait_nonempty on both wires use the sum, like len(input)", function()
+  local inputs = { red = { ["virtual:signal-A"] = 5 }, green = { ["virtual:signal-A"] = -5 } }
+  local src = "n = len(input)\ne = wait_empty(timeout=3)\nf = wait_nonempty(timeout=3)\n"
+  local vm = run(src, { inputs = inputs })
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "n") .. " " .. gshow(vm, "e") .. " " .. gshow(vm, "f"), "0 True None")
+  -- one wire alone still has its signal
+  vm = run("e = wait_empty(input.red, timeout=3)\nf = wait_nonempty(input.green, timeout=3)\n", { inputs = inputs })
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "e") .. " " .. gshow(vm, "f"), "None [('signal-A', -5)]")
+  -- different sums, and a second signal that doesn't cancel
+  inputs.green["virtual:signal-B"] = 1
+  vm = run(src, { inputs = inputs })
+  eq(gshow(vm, "n") .. " " .. gshow(vm, "e") .. " " .. gshow(vm, "f"), "1 None [('signal-B', 1)]")
+end)
+
+test("wait(math.nan) is an error, not an endless wait", function()
+  local vm = run("wait(math.nan)\nx = 1\n")
+  eq(vm.status, "error")
+  assert(vm.error:find("line 1: wait() needs a number of ticks, got nan", 1, true), vm.error)
+end)
+
+test("help(events): the costs of wait_empty and wait_nonempty agree", function()
+  local text = require("script.help").get("events")
+  local line = text:match("[^\n]*anything / nothing there[^\n]*")
+  assert(line and line:find("1 per 16 signals", 1, true), line)
+end)
+
 test("quality: errors, compile-time checks and quality_of()", function()
   local function levels(name) return QUALITY_LEVELS[name] end
   local function cerr(src)
