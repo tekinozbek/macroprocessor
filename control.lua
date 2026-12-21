@@ -660,6 +660,20 @@ local function on_player_removed(event)
   end
 end
 
+-- The library program a processor is linked to, in a player's editor: header and highlight. The
+-- link is dropped if the program is gone. Another player's own program isn't shown to this
+-- player, but the link stays.
+local function show_link(player, proc)
+  if proc.lib_name and proc.lib_private and proc.lib_owner ~= player.index then
+    return gui.set_library_current(player, nil, false)
+  end
+  local shelf = proc.lib_private and library.private(player.index) or library.shared(player.force.index)
+  if proc.lib_name and not library.get(shelf, proc.lib_name) then
+    proc.lib_name, proc.lib_private, proc.lib_owner = nil, nil, nil
+  end
+  gui.set_library_current(player, proc.lib_name, proc.lib_name ~= nil and not proc.lib_private)
+end
+
 local function on_settings_pasted(event)
   local src, dst = event.source, event.destination
   if dst.valid and dst.name == MAIN and not (src.valid and src.name == MAIN) then
@@ -680,9 +694,29 @@ local function on_settings_pasted(event)
     -- My programs
     local lib, owner_name
     if sp.import_owner then lib, owner_name = library_owner(sp, event.player_index) end
+    -- the text its editor shows: an open editor's, else the draft kept from the last one
+    local editors, shown = {}, dp.draft or dp.source
+    for player_index, unit in pairs(storage.open_guis) do
+      local player = unit == dst.unit_number and game.get_player(player_index)
+      if player then
+        editors[#editors + 1] = player
+        local text = gui.source_text(player)
+        if text and text ~= dp.source then shown = text end
+      end
+    end
+    local unsaved = shown ~= dp.source and shown ~= sp.source and shown:find("%S")
+    if shown ~= sp.source then dp.breakpoints = nil end -- another program: its lines differ
     start_program(dp, sp.source, copy_runs(sp), nil, carried(sp, dst.force.index, lib), owner_name)
     dp.import_owner = sp.import_owner
     dp.lib_name, dp.lib_private, dp.lib_owner = sp.lib_name, sp.lib_private, sp.lib_owner
+    if unsaved then
+      vm_mod.append(gui.console_lines(dp), vm_mod.stamp(game.tick)
+        .. " a program was pasted here: it replaced text in the editor that was never run")
+    end
+    for _, player in ipairs(editors) do -- open editors show the new program
+      gui.set_source_text(player, dp.source)
+      show_link(player, dp)
+    end
   end
 end
 
@@ -935,14 +969,7 @@ local function on_gui_opened(event)
   local proc = storage.processors[entity.unit_number] or register(entity)
   clear_dev_owner_text(entity)
   gui.open(player, entity.unit_number, proc)
-  -- the library program it is linked to: header and highlight (dropped if it is gone). Another
-  -- player's own program isn't shown to this player, but the link stays.
-  if proc.lib_name and proc.lib_private and proc.lib_owner ~= player.index then return end
-  local shelf = proc.lib_private and library.private(player.index) or library.shared(player.force.index)
-  if proc.lib_name and not library.get(shelf, proc.lib_name) then
-    proc.lib_name, proc.lib_private, proc.lib_owner = nil, nil, nil
-  end
-  if proc.lib_name then gui.set_library_current(player, proc.lib_name, not proc.lib_private) end
+  if proc.lib_name then show_link(player, proc) end
 end
 
 -- Unsaved editor text is kept as a draft; proc.source stays the program that

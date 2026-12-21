@@ -536,7 +536,7 @@ Clicking a line number sets a breakpoint (a red dot), and clicking it again clea
 pauses just before it runs a line with a breakpoint, and the console says so. `breakpoint()` in the
 code pauses there too (it does nothing in the console). Breakpoints belong to the processor and are
 kept in the save. They move with their lines as you edit, a line you delete loses its breakpoint,
-and loading other text into the editor clears them. A breakpoint is checked when the program moves
+and loading other text into the editor or pasting another program onto the processor clears them. A breakpoint is checked when the program moves
 onto its line, so a loop that stays on one line (`while x < 10: x += 1`) stops there only once.
 
 The Debug pane on the right of the editor shows the live input and output signals as tiles in

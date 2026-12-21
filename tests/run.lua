@@ -4269,6 +4269,49 @@ test("undo: other actions, surfaces that are gone and ghosts with a program are 
   end)
 end)
 
+test("paste: old breakpoints go with the old text, and open editors show the new program", function()
+  with_control(function(h)
+    local a, b = h.player(1), h.player(2)
+    h.lib.save(h.lib.shared(1), "loop", LOOP, "P1", 0)
+    local src = h.build({ player_index = 1, tags = { macroprocessor_source = LOOP } })
+    src.lib_name = "loop"
+    local function target() return h.build({ player_index = 1, tags = { macroprocessor_source = "x = 1\nwait(9)\n" } }) end
+    -- no editor open
+    local p = target()
+    p.breakpoints = { [2] = true }
+    h.paste(1, src.entity, p.entity)
+    eq(p.breakpoints, nil)
+    -- the same text: they stay
+    p.breakpoints = { [2] = true }
+    h.paste(1, src.entity, p.entity)
+    eq(p.breakpoints[2], true)
+    -- open in two editors, one of them with text that was never run; a third player has another one open
+    p = target()
+    local other = target()
+    local c = h.player(3)
+    a.text, b.text, c.text = p.source, "unsaved = 1\n", other.source
+    storage.open_guis = { [1] = p.entity.unit_number, [2] = p.entity.unit_number, [3] = other.entity.unit_number }
+    h.paste(1, src.entity, p.entity)
+    eq(a.text, LOOP)
+    eq(b.text, LOOP)
+    eq(a.cur, "loop")
+    eq(a.cur_shared, true)
+    eq(c.text, other.source, "another processor's editor is left alone")
+    eq(p.draft, nil)
+    -- the console says that text was replaced
+    assert(says(p, "replaced text in the editor that was never run"), "no console line")
+    -- nothing unsaved, nothing to say; a draft from a closed editor counts as unsaved
+    storage.open_guis = {}
+    p = target()
+    h.paste(1, src.entity, p.entity)
+    assert(not says(p, "replaced text"))
+    p = target()
+    p.draft = "draft = 1\n"
+    h.paste(1, src.entity, p.entity)
+    assert(says(p, "replaced text"))
+  end)
+end)
+
 test("remote interface: bad calls are answered, never raised", function()
   with_control(function(h)
     local api = h.api()
