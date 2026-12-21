@@ -2305,6 +2305,22 @@ test("limits: len(range()) and enumerate() stay within 32-bit ints", function()
   eq(show("enumerate('ab', start=2147483647)"), "[(2147483647, 'a'), (-2147483648, 'b')]")
 end)
 
+test("w.0 on a wire reference or a signals value reads signal-0, like input.0", function()
+  local inputs = { red = { ["virtual:signal-0"] = 7, ["virtual:signal-A"] = 2 } }
+  local vm = run("w = ref(input.red)\ns = input.red\nx = (input.red.0, int(w.0), s.0, s.1, w.0 + w.A)\n"
+    .. "def f(w):\n    return int(w.0)\ny = f(ref(input))\n", { inputs = inputs })
+  eq(vm.status, "halted", vm.error)
+  eq(gshow(vm, "x") .. gshow(vm, "y"), "(7, 7, 7, 0, 9)7")
+  -- output references can be written the same way
+  vm = run("o = ref(output)\no.0 = 4\no.9 = 1\no.0 += 1\n")
+  eq(vm.status, "halted", vm.error)
+  eq(vm.outputs.red["virtual:signal-0@normal"], 5)
+  eq(vm.outputs.green["virtual:signal-9@normal"], 1)
+  -- floats and other values are read as before
+  eq(show("1.0 + .5, [1.5][0]"), "(1.5, 1.5)")
+  assert(run("x = [1]\ny = x.0\n").status == "error")
+end)
+
 test("quality: errors, compile-time checks and quality_of()", function()
   local function levels(name) return QUALITY_LEVELS[name] end
   local function cerr(src)

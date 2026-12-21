@@ -239,8 +239,8 @@ drive(ref(input.red), ref(output.green))
 - `ref(input)`, `ref(input.red)`, `ref(input.green)` and the same for `output` make a wire
   reference. `ref(input.red.A)`, `ref(input.red["iron-plate"])` and `ref(input.red[name])` make a
   signal reference. The name is checked when the reference is made.
-- On a wire reference `w`, `w.A` and `w["iron-plate"]` give a signal reference, with the same
-  names as `input.A` and `input["iron-plate"]`. On a reference to both wires, `w.red` and `w.green`
+- On a wire reference `w`, `w.A`, `w.0` and `w["iron-plate"]` give a signal reference, with the
+  same names as `input.A`, `input.0` and `input["iron-plate"]`. On a reference to both wires, `w.red` and `w.green`
   give the one wire, so `ref(input).red.A` is `ref(input.red.A)`.
 - A signal reference acts as its current value in arithmetic, comparisons, `if` and `while`, as an
   index, and as an argument of a builtin: `s + 1`, `s > 5`, `abs(s)`, `print(s)`, `f"{s}"`. On an

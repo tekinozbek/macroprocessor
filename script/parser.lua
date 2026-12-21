@@ -457,8 +457,9 @@ function M.parse(tokens, expr_only)
         e = subscript(e, t)
       elseif is_op(".", t) then
         advance()
-        local nt = expect_name()
-        e = node("attr", nt, { obj = e, name = nt.value })
+        local nt = tokens[p]
+        if nt.type == "INT" then advance() else nt = expect_name() end -- w.0 is signal-0, like input.0
+        e = node("attr", nt, { obj = e, name = nt.raw })
       else
         return e
       end
