@@ -4312,6 +4312,34 @@ test("paste: old breakpoints go with the old text, and open editors show the new
   end)
 end)
 
+test("console: assignments run as statements, and 1, 2 prints a tuple", function()
+  with_control(function(h)
+    local a = h.player(1)
+    local p = h.build({ player_index = 1, tags = { macroprocessor_source = LOOP } })
+    local function console(line)
+      p.vm.log = {}
+      h.console(a, p, line)
+      local out = {}
+      for i = 2, #p.vm.log do out[#out + 1] = p.vm.log[i] end
+      return table.concat(out, "|")
+    end
+    eq(console("x = 5"), "")
+    eq(console("output = {'A': 5}"), "")
+    eq(console("x = 5; print(x + 1)"):match("%S+$"), "6")
+    eq(console("1, 2"), "(1, 2)")
+    eq(console("1 + 2"), "3")
+    eq(console("(1, 2)"), "(1, 2)")
+    eq(console("'a' * 2"), "'aa'")
+    eq(console("None"), "")
+    assert(console("1 +"):find("col ", 1, true))
+    assert(console("1 / 0"):find("division by zero", 1, true))
+    -- a line has a budget of its own, and says so when it runs out
+    eq(console("while True: pass"), "(stopped after 10000 instructions)")
+    eq(console("[i for i in range(20000)]"), "(stopped after 10000 instructions)")
+    eq(console("wait(5)"), "(a wait ends a console line)")
+  end)
+end)
+
 test("remote interface: bad calls are answered, never raised", function()
   with_control(function(h)
     local api = h.api()

@@ -63,6 +63,8 @@
     - Pasting a program onto a processor clears the breakpoints of its old program, and an open
       editor shows the new program. Text in the editor that was never run is replaced, and the
       console says so.
+    - The console runs assignments such as x = 5 and output = {'A': 5}, and prints (1, 2) for 1, 2.
+      Before, they gave the error "expected one expression".
 ---------------------------------------------------------------------------------------------------
 Version: 1.3.0
 Date: 2026-12-17
