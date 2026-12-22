@@ -148,6 +148,34 @@ local function read_all(host, wire)
   return host.read_all(wire)
 end
 
+-- An input wire's values: { [signal key] = value }, without zeros. Also returns the entries
+-- they came from and each entry's key, for wire_signals.
+local function wire_values(host, wire)
+  local entries = read_all(host, wire) or {}
+  V.touch(#entries)
+  local v, keys = {}, {}
+  for i, entry in ipairs(entries) do
+    local key = signal_key(entry.signal)
+    keys[i] = key
+    local value = int32.wrap((v[key] or 0) + entry.count)
+    if value == 0 then v[key] = nil else v[key] = value end
+  end
+  return v, entries, keys
+end
+
+-- The signals value of what wire_values returned. Its SignalID tables are most of the work of
+-- reading a wire, so a wait builds them only when it fires.
+local function wire_signals(v, entries, keys)
+  local s = {}
+  for i, entry in ipairs(entries) do
+    local key, sig = keys[i], entry.signal
+    if v[key] then
+      s[key] = { type = sig.type or "item", name = sig.name, quality = sig.quality or "normal" }
+    end
+  end
+  return { t = "vec", v = v, s = s }
+end
+
 local function vec_read(vm, host, wire)
   if wire == "out_both" or wire == "out_red" or wire == "out_green" then
     V.touch(table_size(vm.out_signals))
@@ -157,20 +185,7 @@ local function vec_read(vm, host, wire)
   elseif wire == "out_green" then
     return { t = "vec", v = copy(vm.outputs.green), s = copy(vm.out_signals) }
   end
-  local v, s = {}, {}
-  local entries = read_all(host, wire) or {}
-  V.touch(#entries)
-  for _, entry in ipairs(entries) do
-    local key = signal_key(entry.signal)
-    local value = int32.wrap((v[key] or 0) + entry.count)
-    if value == 0 then
-      v[key], s[key] = nil, nil
-    else
-      v[key] = value
-      s[key] = { type = entry.signal.type or "item", name = entry.signal.name, quality = entry.signal.quality or "normal" }
-    end
-  end
-  return { t = "vec", v = v, s = s }
+  return wire_signals(wire_values(host, wire))
 end
 
 -- Set one output signal on one wire table; returns true if it changed.
@@ -1920,43 +1935,52 @@ local CMP = {
   eq = function(a, b) return a == b end, neq = function(a, b) return a ~= b end,
 }
 
+-- What changed on a wire since w.snap: the wire now and the changed keys, sorted, or nil.
+local function changes(host, w)
+  local v, entries, ekeys = wire_values(host, w.chan)
+  local keys = {}
+  for k, value in pairs(v) do if w.snap[k] ~= value then keys[#keys + 1] = k end end
+  for k in pairs(w.snap) do if v[k] == nil then keys[#keys + 1] = k end end
+  if #keys == 0 then return nil end
+  table.sort(keys)
+  return wire_signals(v, entries, ekeys), keys
+end
+
 -- Checks an event wait. Returns the value wait_*() gives back when it fires,
 -- or nil to keep waiting. `first` is the check made when the call starts:
 -- thresholds, wait_any and wait_power can fire at once, changes can't.
-local function check_any(vm, host, w, first)
+local function check_any(host, w, first)
   local kind = w.kind
   if kind == "signal" then
     if first then return nil end
-    local now = vec_read(vm, host, w.chan)
-    local keys = {}
-    for k, v in pairs(now.v) do if w.snap[k] ~= v then keys[#keys + 1] = k end end
-    for k in pairs(w.snap) do if now.v[k] == nil then keys[#keys + 1] = k end end
-    if #keys == 0 then return nil end
-    table.sort(keys)
+    local now, keys = changes(host, w)
+    if not now then return nil end
     local k = keys[1]
     local r = sig_result(host, k, now.s[k] or w.snap_s[k], now.v[k] or 0)
     if w.h then w.snap, w.snap_s = now.v, now.s end
     return r
   end
-  local now = vec_read(vm, host, w.chan)
+  local v, entries, ekeys = wire_values(host, w.chan)
   local cmp = CMP[kind]
-  for _, k in ipairs(V.sorted_keys(now.v)) do
-    local v = now.v[k]
-    if kind == "any" or cmp(v, w.value) then return sig_result(host, k, now.s[k], v) end
+  local first_key -- of those that pass, in iteration order
+  for k, value in pairs(v) do
+    if (kind == "any" or cmp(value, w.value)) and (first_key == nil or k < first_key) then first_key = k end
   end
-  return nil
+  if not first_key then return nil end
+  return sig_result(host, first_key, wire_signals(v, entries, ekeys).s[first_key], v[first_key])
 end
 
 -- EVERY_SIGNAL: fires when every signal on the wire passes the comparison, and
 -- (like vanilla Everything) at once on an empty wire. Returns the list of
 -- (sig, v) on the wire, in iteration order ([] when it was empty).
-local function check_every(vm, host, w)
-  local now = vec_read(vm, host, w.chan)
+local function check_every(host, w)
+  local v, entries, ekeys = wire_values(host, w.chan)
   local cmp = CMP[w.kind]
-  local keys = V.sorted_keys(now.v)
-  for _, k in ipairs(keys) do
-    if not cmp(now.v[k], w.value) then return nil end
+  for _, value in pairs(v) do
+    if not cmp(value, w.value) then return nil end
   end
+  local now = wire_signals(v, entries, ekeys)
+  local keys = V.sorted_keys(v)
   local out = {}
   for i, k in ipairs(keys) do out[i] = sig_result(host, k, now.s[k], now.v[k]) end
   return V.list(out, #keys)
@@ -1964,8 +1988,8 @@ end
 
 function M.check_wait(vm, host, w, first)
   local kind = w.kind
-  if w.any then return check_any(vm, host, w, first) end
-  if w.every then return check_every(vm, host, w) end
+  if w.any then return check_any(host, w, first) end
+  if w.every then return check_every(host, w) end
   if kind == "empty" or kind == "nonempty" then
     -- cheap while waiting: only looks for the first non-zero entry, no per-signal work, but the
     -- engine still hands over the whole wire, so a check costs 1 step per 16 signals
@@ -2002,12 +2026,9 @@ function M.check_wait(vm, host, w, first)
     return nil
   elseif kind == "change" then
     if first then return nil end
-    local now = vec_read(vm, host, w.chan)
-    local changed, keys = {}, {}
-    for k, v in pairs(now.v) do if w.snap[k] ~= v then keys[#keys + 1] = k end end
-    for k in pairs(w.snap) do if now.v[k] == nil then keys[#keys + 1] = k end end
-    if #keys == 0 then return nil end
-    table.sort(keys)
+    local now, keys = changes(host, w)
+    if not now then return nil end
+    local changed = {}
     for i, k in ipairs(keys) do
       local sig = now.s[k] or w.snap_s and w.snap_s[k]
       local name = (sig and host.signal_name) and host.signal_name(k, sig) or V.short_signal(k)

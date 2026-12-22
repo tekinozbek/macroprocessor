@@ -1362,6 +1362,38 @@ test("waits: an error while checking a wait stops the program", function()
   eq(v.error, "line 2: boom")
 end)
 
+test("waits: a whole-wire wait that doesn't fire builds no signal tables", function()
+  for _, call in ipairs({ "wait_change(input.red)", "wait_signal(ANY_SIGNAL, input.red)",
+      "wait_gt(ANY_SIGNAL, 1000, input.red)", "wait_gt(EVERY_SIGNAL, 5, input.red)" }) do
+    local host = make_host()
+    local values, reads = { b = 7, a = 9, c = 3 }, 0
+    host.read_all = function()
+      local list = {}
+      for name, count in pairs(values) do
+        list[#list + 1] = { count = count, signal = setmetatable({}, { __index = function(_, k)
+          if k == "name" then reads = reads + 1 return name end
+          return k == "type" and "item" or nil
+        end }) }
+      end
+      return list
+    end
+    local vm = vm_mod.new(assert(compiler.compile("x = " .. call .. "\n", resolve)))
+    vm_mod.run(vm, host, 1000)
+    eq(vm.status, "waiting", call)
+    reads = 0
+    vm_mod.wake(vm, 1, host, 1000)
+    eq(vm.status, "waiting", call)
+    eq(reads, 3, call) -- each name once, for its key
+    -- and it fires with the right signals: the first in order, or all of them in order
+    host.now = 2
+    if call:find("1000") then values = { c = 2000, a = 1, b = 3000 } else values = { b = 8, a = 9, c = 30 } end
+    vm_mod.wake(vm, 2, host, 1000)
+    if vm.status == "running" then vm_mod.run(vm, host, 1000) end
+    eq(gshow(vm, "x"), ({ wait_c = "[('b', 8), ('c', 30)]", wait_s = "('b', 8)",
+      wait_g = call:find("ANY") and "('b', 3000)" or "[('a', 9), ('b', 8), ('c', 30)]" })[call:sub(1, 6)], call)
+  end
+end)
+
 test("wait_change: checks of big wires are paid from the tick budget", function()
   -- wait_change pays for big wires out of the tick budget: checks get rarer, never free
   local prog = assert(compiler.compile("print(wait_change(), tick())", resolve))
@@ -1934,6 +1966,34 @@ test("output.set writes outputs as an expression", function()
   assert(compile_err("output.set('signal-A')"):find("takes a signal name and a value"))
   assert(compile_err("output.set('bogus', 1)"):find("bogus"))
   eq(run("output.set(5, 1)").status, "error")
+end)
+
+test("signals: a name that exists is looked up in the prototypes once", function()
+  local saved, saved_module = prototypes, package.loaded["script.signals"]
+  local reads = 0
+  local groups = { item = { ["iron-plate"] = true }, quality = { normal = true, rare = true } }
+  prototypes = setmetatable({}, { __index = function(_, k) reads = reads + 1 return groups[k] end })
+  package.loaded["script.signals"] = nil
+  local ok, e = pcall(function()
+    local signals = require("script.signals")
+    local key, sig = signals.resolve("iron-plate@rare")
+    reads = 0
+    local key2, sig2 = signals.resolve("iron-plate@rare")
+    eq(reads, 0)
+    eq(key2, key)
+    eq(sig2.type .. sig2.name .. sig2.quality, "itemiron-platerare")
+    assert(sig ~= sig2, "a new SignalID each time: programs keep them in storage")
+    -- a name that doesn't exist isn't remembered
+    for _ = 1, 2 do
+      reads = 0
+      local none, err = signals.resolve("nope")
+      eq(none, nil)
+      eq(err, "unknown signal 'nope'")
+      assert(reads > 0)
+    end
+  end)
+  prototypes, package.loaded["script.signals"] = saved, saved_module
+  if not ok then error(e, 0) end
 end)
 
 test("bare letters and digits name virtual signals", function()
@@ -4095,6 +4155,104 @@ test("circuit control: signals act on their rising edge, the strongest wins, the
     eq(q.compile_error, nil)
     eq(q.draft, "unsaved too", "the compile keeps the editor's unsaved text")
     assert(q.vm and (q.vm.status == "running" or q.vm.status == "waiting"))
+  end)
+end)
+
+test("outputs: a write that changes nothing skips the engine but costs the same steps", function()
+  with_control(function(h)
+    h.player(1)
+    local writes
+    local function build(src)
+      local p = h.build({ player_index = 1, tags = { macroprocessor_source = src } })
+      for _, wire in ipairs({ "red", "green" }) do
+        local section = setmetatable({}, { __newindex = function(_, k, filters)
+          if k == "filters" then
+            if h.fail then error("no such signal") end
+            writes[#writes + 1] = wire .. #filters
+          end
+        end })
+        p["out_" .. wire] = { valid = true, get_or_create_control_behavior = function()
+          return { get_section = function() return section end }
+        end }
+      end
+      p.written = nil -- (these stand-ins are new)
+      return p
+    end
+    local function ticks(from, to)
+      writes = {}
+      for t = from, to do h.on_tick(t) end
+      return table.concat(writes, " ")
+    end
+    -- the same values every tick, also after a clear: written once
+    local p = build("while True:\n    clear(output)\n    output.A = 3\n    wait()\n")
+    eq(ticks(1, 5), "red1 green1")
+    -- a mod update can drop signals from the outputs: written again
+    h.configuration_changed()
+    eq(ticks(6, 9), "red1 green1")
+    h.click(h.player(1), "stop", p)
+    -- only the wire that changed is written, down to an empty one
+    p = build("for i in range(1, 4):\n    output.red.A = i\n    wait()\noutput.red.A = 0\nwait(100)\n")
+    eq(ticks(10, 16), "red1 green0 red1 red1 red0")
+    h.click(h.player(1), "stop", p)
+    -- 40 signals on two wires: 5 steps a tick, whether or not they changed
+    local set = "for i in range(40):\n    d['s' + str(i)] = %s\n"
+    local debts = {}
+    for i, value in ipairs({ "7", "n" }) do
+      local q = build("d = {}\nn = 0\nwhile True:\n    n += 1\n    " .. set:format(value):gsub("\n    ", "\n        ")
+        .. "    output = d\n    wait()\n")
+      writes = {}
+      for t = i * 100, i * 100 + 5 do h.on_tick(t) end
+      debts[i] = q.vm.debt
+      eq(#writes, i == 1 and 2 or 12)
+      h.click(h.player(1), "stop", q)
+    end
+    eq(debts[1], 5)
+    eq(debts[2], 5)
+    -- a write that fails isn't remembered as done
+    p = build("output.A = 1\nwait(100)\n")
+    h.fail = true
+    h.on_tick(300)
+    eq(p.vm.status, "error")
+    assert(p.vm.error:find("could not set outputs", 1, true), p.vm.error)
+    h.fail = nil
+    h.api().set_source(p.entity.unit_number, "output.A = 1\nwait(100)\n", 1)
+    eq(ticks(301, 302), "red1 green1")
+  end)
+end)
+
+test("tick: a sleeping program doesn't read its power or heat; an open editor does", function()
+  with_control(function(h)
+    h.player(1)
+    local p = h.build({ player_index = 1, tags = { macroprocessor_source = "wait(20)\nx = 1\nwait(100)\n" } })
+    local e, reads, real = p.entity, 0, { status = "working", is_freezable = true, frozen = false }
+    for k in pairs(real) do rawset(e, k, nil) end
+    local old = getmetatable(e).__index
+    setmetatable(e, { __index = function(_, k)
+      if real[k] ~= nil then reads = reads + 1 return real[k] end
+      return old[k]
+    end })
+    h.on_tick(1)
+    reads = 0
+    for t = 2, 20 do h.on_tick(t) end
+    eq(reads, 0)
+    -- without power when the wait is over: it goes on when the power is back
+    real.status = defines.entity_status.no_power
+    for t = 21, 25 do h.on_tick(t) end
+    eq(p.no_power, true)
+    eq(var(p.vm, "x"), nil)
+    real.status = "working"
+    h.on_tick(26)
+    eq(var(p.vm, "x"), 1)
+    -- asleep again, and frozen: the editor shows it
+    real.frozen = true
+    h.on_tick(29)
+    eq(p.frozen, false)
+    storage.open_guis[1] = e.unit_number
+    h.on_tick(30)
+    eq(p.frozen, true)
+    real.frozen = false
+    h.on_tick(40)
+    eq(p.frozen, false)
   end)
 end)
 

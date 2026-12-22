@@ -15,8 +15,7 @@ local function exists(typ, name)
   return group ~= nil and group[name] ~= nil
 end
 
--- Returns key, SignalID  or  nil, error message.
-function M.resolve(s)
+local function look_up(s)
   local body, quality = s:match("^(.*)@([^@]*)$")
   if not body then body = s end
   if quality == "" then return nil, "empty quality in signal '" .. s .. "'" end
@@ -43,6 +42,22 @@ function M.resolve(s)
       .. " only work in the event waits, see help(events))"
   end
   return typ .. ":" .. name .. "@" .. quality, { type = typ, name = name, quality = quality }
+end
+
+-- Returns key, SignalID  or  nil, error message.
+-- Names that exist are remembered: a program that builds names looks them up again and again.
+-- Not saved, and prototypes can't change while the game runs. The SignalID is a new table each
+-- time, because programs keep it in storage.
+local found = {}
+function M.resolve(s)
+  local f = found[s]
+  if not f then
+    local key, sig = look_up(s)
+    if not key then return nil, sig end
+    f = { key = key, type = sig.type, name = sig.name, quality = sig.quality }
+    found[s] = f
+  end
+  return f.key, { type = f.type, name = f.name, quality = f.quality }
 end
 
 -- A quality's level (normal 0, uncommon 1, rare 2, epic 3, legendary 5 in the base game),

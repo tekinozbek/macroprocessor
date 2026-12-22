@@ -15,7 +15,8 @@
 --   lib_private = true|nil, lib_owner = player index|nil, -- lib_name is that player's own program
 --                               (else the force's Shared library)
 --   import_error = string|nil,  -- a library save its program didn't compile with (still runs the old code)
---   no_power = bool, frozen = bool, -- why it doesn't run (as of its last turn)
+--   written = { red = {key -> value}|nil, green = ... }|nil, -- what out_red / out_green hold (see write_wire)
+--   no_power = bool, frozen = bool, -- why it doesn't run (see read_power)
 -- }
 -- storage.open_guis[player_index] = unit_number
 
@@ -54,38 +55,65 @@ end
 -- Output
 ---------------------------------------------------------------------------
 
-local function write_wire(proc, output, values, out_signals)
+-- Has the wire's hidden combinator been given exactly these values already?
+local function same_values(old, values, out_signals)
+  if not old then return false end
+  for key, value in pairs(values) do
+    if out_signals[key] and old[key] ~= value then return false end
+  end
+  for key in pairs(old) do
+    if values[key] == nil then return false end
+  end
+  return true
+end
+
+-- wire: "red" | "green". proc.written[wire] = { [signal key] = value }: what its hidden
+-- combinator holds. A write that would change nothing skips the engine; the caller still counts it.
+local function write_wire(proc, wire, output, values, out_signals)
   if not (output and output.valid) then return end
+  local written = proc.written or {}
+  proc.written = written
+  local n = 0
+  for key in pairs(values) do
+    if out_signals[key] then n = n + 1 end
+  end
+  if same_values(written[wire], values, out_signals) then return n end
+  written[wire] = nil -- (stays unknown if the write fails)
   local cb = output.get_or_create_control_behavior()
   local section = cb.get_section(1) or cb.add_section()
   if not section then return end
-  local filters = {}
+  local filters, now = {}, {}
   for key, value in pairs(values) do
     local s = out_signals[key]
-    if s then filters[#filters + 1] = {
-      value = { type = s.type, name = s.name, quality = s.quality, comparator = "=" },
-      min = value,
-    } end
+    if s then
+      filters[#filters + 1] = {
+        value = { type = s.type, name = s.name, quality = s.quality, comparator = "=" },
+        min = value,
+      }
+      now[key] = value
+    end
   end
   local ok, e = pcall(function() section.filters = filters end)
+  if ok then written[wire] = now end
   local vm = proc.vm
   if not ok and vm and vm.status ~= "error" then
     vm.status = "error"
     vm.error = "could not set outputs: " .. tostring(e)
     vm_mod.log(vm, vm_mod.stamp(game.tick) .. " error: " .. vm.error)
   end
-  return #filters
+  return n
 end
 
--- Returns how many signals were written.
+-- Returns how many signals each wire has.
 local function write_outputs(proc, outputs, out_signals)
-  return write_wire(proc, proc.out_red, outputs.red, out_signals) or 0,
-    write_wire(proc, proc.out_green, outputs.green, out_signals) or 0
+  return write_wire(proc, "red", proc.out_red, outputs.red, out_signals) or 0,
+    write_wire(proc, "green", proc.out_green, outputs.green, out_signals) or 0
 end
 
 -- The engine rewrites a wire's whole output section when any of its signals
--- changed. Large outputs pay for that: 1 step per 16 signals written, taken
--- from the next tick's budget.
+-- changed. Large outputs pay for that: 1 step per 16 signals, taken from the
+-- next tick's budget. A write that changes nothing costs the same steps, so a
+-- program's timing doesn't depend on its values.
 local function flush(proc)
   local vm = proc.vm
   if vm then
@@ -450,9 +478,11 @@ local function ensure_outputs(proc)
     proc.output = nil
   end
   if not (proc.out_red and proc.out_red.valid) then
+    if proc.written then proc.written.red = nil end
     proc.out_red = make_output(main, W.combinator_output_red, W.circuit_red)
   end
   if not (proc.out_green and proc.out_green.valid) then
+    if proc.written then proc.written.green = nil end
     proc.out_green = make_output(main, W.combinator_output_green, W.circuit_green)
   end
 end
@@ -862,21 +892,27 @@ local function circuit_control(proc, entity)
   end
 end
 
--- Returns the number of program steps run.
-local function step(proc, unit, entity, now, budget)
-  local vm = proc.vm
-  if not vm or vm.paused or (vm.status ~= "running" and vm.status ~= "waiting") then return 0 end
+-- Why it can't run now: no power, or frozen. Also read for open editors, which show it.
+local function read_power(proc, entity)
   proc.no_power = entity.status == defines.entity_status.no_power
   -- (the property, not entity.status, which shows one reason only: it can be frozen and without
   -- power. Only an entity whose prototype needs heat can freeze: is_freezable.)
   proc.frozen = entity.is_freezable and entity.frozen or false
-  if proc.no_power or proc.frozen then
-    vm_mod.unpowered(vm)
-    return 0
-  end
-  -- asleep in wait(n) with no wait_until timeout to watch: nothing to do until wake_tick
+end
+
+-- Returns the number of program steps run.
+local function step(proc, unit, entity, now, budget)
+  local vm = proc.vm
+  if not vm or vm.paused or (vm.status ~= "running" and vm.status ~= "waiting") then return 0 end
+  -- asleep in wait(n) with no wait_until timeout to watch: nothing to do until wake_tick, with or
+  -- without power (checked first: most programs sleep most of the time)
   if vm.status == "waiting" and not vm.wait and vm.wake_tick and now < vm.wake_tick
       and not (vm.untils and vm.untils[1]) and not (vm.handlers and vm.handlers[1]) then
+    return 0
+  end
+  read_power(proc, entity)
+  if proc.no_power or proc.frozen then
+    vm_mod.unpowered(vm)
     return 0
   end
   local host = get_host(unit, entity)
@@ -953,6 +989,7 @@ local function on_tick(event)
       local player = game.get_player(player_index)
       local proc = storage.processors[unit]
       if player and proc then
+        if proc.entity.valid then read_power(proc, proc.entity) end
         -- a GUI problem must not stop the game: log it and carry on
         local ok, e = pcall(gui.refresh, player, proc)
         if not ok then log("macroprocessor: editor refresh failed: " .. tostring(e)) end
@@ -971,6 +1008,7 @@ local function on_gui_opened(event)
   local player = game.get_player(event.player_index)
   local proc = storage.processors[entity.unit_number] or register(entity)
   clear_dev_owner_text(entity)
+  read_power(proc, entity)
   gui.open(player, entity.unit_number, proc)
   if proc.lib_name then show_link(player, proc) end
 end
@@ -1451,6 +1489,7 @@ script.on_configuration_changed(function()
     gui.close(player)
   end
   for _, proc in pairs(storage.processors) do
+    proc.written = nil -- the game drops signals of removed mods from the outputs
     ensure_outputs(proc)
     local lines = not storage.stamps_marked and gui.console_lines(proc)
     if lines then vm_mod.mark_old_stamps(lines) end
