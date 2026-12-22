@@ -3277,7 +3277,7 @@ local function with_control(fn)
     function h.build(ev, force)
       unit = unit + 1
       local entity = setmetatable({ valid = true, unit_number = unit, name = "macroprocessor",
-        force = forces[force or 1], position = { x = unit, y = 0 }, surface_index = 1, status = "working",
+        force = forces[force or 1], position = { x = unit, y = 0 }, surface_index = 1, status = "working", is_freezable = false, frozen = false,
         red = {}, green = {}, wired = false }, { __index = anything() })
       -- circuit inputs: entity.red / entity.green = { [name] = count } (virtual signals), entity.wired
       local W = defines.wire_connector_id
@@ -4145,6 +4145,137 @@ test("tick: a Lua error in one processor is its error; the game and the others c
   end)
 end)
 
+test("heat: a processor needs the arithmetic combinator's heat with Space Age, whatever loads first", function()
+  -- the data stage with stand-ins; returns the main and the hidden output prototypes
+  local function data_stage(flags, set_heat, when)
+    local saved = {}
+    for _, k in ipairs({ "data", "feature_flags" }) do saved[k] = _G[k] end
+    local saved_copy, saved_util = table.deepcopy, package.loaded.util
+    local ok, main, output = pcall(function()
+      table.deepcopy = deepcopy
+      package.loaded.util = { draw_as_glow = function(s) return s end, empty_sprite = function() return {} end,
+        by_pixel = function(x, y) return { x / 32, y / 32 } end }
+      _G.feature_flags = flags
+      local raw = { ["arithmetic-combinator"] = { ["arithmetic-combinator"] = { type = "arithmetic-combinator", sprites = {} } },
+        ["constant-combinator"] = { ["constant-combinator"] = { type = "constant-combinator" } } }
+      _G.data = { raw = raw, extend = function(_, list)
+        for _, p in ipairs(list) do raw[p.type][p.name] = p end
+      end }
+      local function space_age()
+        if not set_heat then return end
+        for _, t in ipairs({ "arithmetic-combinator", "constant-combinator" }) do
+          raw[t][t].heating_energy = "50kW"
+          raw[t][t].frozen_patch = { sheet = {} }
+        end
+      end
+      if when == "before" then space_age() end
+      assert(loadfile("prototypes/entity.lua"))()
+      if when == "after" then space_age() end
+      assert(loadfile("data-updates.lua"))()
+      return raw["arithmetic-combinator"]["macroprocessor"], raw["constant-combinator"]["macroprocessor-output"]
+    end)
+    for _, k in ipairs({ "data", "feature_flags" }) do _G[k] = saved[k] end
+    table.deepcopy, package.loaded.util = saved_copy, saved_util
+    assert(ok, main)
+    return main, output
+  end
+  for _, when in ipairs({ "after", "before" }) do -- Space Age's data.lua runs after or before ours
+    local main, output = data_stage({ freezing = true }, true, when)
+    eq(main.heating_energy, "50kW", when)
+    eq(main.frozen_patch, nil, when)
+    eq(output.heating_energy, nil, when)
+    eq(output.frozen_patch, nil, when)
+  end
+  -- without Space Age nothing is set, also where the flags don't exist
+  for _, flags in ipairs({ { freezing = false }, false }) do
+    local main, output = data_stage(flags or nil, false, "after")
+    eq(main.heating_energy, nil)
+    eq(output.heating_energy, nil)
+  end
+end)
+
+test("frozen: a processor stops while frozen and goes on from where it was", function()
+  with_control(function(h)
+    h.player(1)
+    local function build(src)
+      local p = h.build({ player_index = 1, tags = { macroprocessor_source = src } })
+      p.entity.is_freezable = true
+      return p, p.entity
+    end
+    -- mid-program: nothing runs, the variables and outputs stay, and it goes on
+    local p, e = build("n = 0\nwhile True:\n    n += 1\n    output.A = n\n    wait()\n")
+    for t = 1, 5 do h.on_tick(t) end
+    local n, vm = var(p.vm, "n"), p.vm
+    e.frozen = true
+    for t = 6, 20 do h.on_tick(t) end
+    eq(p.frozen, true)
+    eq(p.no_power, false)
+    eq(var(p.vm, "n"), n)
+    eq(p.vm.outputs.red["virtual:signal-A@normal"], n)
+    e.frozen = false
+    h.on_tick(21)
+    eq(p.frozen, false)
+    assert(p.vm == vm, "not restarted")
+    eq(var(p.vm, "n"), n + 1)
+    -- in a wait with a timeout: the time counts, as without power
+    for _, how in ipairs({ "frozen", "no power" }) do
+      local t0 = how == "frozen" and 100 or 200
+      local q, qe = build("x = wait_gt('A', 0, timeout=10)\ny = tick()\n")
+      h.on_tick(t0)
+      if how == "frozen" then qe.frozen = true else qe.status = defines.entity_status.no_power end
+      qe.red["signal-A"] = 1 -- comes and goes while it doesn't look
+      for t = t0 + 1, t0 + 29 do h.on_tick(t) end
+      eq(q.vm.status, "waiting", how)
+      qe.red["signal-A"] = nil
+      qe.frozen, qe.status = false, "working"
+      h.on_tick(t0 + 30)
+      eq(q.vm.status, "halted", how)
+      eq(gshow(q.vm, "x") .. " " .. gshow(q.vm, "y"), "None " .. t0 + 30, how)
+    end
+    -- frozen, then also without power, then power but still frozen: it runs only when both are over
+    p, e = build("n = 0\nwhile True:\n    n += 1\n    wait()\n")
+    h.on_tick(300)
+    n = var(p.vm, "n")
+    e.frozen = true
+    h.on_tick(301)
+    e.status = defines.entity_status.no_power
+    h.on_tick(302)
+    eq(tostring(p.frozen) .. tostring(p.no_power), "truetrue")
+    e.status = defines.entity_status.frozen
+    h.on_tick(303)
+    eq(tostring(p.frozen) .. tostring(p.no_power), "truefalse")
+    e.frozen, e.status = false, defines.entity_status.no_power
+    h.on_tick(304)
+    eq(tostring(p.frozen) .. tostring(p.no_power), "falsetrue")
+    eq(var(p.vm, "n"), n)
+    e.status = "working"
+    h.on_tick(305)
+    eq(var(p.vm, "n"), n + 1)
+    -- handlers don't fire while frozen; on_power fires when it thaws, as after a blackout
+    p, e = build("log = []\non_gt('A', 0, lambda: log.append(('A', tick())))\non_power(lambda: log.append(('power', tick())))\n")
+    h.on_tick(400); h.on_tick(401)
+    e.frozen = true
+    e.red["signal-A"] = 1
+    for t = 402, 410 do h.on_tick(t) end
+    eq(gshow(p.vm, "log"), "[]")
+    e.frozen = false
+    h.on_tick(411)
+    eq(gshow(p.vm, "log"), "[('A', 411), ('power', 411)]")
+    -- the circuit controls still work, as without power
+    e.frozen, e.wired = true, true
+    h.on_tick(412)
+    e.red["macroprocessor-stop"] = 1
+    h.on_tick(413)
+    eq(p.vm.stopped, true)
+    -- a processor that can't freeze is never asked whether it is frozen
+    p, e = build("n = 0\nwhile True:\n    n += 1\n    wait()\n")
+    e.is_freezable, e.frozen = false, true
+    h.on_tick(500)
+    eq(p.frozen, false)
+    eq(var(p.vm, "n"), 1)
+  end)
+end)
+
 test("update: unchanged bytecode keeps a program's state; changed bytecode restarts it as it was", function()
   with_control(function(h)
     local lib, api = h.lib, h.api()
@@ -4903,6 +5034,34 @@ test("editor: setting another text shows it and clears the breakpoints (paste)",
     eq(find("mp_code").text, "c = 3\n")
     eq(gui.source_text(player), "c = 3\n")
     eq(proc.breakpoints, nil)
+  end)
+end)
+
+test("editor: the status says frozen, not no power", function()
+  with_gui(function(gui, player, find)
+    local p = { entity = { valid = true, unit_number = 1, get_signals = function() return nil end },
+      source = "wait(1000)\n", vm = run("wait(1000)\n", { ticks = 2 }), no_power = true }
+    storage.processors[1] = p
+    gui.open(player, 1, p)
+    gui.refresh(player, p)
+    local status = find("mp_status")
+    assert(status.caption:find("(no power)", 1, true), status.caption)
+    p.frozen = true -- and without power: frozen is what is shown
+    gui.refresh(player, p)
+    local c = status.caption
+    eq(type(c), "table")
+    eq(c[4][1], "macroprocessor.status-frozen")
+    assert(c[2]:find("Running", 1, true) and not c[2]:find("no power", 1, true), c[2])
+    -- a program that isn't running says only that
+    p.vm.paused = true
+    gui.refresh(player, p)
+    assert(status.caption:find("Paused", 1, true))
+    p.vm.paused, p.vm.status = nil, "halted"
+    gui.refresh(player, p)
+    assert(status.caption:find("Finished", 1, true))
+    p.vm, p.compile_error = nil, "1:1: bad"
+    gui.refresh(player, p)
+    eq(type(status.caption), "string")
   end)
 end)
 

@@ -80,7 +80,8 @@ The full list is in the [language reference](docs/language-spec.md).
 
 1. Research Circuit network, then craft a Macroprocessor (arithmetic combinator, constant
    combinator, 5 electronic circuits).
-2. Place it and connect power. Connect wires to its input side, and to its output side for
+2. Place it and connect power. On Aquilo it also needs a heat pipe nearby, or it freezes and
+   stops. Connect wires to its input side, and to its output side for
    whatever reads its signals.
 3. Click it to open the editor. Write a program and press **Run**. **Pause** freezes it, and
    **Run** continues it. **Stop** ends it and clears its outputs. **Reset** restarts it from the top.

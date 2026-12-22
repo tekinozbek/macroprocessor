@@ -34,6 +34,11 @@
       nothing until you pressed Run. Copies of a program you stopped, paused or that failed still
       don't run. Blueprints made with an older version keep their old state: make them again to
       change it.
+    - With Space Age, a Macroprocessor now needs heat on Aquilo, like the other combinators (50 kW).
+      Processors that are already on Aquilo without a heat pipe nearby will freeze and stop after
+      this update. Put a heat pipe next to them to start them again. A frozen processor keeps its
+      program, variables and outputs, and goes on from where it was when it thaws. The editor shows
+      that it is frozen. Nothing changes without Space Age.
   Bugfixes:
     - math.log10 and math.log2 now give exact results for powers of 10 and 2, as in Python:
       math.log10(1000) is 3.0, not 2.9999999999999996. Other numbers give the same results as

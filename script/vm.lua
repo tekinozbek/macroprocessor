@@ -2083,8 +2083,8 @@ expire_untils = function(vm, now)
   end
 end
 
--- The processor has no power this tick, so it doesn't run or check its handlers.
--- on_power fires again when full power comes back (spec 6.2).
+-- The processor has no power or is frozen this tick, so it doesn't run or check its handlers.
+-- on_power fires again when it runs with full power again (spec 6.2).
 function M.unpowered(vm)
   local hs = vm.handlers
   for i = 1, hs and #hs or 0 do

@@ -13,6 +13,7 @@ main.fast_replaceable_group = nil
 main.next_upgrade = nil
 main.sprites = graphics.entity_sprites(main.sprites)
 graphics.apply_display(main)
+main.frozen_patch = nil -- (drawn for the vanilla combinator's shape)
 
 -- Hidden output entity: a constant combinator stacked on the main entity and
 -- wired (script wires) to its output connectors. The VM writes output signals
@@ -41,5 +42,7 @@ output.activity_led_sprites = util.empty_sprite()
 output.activity_led_light = nil
 output.draw_circuit_wires = false
 output.draw_copper_wires = false
+output.heating_energy = nil -- never freezes: the main entity does (see data-updates.lua)
+output.frozen_patch = nil
 
 data:extend({ main, output })

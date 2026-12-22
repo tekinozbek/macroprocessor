@@ -378,12 +378,17 @@ end
 
 -- Returns the state as rich text, and the detail as plain text (or nil): an error
 -- message can quote the program's own strings, which mustn't be drawn as rich text.
+-- (A frozen processor's state is a localised string.)
 local status_text
 function M.status_text(proc)
   local text, detail = status_text(proc)
   if not detail and proc.import_error and not proc.compile_error then
     -- a library program it imports was saved with code it doesn't compile with
     text, detail = text .. " [color=yellow](old version of an import)[/color]", proc.import_error
+  end
+  local s = proc.vm and proc.vm.status
+  if proc.frozen and not proc.compile_error and not proc.vm.paused and (s == "running" or s == "waiting") then
+    text = { "", text, " [color=#80c8ff]", { "macroprocessor.status-frozen" }, "[/color]" }
   end
   return text, detail
 end
@@ -426,7 +431,7 @@ status_text = function(proc)
   else
     text = s
   end
-  if proc.no_power and (s == "running" or s == "waiting") then
+  if proc.no_power and not proc.frozen and (s == "running" or s == "waiting") then
     text = text .. " [color=yellow](no power)[/color]"
   end
   return text

@@ -288,7 +288,10 @@ signal directly costs, and programs that don't call `ref()` don't pay anything f
   tick's budget (free for small outputs).
 - Reaching the end of the program ends it, like `halt()`, unless event handlers are installed (see
   6.2). Outputs keep their values.
-- An unpowered processor doesn't run, but its state is kept. A runtime error halts the program and
+- An unpowered or frozen processor doesn't run, but its state is kept, and it goes on from there
+  when power or heat returns. Ticks still count in the meantime: a `wait(n)` or a timeout can be
+  over when it runs again. With Space Age it needs heat on Aquilo, like the other
+  combinators (50 kW), and freezes without a heat pipe nearby. A runtime error halts the program and
   shows the message, with the line (and function), in the editor.
 
 ```python
@@ -418,7 +421,7 @@ on_change(input.red, print)         # log every change on the red wire
 | `on_signal(sig, f)` | that signal's value changes | `f(sig, v)` |
 | `on_lt(sig, x, f)` / `on_gt` / `on_eq` / `on_neq` | the value becomes `<` / `>` / `==` / `!=` x | `f(sig, v)` |
 | `on_any(sig, ..., f)` | one of them becomes non-zero (none was) | `f(sig, v)` of the first non-zero one |
-| `on_power(f)` | full power returns after a brownout or a blackout (not at install) | `f()` |
+| `on_power(f)` | full power returns after a brownout or a blackout, or the processor thaws with full power (not at install) | `f()` |
 | `on_empty(f)` | the wire becomes empty | `f()` |
 | `on_nonempty(f)` | the wire gets its first signal | `f(signals)`, a sorted list of `(sig, v)` |
 

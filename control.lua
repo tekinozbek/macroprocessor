@@ -15,7 +15,7 @@
 --   lib_private = true|nil, lib_owner = player index|nil, -- lib_name is that player's own program
 --                               (else the force's Shared library)
 --   import_error = string|nil,  -- a library save its program didn't compile with (still runs the old code)
---   no_power = bool,
+--   no_power = bool, frozen = bool, -- why it doesn't run (as of its last turn)
 -- }
 -- storage.open_guis[player_index] = unit_number
 
@@ -867,7 +867,10 @@ local function step(proc, unit, entity, now, budget)
   local vm = proc.vm
   if not vm or vm.paused or (vm.status ~= "running" and vm.status ~= "waiting") then return 0 end
   proc.no_power = entity.status == defines.entity_status.no_power
-  if proc.no_power then
+  -- (the property, not entity.status, which shows one reason only: it can be frozen and without
+  -- power. Only an entity whose prototype needs heat can freeze: is_freezable.)
+  proc.frozen = entity.is_freezable and entity.frozen or false
+  if proc.no_power or proc.frozen then
     vm_mod.unpowered(vm)
     return 0
   end
