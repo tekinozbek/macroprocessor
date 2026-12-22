@@ -339,6 +339,42 @@ local function program_of(vm)
     modules = vm.modules }
 end
 
+local function deep_equal(a, b)
+  if type(a) ~= "table" or type(b) ~= "table" then
+    return a == b or (a ~= a and b ~= b) -- NaN (math.nan) is never == itself, but is the same constant
+  end
+  for k, v in pairs(a) do
+    if not deep_equal(v, b[k]) then return false end
+  end
+  for k in pairs(b) do
+    if a[k] == nil then return false end
+  end
+  return true
+end
+
+-- Puts a program back at its top, stopped: variables and outputs cleared, the console kept.
+-- A fresh VM of the compiled program, so nothing is compiled again.
+local function rewind(proc)
+  local vm = proc.vm
+  local fresh = vm_mod.new(program_of(vm))
+  fresh.log = vm.log
+  fresh.status, fresh.stopped = "halted", true
+  fresh.dirty = false
+  proc.vm = fresh
+  clear_outputs(proc)
+end
+
+-- If prog has the same bytecode as vm's program: vm carries on, with prog's line numbers and
+-- names (errors and the Debug pane use them). Returns whether it did.
+local function carry_on(vm, prog)
+  if not (vm.version == prog.version and deep_equal(vm.code, prog.code) and deep_equal(vm.consts, prog.consts)) then
+    return false
+  end
+  vm.lines, vm.functions, vm.var_names, vm.main_end = prog.lines, prog.functions, prog.var_names, prog.main_end
+  vm.modules = prog.modules
+  return true
+end
+
 -- Stop: end the program and rewind it to the top (variables and outputs
 -- cleared), keeping the console. Run then starts it from the top.
 local function stop_program(proc, why)
@@ -347,15 +383,10 @@ local function stop_program(proc, why)
     if vm.paused or vm.status == "running" or vm.status == "waiting" then
       vm_mod.log(vm, vm_mod.stamp(game.tick) .. " stopped" .. (why or ""))
     end
-    local fresh = vm_mod.new(program_of(vm))
-    fresh.log = vm.log
-    fresh.status = "halted"
-    fresh.stopped = true
-    fresh.dirty = false
-    fresh.outputs, fresh.out_signals = { red = {}, green = {} }, {}
-    proc.vm = fresh
+    rewind(proc)
+  else
+    clear_outputs(proc)
   end
-  clear_outputs(proc)
 end
 
 -- Pause: freeze where it is; outputs stay. Returns true if it paused.
@@ -370,19 +401,6 @@ local function resume_program(proc, why)
   local vm = proc.vm
   if not (vm and vm_mod.resume(vm, game.tick)) then return false end
   vm_mod.log(vm, vm_mod.stamp(game.tick) .. " resumed" .. (why or ""))
-  return true
-end
-
-local function deep_equal(a, b)
-  if type(a) ~= "table" or type(b) ~= "table" then
-    return a == b or (a ~= a and b ~= b) -- NaN (math.nan) is never == itself, but is the same constant
-  end
-  for k, v in pairs(a) do
-    if not deep_equal(v, b[k]) then return false end
-  end
-  for k in pairs(b) do
-    if a[k] == nil then return false end
-  end
   return true
 end
 
@@ -403,13 +421,7 @@ local function recompile_after_update(proc)
   proc.compile_error = nil
   set_imports(proc, prog.imports)
   local vm = proc.vm
-  if vm and vm.version == prog.version and deep_equal(vm.code, prog.code) and deep_equal(vm.consts, prog.consts) then
-    -- same bytecode: keep running, but take the new line numbers and names (errors and the
-    -- Debug pane use them)
-    vm.lines, vm.functions, vm.var_names, vm.main_end = prog.lines, prog.functions, prog.var_names, prog.main_end
-    vm.modules = prog.modules
-    return
-  end
+  if vm and carry_on(vm, prog) then return end
   local was_running = vm and not vm.paused and (vm.status == "running" or vm.status == "waiting")
   proc.vm = vm_mod.new(prog)
   if vm then proc.vm.log = vm.log end -- keep the console
@@ -804,15 +816,8 @@ end
 
 local function restart_by_circuit(proc, what)
   local draft = proc.draft -- keep unsaved editor text
-  local vm = proc.vm
-  if vm then
-    -- proc.vm was compiled from proc.source: a fresh VM of it, without compiling again
-    -- (a pulsing reset signal would otherwise recompile on every pulse)
-    local fresh = vm_mod.new(program_of(vm))
-    fresh.log = vm.log
-    fresh.status, fresh.stopped = "halted", true
-    proc.vm = fresh
-    clear_outputs(proc)
+  if proc.vm then
+    rewind(proc) -- (compiled from proc.source: a pulsing reset signal must not compile on every pulse)
   else
     -- (a circuit isn't a player: only the texts it carries and the Shared library)
     start_program(proc, proc.source, false, proc.import_owner, carried(proc, force_of(proc), nil))
@@ -1164,11 +1169,9 @@ local function update_importers(shelf, name, source, force_index)
         .. "still runs the previous version: " .. err
       vm_mod.log(vm, vm_mod.stamp(game.tick) .. " library program '" .. key .. "' was deployed but doesn't "
         .. "compile here; still running the previous version: " .. err)
-    elseif vm.version == prog.version and deep_equal(vm.code, prog.code) and deep_equal(vm.consts, prog.consts) then
+    elseif carry_on(vm, prog) then
       set_imports(proc, prog.imports)
       proc.import_error = nil
-      vm.lines, vm.functions, vm.var_names, vm.main_end = prog.lines, prog.functions, prog.var_names, prog.main_end
-      vm.modules = prog.modules
     else
       updated = updated + 1
       local paused = vm.paused

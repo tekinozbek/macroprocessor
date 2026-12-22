@@ -2,8 +2,8 @@
 
 local M = {}
 
--- Layout: a line "## Title" is a heading (shown in colour in the console,
--- see HEADING), entries are indented two spaces with descriptions in an
+-- Layout: a line "## Title" is a heading (its "## " becomes HEADING below and
+-- isn't shown), entries are indented two spaces with descriptions in an
 -- aligned column, and sections are separated by a blank line.
 
 local OVERVIEW = [[
@@ -584,7 +584,7 @@ local function lookup(topic)
   return "No help for '" .. topic .. "'. Try help()."
 end
 
--- Console lines starting with HEADING are drawn as headings (script/gui.lua).
+-- Marks a heading at the start of a console line. The console shows the line without it.
 M.HEADING = "\1"
 
 -- The help text before wrapping, and every topic name (tests check both).

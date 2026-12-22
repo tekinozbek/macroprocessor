@@ -62,8 +62,8 @@ styles.macroprocessor_gutter_label = {
   padding = 0,
 }
 
--- Console: a scroll pane of one label per line, so new lines are appended
--- without resetting the scroll position (setting a text-box's text does).
+-- Console: a scroll pane around one read-only text box (macroprocessor_log_textbox below), so
+-- the whole console can be selected and copied.
 styles.macroprocessor_log_pane = {
   type = "scroll_pane_style",
   parent = "deep_scroll_pane",

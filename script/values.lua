@@ -68,7 +68,6 @@ local function deref(x)
   return d(x)
 end
 
-M.NONE = { t = "none" }
 local function none() return { t = "none" } end
 M.none = none
 
@@ -483,12 +482,6 @@ function M.set_add(s, k)
     s.order[#s.order + 1] = e
   end
   return true
-end
-
-function M.set_has(s, k)
-  local e, err = enc(k)
-  if e == nil then return nil, err end
-  return s.keys[e] ~= nil
 end
 
 function M.set_del(s, k)

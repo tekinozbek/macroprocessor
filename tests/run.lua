@@ -5667,7 +5667,7 @@ local function determinism_probe()
     for _, line in ipairs(vm.log) do out[#out + 1] = "  " .. line end
     out[#out + 1] = "  outputs " .. canon(vm.outputs)
     local names = {}
-    for j, n in ipairs(vm.var_names) do names[#names + 1] = n .. "=" .. V.repr(vm.vars[j] == nil and V.NONE or vm.vars[j]) end
+    for j, n in ipairs(vm.var_names) do names[#names + 1] = n .. "=" .. V.repr(vm.vars[j] == nil and V.none() or vm.vars[j]) end
     out[#out + 1] = "  vars " .. table.concat(names, " ")
     ::continue::
   end

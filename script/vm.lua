@@ -57,7 +57,7 @@ function M.new(program)
 end
 
 -- Console lines. lines.seq counts every line ever added and lines.clears
--- every cls(), so the GUI can append only what is new.
+-- every cls(), so the GUI can tell when its text box is out of date.
 M.MAX_LINE = 2000 -- console lines are cut at this many characters
 
 function M.append(log, line)
@@ -634,6 +634,7 @@ build_ctx = function(vm, host)
       elseif lines[#lines] ~= "" then M.append(log, M.plain(lines[#lines])); log.open = true end
     end
   end
+  ctx.clear_log = function() M.clear_log(vm.log) end
   ctx.print_raw = function(text)
     M.log(vm, text)
   end

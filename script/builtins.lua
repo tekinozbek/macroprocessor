@@ -706,9 +706,7 @@ end
 FUNCS.cls = function(ctx, args, nargs, kw)
   local e = argn("cls", nargs, 0, 0) or no_kw("cls", kw)
   if e then return nil, e end
-  local log = ctx.vm.log
-  for i = #log, 1, -1 do log[i] = nil end
-  log.clears = (log.clears or 0) + 1
+  ctx.clear_log()
   return V.none()
 end
 
@@ -1192,7 +1190,8 @@ end
 
 METHODS.list.remove = function(ctx, self, args, nargs)
   for i = 1, self.n do
-    if (V.touch(1) or true) and V.eq(self[i], args[1]) then
+    V.touch(1)
+    if V.eq(self[i], args[1]) then
       for j = i, self.n - 1 do self[j] = self[j + 1] end
       self[self.n] = nil
       self.n = self.n - 1
@@ -1208,7 +1207,8 @@ local function seq_index(ctx, self, args, nargs)
   if not a then return nil, b end
   ctx.cost = ctx.cost + floor(self.n / 4)
   for i = a + 1, b do
-    if (V.touch(1) or true) and V.eq(self[i], args[1]) then return i - 1 end
+    V.touch(1)
+    if V.eq(self[i], args[1]) then return i - 1 end
   end
   return nil, V.repr(args[1]) .. " is not in " .. self.t
 end
@@ -1219,7 +1219,8 @@ local function seq_count(ctx, self, args, nargs)
   ctx.cost = ctx.cost + floor(self.n / 4)
   local c = 0
   for i = 1, self.n do
-    if (V.touch(1) or true) and V.eq(self[i], args[1]) then c = c + 1 end
+    V.touch(1)
+    if V.eq(self[i], args[1]) then c = c + 1 end
   end
   return c
 end
