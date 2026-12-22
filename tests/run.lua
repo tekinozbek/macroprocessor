@@ -3362,8 +3362,7 @@ local function with_control(fn)
         return #list > 0 and list or nil
       end
       ev.entity = entity
-      -- (what a blueprint can carry onto the entity before the event)
-      if ev.combinator_description then entity.combinator_description, ev.combinator_description = ev.combinator_description, nil end
+      -- (what a ghost can carry onto the entity before the event)
       if ev.last_user then entity.last_user, ev.last_user = ev.last_user, nil end
       handlers[defines.events.on_built_entity](ev)
       return storage.processors[unit], entity
@@ -3611,12 +3610,6 @@ test("library: imported texts are kept once per map", function()
     for i = 1, 5 do api.set_source(procs[i].entity.unit_number, "print(1)\n", 1) end
     h.configuration_changed()
     eq(next(storage.import_texts), nil)
-    -- processors from development builds that kept the texts on the processor move over
-    procs[1].import_ids, procs[1].imports = nil, { ["shared.big"] = "x = 5\n" }
-    procs[1].source = "import shared.big\nprint(shared.big.x)\n"
-    h.configuration_changed()
-    eq(procs[1].imports, nil)
-    eq(h.imported(procs[1], "shared.big"), "x = 5\n")
   end)
 end)
 
@@ -3808,21 +3801,17 @@ test("library: copies of a processor without an owner have none", function()
   end)
 end)
 
-test("update: old processors have no owner until a player runs them, and the development build's tooltip goes", function()
+test("update: old processors have no owner until a player runs them", function()
   with_control(function(h)
     local a, b = h.player(1), h.player(2)
-    local dev = "Owner: P1\nPlain imports come from P1's My programs"
     local p = h.build({ player_index = 1, tags = { macroprocessor_source = "wait(100)\n" } })
     local q = h.build({ player_index = 1, tags = { macroprocessor_source = "wait(100)\n" } })
     p.import_owner, q.import_owner = nil, nil -- as a 1.2.1 save left them: no owner
     p.entity.last_user = setmetatable({ valid = true, index = 2 }, {})
-    p.entity.combinator_description = dev
     q.entity.combinator_description = "a note of the player's own"
-    storage.owners_given = nil -- (a flag an earlier development build used for a one-time migration)
     h.configuration_changed()
     eq(p.import_owner, nil, "the update gives no owner, not even the last user")
     eq(q.import_owner, nil)
-    eq(p.entity.combinator_description, "")
     eq(q.entity.combinator_description, "a note of the player's own")
     -- the first player to press Run owns it, and keeps it
     b.text = "wait(100)\n"
@@ -3831,10 +3820,6 @@ test("update: old processors have no owner until a player runs them, and the dev
     a.text = "wait(100)\n"
     h.click(a, "reset", p)
     eq(p.import_owner, 2)
-    -- a blueprint of a development build's processor brings the text: dropped on build
-    local r = h.build({ player_index = 1, combinator_description = dev,
-      tags = { macroprocessor_source = "wait(100)\n" } })
-    eq(r.entity.combinator_description, "")
   end)
 end)
 
@@ -4527,10 +4512,6 @@ test("update: migrations from old saves run once", function()
     local api = h.api()
     local player = h.player(1)
     local p = h.build({ player_index = 1, tags = { macroprocessor_source = LOOP } })
-    -- 0.1.0 had one hidden output wired to both wires
-    local old = { valid = true }
-    old.destroy = function() old.valid = false end
-    p.output, p.out_red, p.out_green = old, nil, nil
     -- consoles from before stamps had a marker
     vm_mod.log(p.vm, "[5] started")
     storage.stamps_marked = nil
@@ -4542,9 +4523,6 @@ test("update: migrations from old saves run once", function()
     -- a save from before storage.import_texts
     storage.import_texts = nil
     h.configuration_changed()
-    eq(old.valid, false)
-    eq(p.output, nil)
-    assert(p.out_red and p.out_green, "one output per wire")
     eq(p.vm.log[#p.vm.log], "\2[5] started")
     eq(p.draft, "edited, not run")
     eq(closed, 1)

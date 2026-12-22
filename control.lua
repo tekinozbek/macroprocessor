@@ -178,16 +178,6 @@ local function library_then(force_index, owner, imports)
   return function(name) return lib(name) or saved(name) end
 end
 
--- A development build wrote the owner into the combinator description (the hover
--- tooltip): drop that text wherever it turns up.
-local function clear_dev_owner_text(entity)
-  if not (entity and entity.valid) then return end
-  local desc = entity.combinator_description
-  if type(desc) == "string" and desc:find("^Owner: .*\nPlain imports come from ") then
-    entity.combinator_description = ""
-  end
-end
-
 local function force_of(proc)
   return proc.entity and proc.entity.valid and proc.entity.force.index or nil
 end
@@ -195,11 +185,6 @@ end
 -- Imported texts are kept once per map, not once per processor:
 -- storage.import_texts[id] = source, and proc.import_ids = { [name] = id }.
 -- Texts no processor uses any more are dropped by sweep_import_texts.
-local function import_texts()
-  storage.import_texts = storage.import_texts or {} -- (a save from a build without it)
-  return storage.import_texts
-end
-
 local function text_id(s)
   local h = 5381
   for i = 1, #s, 64 do
@@ -208,7 +193,7 @@ local function text_id(s)
   end
   local base = string.format("%08x:%d", h, #s)
   local id, n = base, 1
-  local texts = import_texts()
+  local texts = storage.import_texts
   while texts[id] ~= nil and texts[id] ~= s do
     n = n + 1
     id = base .. ":" .. n
@@ -218,48 +203,33 @@ end
 
 -- { [name] = source } of a processor's imports (a fresh table), or nil.
 local function imports_of(proc)
-  if not proc then return nil end
-  if proc.imports then -- development builds kept the texts on the processor
-    local texts = proc.imports
-    proc.imports = nil
-    proc.import_ids = nil
-    for name, s in pairs(texts) do
-      local id = text_id(s)
-      import_texts()[id] = s
-      proc.import_ids = proc.import_ids or {}
-      proc.import_ids[name] = id
-    end
-  end
-  if not proc.import_ids then return nil end
+  if not (proc and proc.import_ids) then return nil end
   local out = {}
-  for name, id in pairs(proc.import_ids) do out[name] = import_texts()[id] end
+  for name, id in pairs(proc.import_ids) do out[name] = storage.import_texts[id] end
   return out
 end
 
 local function set_imports(proc, texts)
-  proc.imports = nil
   proc.import_ids = nil
   for name, s in pairs(texts or {}) do
     local id = text_id(s)
-    import_texts()[id] = s
+    storage.import_texts[id] = s
     proc.import_ids = proc.import_ids or {}
     proc.import_ids[name] = id
   end
 end
 
 local function imports_name(proc, name)
-  imports_of(proc) -- (moves old-style texts over)
   return proc.import_ids ~= nil and proc.import_ids[name] ~= nil
 end
 
 local function sweep_import_texts()
   local used = {}
   for _, proc in pairs(storage.processors) do
-    imports_of(proc)
     for _, id in pairs(proc.import_ids or {}) do used[id] = true end
   end
-  for id in pairs(import_texts()) do
-    if not used[id] then import_texts()[id] = nil end
+  for id in pairs(storage.import_texts) do
+    if not used[id] then storage.import_texts[id] = nil end
   end
 end
 
@@ -469,14 +439,9 @@ local function make_output(main, main_connector, out_connector)
 end
 
 -- One hidden constant combinator per output wire, so red and green can differ.
--- Also migrates processors from 0.1.0, which had a single one wired to both.
 local function ensure_outputs(proc)
   local main = proc.entity
   if not (main and main.valid) then return end
-  if proc.output then
-    if proc.output.valid then proc.output.destroy() end
-    proc.output = nil
-  end
   if not (proc.out_red and proc.out_red.valid) then
     if proc.written then proc.written.red = nil end
     proc.out_red = make_output(main, W.combinator_output_red, W.circuit_red)
@@ -599,7 +564,6 @@ local function on_built(event)
     end
   end
   if type(lib) == "string" then proc.lib_name = lib end -- checked against the library when opened
-  clear_dev_owner_text(entity) -- (a blueprint of a development build's processor carries it)
 end
 
 local function on_destroyed(event)
@@ -611,7 +575,7 @@ local function on_destroyed(event)
   hosts[unit] = nil
   cost.forget(unit)
   if proc then
-    for _, field in ipairs({ "output", "out_red", "out_green" }) do
+    for _, field in ipairs({ "out_red", "out_green" }) do
       local e = proc[field]
       if e and e.valid then e.destroy() end
     end
@@ -1007,7 +971,6 @@ local function on_gui_opened(event)
   if not (entity and entity.valid and entity.name == MAIN) then return end
   local player = game.get_player(event.player_index)
   local proc = storage.processors[entity.unit_number] or register(entity)
-  clear_dev_owner_text(entity)
   read_power(proc, entity)
   gui.open(player, entity.unit_number, proc)
   if proc.lib_name then show_link(player, proc) end
@@ -1494,7 +1457,6 @@ script.on_configuration_changed(function()
     local lines = not storage.stamps_marked and gui.console_lines(proc)
     if lines then vm_mod.mark_old_stamps(lines) end
     recompile_after_update(proc)
-    clear_dev_owner_text(proc.entity)
     -- (a processor from before owners existed has none: the next player to compile it owns it)
   end
   sweep_import_texts()
