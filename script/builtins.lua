@@ -1,8 +1,8 @@
 -- Native builtins, math functions and methods.
 -- Each function: f(ctx, args, nargs, kw) -> value  or  nil, error message.
---   ctx = { vm, host, cost = 0, name_of = function(key, SignalID) -> string, resolve = function(str) }
+--   ctx = { vm, host, name_of = function(key, SignalID) -> string, resolve = function(str) }
 --   args[1..nargs] positional, kw = { name -> value } or nil
--- Functions add to ctx.cost for work proportional to collection sizes.
+-- Functions charge steps for work proportional to collection sizes (V.touch, V.charge).
 
 local V = require("script.values")
 local int32 = require("script.int32")
@@ -55,7 +55,7 @@ end
 local function array_of(ctx, x)
   local arr, e = V.to_array(x, ctx.name_of)
   if not arr then return nil, e end
-  ctx.cost = ctx.cost + floor(arr.n / 4)
+  V.charge(floor(arr.n / 4))
   return arr
 end
 M.array_of = array_of
@@ -334,7 +334,6 @@ FUNCS.sum = function(ctx, args, nargs, kw)
     if type(arr[i]) == "string" then return nil, "sum() can't sum strings, use ''.join(seq) instead" end
     local r, e2 = V.binop("+", total, arr[i])
     if r == nil then return nil, e2 end
-    if e2 then V.touch(e2) end -- joining lists or tuples copies them, like + does
     total = r
   end
   return total
@@ -345,7 +344,7 @@ FUNCS.sorted = function(ctx, args, nargs, kw)
   if e then return nil, e end
   local arr, err = array_of(ctx, args[1])
   if not arr then return nil, err end
-  ctx.cost = ctx.cost + arr.n
+  V.charge(arr.n)
   local serr = sort_values(arr, arr.n, kw and kw.reverse and V.truthy(kw.reverse))
   if serr then return nil, serr end
   return list_from_array(arr)
@@ -359,7 +358,7 @@ function M.keyed(ctx, name, items, keys, kw)
     if e then return nil, e end
     local idx = {}
     for i = 1, n do idx[i] = i end
-    ctx.cost = ctx.cost + n
+    V.charge(n)
     local serr = sort_values(idx, n, kw and kw.reverse and V.truthy(kw.reverse), keys)
     if serr then return nil, serr end
     local out = {}
@@ -485,7 +484,7 @@ FUNCS.dict = function(ctx, args, nargs, kw)
     local t = typename(x)
     if t == "dict" then
       d = V.copy_keyed(x)
-      ctx.cost = ctx.cost + floor(x.n / 4)
+      V.charge(floor(x.n / 4))
     elseif t == "signals" then
       for _, k in ipairs(V.sorted_keys(x.v)) do V.dict_set(d, ctx.name_of(k, x.s[k]), x.v[k]) end
     else
@@ -699,7 +698,7 @@ FUNCS._join = function(ctx, args, nargs)
   local n = 0
   for i = 1, nargs do n = n + #args[i] end
   if n > V.MAX_STR then return nil, "string too large (over 100,000 characters)" end
-  ctx.cost = ctx.cost + floor(n / 64)
+  V.charge(floor(n / 64))
   return table.concat(args, "", 1, nargs)
 end
 
@@ -947,7 +946,7 @@ FUNCS["random.shuffle"] = function(ctx, args, nargs)
     local j = below(ctx, i) + 1
     l[i], l[j] = l[j], l[i]
   end
-  ctx.cost = ctx.cost + floor(l.n / 4)
+  V.charge(floor(l.n / 4))
   return V.none()
 end
 
@@ -1166,7 +1165,7 @@ METHODS.list.insert = function(ctx, self, args, nargs)
   for j = self.n, i + 1, -1 do self[j + 1] = self[j] end
   self[i + 1] = args[2]
   self.n = self.n + 1
-  ctx.cost = ctx.cost + floor((self.n - i) / 4)
+  V.charge(floor((self.n - i) / 4))
   return V.none()
 end
 
@@ -1184,7 +1183,7 @@ METHODS.list.pop = function(ctx, self, args, nargs)
   for j = i + 1, self.n - 1 do self[j] = self[j + 1] end
   self[self.n] = nil
   self.n = self.n - 1
-  ctx.cost = ctx.cost + floor((self.n - i) / 4)
+  V.charge(floor((self.n - i) / 4))
   return v
 end
 
@@ -1195,7 +1194,7 @@ METHODS.list.remove = function(ctx, self, args, nargs)
       for j = i, self.n - 1 do self[j] = self[j + 1] end
       self[self.n] = nil
       self.n = self.n - 1
-      ctx.cost = ctx.cost + floor(self.n / 4)
+      V.charge(floor(self.n / 4))
       return V.none()
     end
   end
@@ -1205,7 +1204,7 @@ end
 local function seq_index(ctx, self, args, nargs)
   local a, b = span("index", self.n, args[2], args[3])
   if not a then return nil, b end
-  ctx.cost = ctx.cost + floor(self.n / 4)
+  V.charge(floor(self.n / 4))
   for i = a + 1, b do
     V.touch(1)
     if V.eq(self[i], args[1]) then return i - 1 end
@@ -1216,7 +1215,7 @@ METHODS.list.index = seq_index
 METHODS.tuple.index = seq_index
 
 local function seq_count(ctx, self, args, nargs)
-  ctx.cost = ctx.cost + floor(self.n / 4)
+  V.charge(floor(self.n / 4))
   local c = 0
   for i = 1, self.n do
     V.touch(1)
@@ -1230,7 +1229,7 @@ METHODS.tuple.count = seq_count
 METHODS.list.sort = function(ctx, self, args, nargs, kw)
   local e = kw_only("sort", kw, { reverse = true }) -- (the compiler handles key=)
   if e then return nil, e end
-  ctx.cost = ctx.cost + self.n
+  V.charge(self.n)
   local arr = { n = self.n }
   for i = 1, self.n do arr[i] = self[i] end
   local serr = sort_values(arr, arr.n, kw and kw.reverse and V.truthy(kw.reverse))
@@ -1251,7 +1250,7 @@ end
 METHODS.list.reverse = function(ctx, self, args, nargs)
   local n = self.n
   for i = 1, floor(n / 2) do self[i], self[n - i + 1] = self[n - i + 1], self[i] end
-  ctx.cost = ctx.cost + floor(n / 4)
+  V.charge(floor(n / 4))
   return V.none()
 end
 
@@ -1264,7 +1263,7 @@ end
 METHODS.list.copy = function(ctx, self, args, nargs)
   local r = { t = "list", n = self.n }
   for i = 1, self.n do r[i] = self[i] end
-  ctx.cost = ctx.cost + floor(self.n / 4)
+  V.charge(floor(self.n / 4))
   return r
 end
 
@@ -1282,21 +1281,21 @@ end
 METHODS.dict.keys = function(ctx, self)
   local r = { t = "list", n = self.n }
   for i, en in ipairs(self.order) do r[i] = self.keys[en] end
-  ctx.cost = ctx.cost + floor(self.n / 4)
+  V.charge(floor(self.n / 4))
   return r
 end
 
 METHODS.dict.values = function(ctx, self)
   local r = { t = "list", n = self.n }
   for i, en in ipairs(self.order) do r[i] = self.vals[en] end
-  ctx.cost = ctx.cost + floor(self.n / 4)
+  V.charge(floor(self.n / 4))
   return r
 end
 
 METHODS.dict.items = function(ctx, self)
   local r = { t = "list", n = self.n }
   for i, en in ipairs(self.order) do r[i] = V.tuple({ self.keys[en], self.vals[en] }, 2) end
-  ctx.cost = ctx.cost + floor(self.n / 4)
+  V.charge(floor(self.n / 4))
   return r
 end
 
@@ -1333,7 +1332,7 @@ end
 
 METHODS.dict.copy = function(ctx, self)
   local r = V.copy_keyed(self)
-  ctx.cost = ctx.cost + floor(self.n / 4)
+  V.charge(floor(self.n / 4))
   return r
 end
 
@@ -1372,7 +1371,7 @@ end
 
 METHODS.set.copy = function(ctx, self)
   local r = V.copy_keyed(self)
-  ctx.cost = ctx.cost + floor(self.n / 4)
+  V.charge(floor(self.n / 4))
   return r
 end
 
@@ -1387,7 +1386,6 @@ local function set_method(op, name)
         other, err = FUNCS.set(ctx, { other }, 1)
         if not other then return nil, err end
       end
-      ctx.cost = ctx.cost + floor((r.n + other.n) / 4)
       r = V.binop(op, r, other)
     end
     return r
@@ -1455,7 +1453,7 @@ METHODS.str.split = function(ctx, self, args, nargs)
       pos = j + 1
     end
   end
-  ctx.cost = ctx.cost + floor(r.n / 4)
+  V.charge(floor(r.n / 4))
   return r
 end
 
@@ -1627,7 +1625,7 @@ METHODS.str.format = function(ctx, self, args, nargs, kw)
       i = j + 1
     end
   end
-  ctx.cost = ctx.cost + floor(size / 64)
+  V.charge(floor(size / 64))
   return table.concat(out)
 end
 
@@ -1638,7 +1636,7 @@ METHODS.signals.items = function(ctx, self)
     r.n = r.n + 1
     r[r.n] = V.tuple({ ctx.name_of(k, self.s[k]), self.v[k] }, 2)
   end
-  ctx.cost = ctx.cost + floor(r.n / 4)
+  V.charge(floor(r.n / 4))
   return r
 end
 
@@ -1648,7 +1646,7 @@ METHODS.signals.keys = function(ctx, self)
     r.n = r.n + 1
     r[r.n] = ctx.name_of(k, self.s[k])
   end
-  ctx.cost = ctx.cost + floor(r.n / 4)
+  V.charge(floor(r.n / 4))
   return r
 end
 
@@ -1658,7 +1656,7 @@ METHODS.signals.values = function(ctx, self)
     r.n = r.n + 1
     r[r.n] = self.v[k]
   end
-  ctx.cost = ctx.cost + floor(r.n / 4)
+  V.charge(floor(r.n / 4))
   return r
 end
 
@@ -1701,7 +1699,7 @@ METHODS.signals.quality = function(ctx, self, args, nargs, kw)
     end
     if keep then v[k], s[k] = value, sig end
   end
-  ctx.cost = ctx.cost + floor(n / 4)
+  V.charge(floor(n / 4))
   return { t = "vec", v = v, s = s }
 end
 

@@ -2930,6 +2930,184 @@ test("ref: references survive save/load and count for memory", function()
   assert(m < 4100, tostring(m)) -- 3 lists of 1000, plus the 1000 refs in c
 end)
 
+test("steps: every operation costs the steps it always did, on the same ticks", function()
+  -- Programs rely on how long they take. Each line: a program (after the setup below), the steps
+  -- it takes in all, and the tick it ends on with 7 steps
+  -- per tick (never: checking its handlers takes them all). These are the counts from
+  -- before the charging was moved to one place (script/values.lua, touch and charge). If one has
+  -- to change, the timing of players' programs changes: ask first, and say so in the changelog.
+  local setup = "xs=list(range(40))\nys=[str(i) for i in xs]\nfs=[i*1.5 for i in xs]\nd={i:i for i in xs}\n"
+    .. "s=set(xs)\nt=tuple(xs)\nst='abc,'*200\nps=[(40-i,i) for i in xs]\nM=0\n"
+  local function measure(src, budget)
+    local vm, host = vm_mod.new(assert(compiler.compile(setup .. src .. "\nM=1\n", resolve))), make_host()
+    for i = 1, 60 do host.red["item:thing-" .. i] = i * 7 end
+    host.red["virtual:signal-A"], host.green["virtual:signal-A"], host.green["item:w"] = 5, -5, 3
+    local total = 0
+    for now = 0, 4000 do
+      host.now = now
+      if now == 2 then
+        host.red = { ["item:thing-1"] = 1 }
+        for i = 1, 40 do host.red["item:q" .. i] = i end
+      end
+      vm_mod.wake(vm, now, host, budget)
+      if vm.status == "running" then total = total + vm_mod.run(vm, host, budget) end
+      if vm.status == "halted" or vm.status == "error" then return total, now, vm.error end
+    end
+  end
+  local n = 0
+  for src, steps, last in ([==[
+x=xs+xs => 1235 176
+x=t+t => 1235 176
+x=xs*3 => 1245 177
+x=3*t => 1245 177
+x=s|{1,99} => 1237 176
+x=s&{1,99} => 1227 175
+x=s-{1} => 1235 176
+x=s^{1,99} => 1237 176
+x=d|{1:2,99:1} => 1239 176
+x=st+st => 1240 177
+x=st*3 => 1252 178
+x='b' in st => 1227 175
+x=30 in xs => 1222 174
+x=30 in s => 1215 173
+x=xs==list(xs) => 1236 176
+x=d==dict(d) => 1246 177
+x=s=={1} => 1216 173
+x=xs<ys if False else xs<xs => 1227 175
+x=input.red+input.red => 1275 179
+x=input.red*2 => 1245 176
+x=-input.red => 1244 176
+x=input.red==input.red => 1275 179
+x=input==input => 1275 179
+x=len(input) => 1229 174
+x=dict(input.red) => 1244 176
+x=input.red.items() => 1244 176
+x=input.red.keys() => 1244 176
+x=input.red.values() => 1244 176
+x=input.red.quality('normal') => 1245 176
+x='x' in input.red => 1230 174
+x=sorted(ps) => 1389 198
+x=sorted(xs) => 1264 180
+x=sorted(xs,key=lambda x:-x) => 1548 221
+x=sorted(ys,reverse=True) => 1265 180
+x=min(xs) => 1224 174
+x=max(xs,key=lambda x:x) => 1468 209
+x=sum(xs) => 1224 174
+x=sum([[1,2],[3]]*9,[]) => 1236 176
+x=sum(fs) => 1224 174
+x=reversed(xs) => 1224 174
+x=list(enumerate(xs)) => 1235 176
+x=zip(xs,ys) => 1235 176
+x=any(xs) => 1224 174
+x=all(xs) => 1224 174
+x=list(xs) => 1224 174
+x=tuple(xs) => 1224 174
+x=set(xs) => 1234 176
+x=set(ps) => 1394 199
+x=dict(ps) => 1234 176
+x=dict(d,a=1) => 1235 176
+x=str(xs) => 1224 174
+x=repr(d) => 1234 176
+x=f'{xs}{st}' => 1241 177
+x=xs[2:30] => 1224 174
+x=st[::2] => 1317 188
+x=xs[::-1] => 1227 175
+x=xs.copy() => 1224 174
+x=xs.index(30) => 1232 175
+x=xs.count(3) => 1235 176
+x=t.index(30) => 1232 175
+x=d.keys() => 1224 174
+x=d.values() => 1224 174
+x=d.items() => 1224 174
+x=d.copy() => 1234 176
+x=d.get(3) => 1215 173
+x=s.copy() => 1234 176
+x=s.union(xs) => 1275 182
+x=s.union({1},[2]) => 1258 179
+x=s.intersection({1}) => 1226 175
+x=s.difference(xs) => 1255 179
+x=st.split(',') => 1277 182
+x=st.split() => 1226 175
+x=','.join(ys) => 1226 175
+x=st.strip() => 1226 175
+x=st.strip('a') => 1227 175
+x=st.count('a') => 1227 175
+x=st.replace('a','b') => 1228 175
+x='{}'.format(xs) => 1227 175
+x='{} {}'.format(st,st) => 1241 177
+x=format(5,'>20') => 1215 173
+x=math.gcd(12,18) => 1215 173
+x=random.choice(xs) => 1224 174
+x={(i,i):i for i in xs} => 1696 242
+x=(1,2) in set(ps) => 1402 200
+x=divmod(7,2) => 1215 173
+x=st<st => 1227 175
+x=int('5') => 1214 173
+xs+=xs => 1225 174
+xs*=2 => 1235 176
+s|={1,99,100} => 1239 176
+s&={1,2} => 1218 173
+s-={1,2} => 1236 176
+s^={1,99} => 1237 176
+d|={1:2,99:1} => 1219 174
+xs.append(1) => 1215 173
+xs.extend(xs) => 1225 174
+xs.insert(0,1) => 1226 175
+xs.pop() => 1214 173
+xs.pop(0) => 1224 174
+xs.remove(30) => 1231 175
+xs.sort() => 1254 179
+xs.sort(key=lambda x:-x) => 1550 221
+ps.sort() => 1379 196
+xs.reverse() => 1224 174
+xs.clear() => 1214 173
+d.update({1:5,77:1}) => 1220 174
+d.pop(30) => 1225 174
+d.setdefault(99,1) => 1216 173
+s.add(99) => 1215 173
+s.remove(30) => 1225 174
+s.discard(1) => 1225 174
+s.pop() => 1224 174
+del xs[0] => 1223 174
+del xs[-1] => 1213 173
+del xs[-1]; del xs[-1]; del xs[-1]; z=xs+xs => 1239 177
+del d[30] => 1224 174
+xs[1:3]=ys => 1245 177
+random.seed(1); random.shuffle(xs) => 1227 175
+output=input.red => 1243 176
+output={'A':1,'B':2,'C':3,'D':4} => 1223 174
+output.red=input.red*2 => 1260 177
+output=input.red; x=len(output) => 1261 177
+clear(output) => 1213 173
+for i in input.red: pass => 1427 193
+for i in xs: pass => 1334 190
+for c in st[:20]: pass => 1288 183
+a,b=ps[0] => 1217 173
+t+=t => 1235 176
+st+=st => 1240 177
+x=xs+xs; y=x+x; z=s|s => 1323 188
+wait_change(input.red,timeout=3) => 1229 177
+wait_gt(ANY_SIGNAL,9999999,timeout=3) => 1231 177
+wait_gt(EVERY_SIGNAL,300,timeout=3) => 1231 177
+wait_any(ANY_SIGNAL) => 1230 174
+wait_nonempty() => 1233 175
+wait_empty(timeout=2) => 1217 174
+on_change(input.red,lambda c:c); wait(3); halt() => 1232 never
+on_change(input.red,sorted); wait(5); halt() => 1230 never
+on_nonempty(input.red,sorted); wait(5); halt() => 1215 never
+wait_until(lambda: len(xs+xs)>999,timeout=3) => 1335 177
+]==]):gmatch("([^\n]+) => (%d+) (%w+)\n") do
+    n = n + 1
+    src = src:gsub("; ", "\n")
+    local total, _, e = measure(src, 100000)
+    eq(e, nil, src)
+    eq(total, tonumber(steps), src .. ": steps")
+    local _, now = measure(src, 7)
+    eq(tostring(now or "never"), last, src .. ": last tick")
+  end
+  eq(n, 140)
+end)
+
 test("ref: whole-wire reads through a reference cost like input", function()
   local inputs = { red = {} }
   for i = 1, 400 do inputs.red["item:thing-" .. i] = i end

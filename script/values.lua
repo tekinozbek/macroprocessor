@@ -27,9 +27,13 @@ local M = {}
 local floor = math.floor
 local wrap = int32.wrap
 
--- Work accounting. Operations that touch many elements call touch(n); the VM
--- charges ops/4 extra steps after each instruction and resets the counter.
--- One instruction may not do more than MAX_OPS units of work.
+-- Work accounting: the one place where operations add extra steps to an instruction's own one.
+--   touch(n)   n small units of work, 4 to a step. One instruction may not do more than MAX_OPS.
+--   charge(n)  n whole steps, for work a length limit already bounds (copying a list, ...).
+-- The VM adds both to the steps it ran and resets them (script/vm.lua). When it does so decides on
+-- which tick a program goes on, so moving work from one to the other changes programs' timing
+-- (the "steps:" tests hold today's counts).
+M.steps = 0
 M.ops = 0
 M.MAX_OPS = 250000
 M.MAX_STR = 100000   -- longest string a program can build
@@ -46,6 +50,9 @@ local function touch(n)
   if ops > M.MAX_OPS then throw("operation too large (more than 250,000 elements of work in one step)") end
 end
 M.touch = touch
+
+local function charge(n) M.steps = M.steps + n end
+M.charge = charge
 
 -- Names signals in str()/repr() of a wire; the VM points this at the host's namer.
 M.name_of = nil
@@ -668,6 +675,7 @@ local function concat_seq(a, b, t)
   local r = { t = t, n = a.n + b.n }
   for i = 1, a.n do r[i] = a[i] end
   for i = 1, b.n do r[a.n + i] = b[i] end
+  charge(floor(r.n / 4))
   return r
 end
 
@@ -681,6 +689,7 @@ local function repeat_seq(a, k, t)
       r[r.n] = a[i]
     end
   end
+  charge(floor(r.n / 4))
   return r
 end
 
@@ -735,7 +744,7 @@ local function set_op(op, a, b)
   return r
 end
 
--- Returns value or nil, error. Also returns an extra cost (number of elements touched).
+-- Returns value or nil, error.
 function M.binop(op, a, b)
   if intlike(a) and intlike(b) then
     a, b = num(a), num(b)
@@ -772,8 +781,7 @@ function M.binop(op, a, b)
       return a .. b
     end
     if ta == tb and (ta == "list" or ta == "tuple") then
-      local r, e = concat_seq(a, b, ta)
-      return r, e or (a.n + b.n)
+      return concat_seq(a, b, ta)
     end
   elseif op == "*" then
     if ta == "str" and intlike(b) then
@@ -785,19 +793,20 @@ function M.binop(op, a, b)
     end
     if tb == "str" and intlike(a) then return M.binop(op, b, a) end
     if (ta == "list" or ta == "tuple") and intlike(b) then
-      local r, e = repeat_seq(a, num(b), ta)
-      return r, e or r.n
+      return repeat_seq(a, num(b), ta)
     end
     if (tb == "list" or tb == "tuple") and intlike(a) then return M.binop(op, b, a) end
   elseif op == "|" and ta == "dict" and tb == "dict" then
     local r = M.new_dict()
     for _, e in ipairs(a.order) do M.dict_set(r, a.keys[e], a.vals[e]) end
     for _, e in ipairs(b.order) do M.dict_set(r, b.keys[e], b.vals[e]) end
-    return r, r.n
+    charge(floor(r.n / 4))
+    return r
   end
   if ta == "set" and tb == "set" then
     local r, e = set_op(op, a, b)
-    return r, e or (a.n + b.n)
+    if r then charge(floor((a.n + b.n) / 4)) end
+    return r, e
   end
   return bad_operands(op, a, b)
 end
@@ -812,7 +821,8 @@ function M.inplace(op, a, b)
     if a.n + arr.n > M.MAX_LEN then return nil, "list too long (over 100,000 items)" end
     for i = 1, arr.n do a[a.n + i] = arr[i] end
     a.n = a.n + arr.n
-    return a, arr.n
+    charge(floor(arr.n / 4))
+    return a
   end
   if ta == "list" and op == "*" and intlike(b) then
     local r, e = repeat_seq(a, num(b), "list")
@@ -820,17 +830,19 @@ function M.inplace(op, a, b)
     for i = r.n + 1, a.n do a[i] = nil end
     for i = 1, r.n do a[i] = r[i] end
     a.n = r.n
-    return a, r.n
+    return a
   end
   if ta == "set" and tb == "set" and (op == "|" or op == "&" or op == "-" or op == "^") then
     local r, e = set_op(op, a, b)
     if not r then return nil, e end
     a.keys, a.order, a.n = r.keys, r.order, r.n
-    return a, a.n + b.n
+    charge(floor((a.n + b.n) / 4)) -- (a is the result here)
+    return a
   end
   if ta == "dict" and tb == "dict" and op == "|" then
     for _, e in ipairs(b.order) do M.dict_set(a, b.keys[e], b.vals[e]) end
-    return a, b.n
+    charge(floor(b.n / 4))
+    return a
   end
   return M.binop(op, a, b)
 end

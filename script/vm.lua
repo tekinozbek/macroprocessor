@@ -413,7 +413,7 @@ local function set_item(obj, idx, value, ctx)
   return nil, "'" .. t .. "' object does not support item assignment"
 end
 
-local function del_item(ctx, obj, idx)
+local function del_item(obj, idx)
   local t = typename(obj)
   if t == "list" then
     local i, e = seq_index(obj, idx, obj.n)
@@ -421,7 +421,7 @@ local function del_item(ctx, obj, idx)
     for j = i, obj.n - 1 do obj[j] = obj[j + 1] end
     obj[obj.n] = nil
     obj.n = obj.n - 1
-    ctx.cost = ctx.cost + floor((obj.n - i) / 4)
+    V.charge(floor((obj.n - i) / 4))
     return true
   elseif t == "dict" then
     local v, e = V.dict_del(obj, idx)
@@ -447,7 +447,7 @@ local function get_slice(ctx, obj, lo, hi, step)
   else return nil, "'" .. t .. "' object can't be sliced" end
   local idx, e = slice_indices(n, lo, hi, step)
   if not idx then return nil, e end
-  ctx.cost = ctx.cost + floor(#idx / 4)
+  V.charge(floor(#idx / 4))
   if t == "str" then
     local parts = {}
     for k, i in ipairs(idx) do parts[k] = obj:sub(i, i) end
@@ -482,7 +482,7 @@ local function set_slice(ctx, obj, lo, hi, value)
   for i = 1, obj.n do obj[i] = nil end
   for i, v in ipairs(new) do obj[i] = v end
   obj.n = #new
-  ctx.cost = ctx.cost + floor(obj.n / 4)
+  V.charge(floor(obj.n / 4))
   return true
 end
 
@@ -516,7 +516,7 @@ local function to_output_table(ctx, value)
       n = int32.wrap((v[key] or 0) + n)
       if n == 0 then v[key], s[key] = nil, nil else v[key], s[key] = n, sig end
     end
-    ctx.cost = ctx.cost + floor(value.n / 4)
+    V.charge(floor(value.n / 4))
     return v, s
   end
   return nil, "output needs a set of signals (e.g. input * 2) or a dict like {\"iron-plate\": 5}"
@@ -578,8 +578,8 @@ local build_ctx
 local function make_ctx(vm, host)
   V.name_of = host.signal_name
   local ctx = ctx_cache[vm]
+  V.steps = 0
   if ctx and ctx.host == host then
-    ctx.cost = 0
     V.deref = ctx.deref
     return ctx
   end
@@ -590,7 +590,7 @@ local function make_ctx(vm, host)
 end
 
 build_ctx = function(vm, host)
-  local ctx = { vm = vm, host = host, cost = 0 }
+  local ctx = { vm = vm, host = host }
   ctx.deref = function(r) return deref(vm, host, r) end
   ctx.resolve = function(name)
     if host.resolve then return host.resolve(name) end
@@ -1034,9 +1034,9 @@ run_inner = function(vm, host, budget)
   end
 
   while executed < budget do
-    if ctx.cost > 0 then
-      executed = executed + ctx.cost
-      ctx.cost = 0
+    if V.steps > 0 then
+      executed = executed + V.steps
+      V.steps = 0
     end
     local w = V.ops
     if w > 0 then
@@ -1125,12 +1125,16 @@ run_inner = function(vm, host, budget)
       local b = stack[sp]
       stack[sp] = nil
       sp = sp - 1
+      local before = V.steps
       local r, e = V.binop(ins[2], stack[sp], b)
       if r == nil then
         err_out(e)
         return executed
       end
-      if e then executed = executed + floor(e / 4) end
+      if V.steps ~= before then -- counts now, before the check of the budget
+        executed = executed + V.steps - before
+        V.steps = before
+      end
       stack[sp] = r
       pc = pc + 1
     elseif op == "BIN_I" then
@@ -1138,12 +1142,16 @@ run_inner = function(vm, host, budget)
       local b = stack[sp]
       stack[sp] = nil
       sp = sp - 1
-      local r, e = V.inplace(ins[2], stack[sp], b, ctx)
+      local before = V.steps
+      local r, e = V.inplace(ins[2], stack[sp], b)
       if r == nil then
         err_out(e)
         return executed
       end
-      if e then executed = executed + floor(e / 4) end
+      if V.steps ~= before then -- counts now, before the check of the budget
+        executed = executed + V.steps - before
+        V.steps = before
+      end
       stack[sp] = r
       pc = pc + 1
     elseif op == "CMP" then
@@ -1312,7 +1320,7 @@ run_inner = function(vm, host, budget)
       local idx, obj = stack[sp], stack[sp - 1]
       stack[sp], stack[sp - 1] = nil, nil
       sp = sp - 2
-      local ok, e = del_item(ctx, obj, idx)
+      local ok, e = del_item(obj, idx)
       if not ok then
         err_out(e)
         return executed
@@ -1914,7 +1922,7 @@ run_inner = function(vm, host, budget)
   end
 
   vm.pc, vm.sp = pc, sp
-  executed = executed + ctx.cost + floor(V.ops / 4)
+  executed = executed + V.steps + floor(V.ops / 4)
   V.ops = 0
   if executed > budget then vm.debt = executed - budget end
   return executed
@@ -2242,7 +2250,7 @@ function M.wake(vm, now, host, budget)
     local ctx = make_ctx(vm, host)
     V.ops = 0
     local ok, entered, epc, e = pcall(enter_handlers, vm, ctx)
-    local cost = ctx.cost + floor(V.ops / 4)
+    local cost = V.steps + floor(V.ops / 4)
     V.ops = 0
     V.name_of, V.deref = nil, nil
     if budget then vm.debt = (vm.debt or 0) + cost end
