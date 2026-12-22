@@ -43,6 +43,7 @@
       on a whole wire does less work while nothing happens, and a sleeping program is checked
       faster. Steps and results stay the same.
     - Reading or writing a signal by a name in a variable, such as input[name], takes less time.
+    - Typing in the editor is faster in long programs.
   Bugfixes:
     - math.log10 and math.log2 now give exact results for powers of 10 and 2, as in Python:
       math.log10(1000) is 3.0, not 2.9999999999999996. Other numbers give the same results as

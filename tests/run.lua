@@ -5195,6 +5195,29 @@ test("editor: setting another text shows it and clears the breakpoints (paste)",
   end)
 end)
 
+test("editor: an edit in a long program is found without going over every character", function()
+  local gui = require("script.gui")
+  local line = "    output.A = input.B  # x\n"
+  local old = line:rep(2000)
+  for _, at in ipairs({ 0, #line * 1000, #old - 1 }) do
+    -- a tab typed at the start, in the middle and near the end
+    bounded(20000, function()
+      local text, caret = gui.edit_assist(old, old:sub(1, at) .. "\t" .. old:sub(at + 1))
+      assert(text == old:sub(1, at) .. "    " .. old:sub(at + 1), "at " .. at)
+      eq(caret, at + 4)
+    end)
+  end
+  -- every small edit: the tab is found whatever is the same around it
+  for _, a in ipairs({ "", "a", "aa", "aab", "abab", "\n\n", "a\n\na" }) do
+    for at = 0, #a do
+      for cut = 0, #a - at do
+        local new = a:sub(1, at) .. "\t" .. a:sub(at + cut + 1)
+        eq(gui.edit_assist(a, new), (new:gsub("\t", "    ")), "edit of " .. a)
+      end
+    end
+  end
+end)
+
 test("editor: the status says frozen, not no power", function()
   with_gui(function(gui, player, find)
     local p = { entity = { valid = true, unit_number = 1, get_signals = function() return nil end },

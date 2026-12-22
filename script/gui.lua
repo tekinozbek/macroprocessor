@@ -748,17 +748,25 @@ end
 
 M.DEFAULT_INDENT = 4
 
+-- How many bytes a and b share at the start. Halves the range and compares pieces: going
+-- byte by byte took milliseconds per key press in a long program.
 local function common_prefix(a, b)
-  local n = math.min(#a, #b)
-  local i = 0
-  while i < n and a:byte(i + 1) == b:byte(i + 1) do i = i + 1 end
-  return i
+  local lo, hi = 0, math.min(#a, #b) -- the first lo bytes are equal; hi is the most there can be
+  while lo < hi do
+    local mid = math.floor((lo + hi + 1) / 2)
+    if a:sub(lo + 1, mid) == b:sub(lo + 1, mid) then lo = mid else hi = mid - 1 end
+  end
+  return lo
 end
 
+-- The same at the end, at most `limit` bytes.
 local function common_suffix(a, b, limit)
-  local i = 0
-  while i < limit and a:byte(#a - i) == b:byte(#b - i) do i = i + 1 end
-  return i
+  local lo, hi = 0, limit
+  while lo < hi do
+    local mid = math.floor((lo + hi + 1) / 2)
+    if a:sub(#a - mid + 1, #a - lo) == b:sub(#b - mid + 1, #b - lo) then lo = mid else hi = mid - 1 end
+  end
+  return lo
 end
 
 -- Returns new_text, caret (characters before the caret) or nil if no change.
