@@ -726,6 +726,9 @@ booleans, or tables tagged with `t` (see `script/values.lua`).
   the VM state. A copy starts from the top if the original was running or had finished (reached its
   end or called `halt()`). If it was stopped, paused or failed, the copy is stopped. Undo and the
   ghosts of destroyed processors work the same way.
+- A blueprint pasted over a processor that is already there gives it the blueprint's program, which
+  starts as in a new copy. If the processor has the same program already, it carries on and keeps
+  the imports it has. A processor that was empty in the blueprint changes nothing.
 - A quality upgrade (upgrade planner) keeps the whole program: it carries on in the new processor,
   with its variables, outputs and console.
 - Imports are linked before compiling: each module's names are prefixed with its name

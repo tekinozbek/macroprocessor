@@ -4396,6 +4396,50 @@ test("circuit control: a signal from a combinator built in the same tick isn't a
   end)
 end)
 
+test("blueprint: pasted over a processor, it replaces another program", function()
+  with_control(function(h)
+    local a, b = h.player(1), h.player(2)
+    h.lib.save(h.lib.private(1), "mine", "def f():\n    return 'secret'\n", "P1", 0)
+    local function paste(e, tags, player_index)
+      h.handlers[defines.events.on_blueprint_settings_pasted]({ entity = e, tags = tags, player_index = player_index })
+    end
+    local p, e = h.build({ player_index = 1, tags = { macroprocessor_source = LOOP, macroprocessor_library = "loop" } })
+    h.on_tick(1)
+    h.on_tick(2)
+    local vm = p.vm
+    -- the same program carries on, whatever else the blueprint says
+    paste(e, { macroprocessor_source = LOOP, macroprocessor_stopped = true }, 1)
+    eq(p.vm, vm)
+    -- one that was empty in the blueprint changes nothing
+    paste(e, nil, 1)
+    eq(p.vm, vm)
+    -- another program: it runs, open editors show it, and typed text is mentioned
+    storage.open_guis[1] = e.unit_number
+    a.text = "typed = 1\n"
+    p.breakpoints = { [1] = true }
+    paste(e, { macroprocessor_source = "output.A = 7\n" }, 2)
+    eq(p.source, "output.A = 7\n")
+    eq(p.vm.status, "running")
+    eq(a.text, "output.A = 7\n")
+    eq(p.breakpoints, nil)
+    eq(p.lib_name, nil)
+    eq(p.import_owner, 2)
+    assert(says(p, "a program was pasted here"))
+    -- a stopped one is pasted stopped, with the imports it carries
+    paste(e, { macroprocessor_source = "import util\n", macroprocessor_stopped = true,
+      macroprocessor_imports = { util = "x = 1\n" } }, 2)
+    eq(p.compile_error, nil)
+    eq(p.vm.stopped, true)
+    eq(h.imported(p, "util"), "x = 1\n")
+    -- it can't take the first owner's own programs
+    paste(e, { macroprocessor_source = "import mine\n" }, 2)
+    assert(p.compile_error)
+    paste(e, { macroprocessor_source = "import mine\nx = 1\n" })
+    assert(p.compile_error)
+    eq(p.import_owner, nil)
+  end)
+end)
+
 test("upgrade: the new processor takes over the program, and it carries on", function()
   with_control(function(h)
     h.player(1)

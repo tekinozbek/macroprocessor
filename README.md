@@ -56,7 +56,8 @@ while True:
   slow the game down. Everything is kept in the save, and a running program continues after loading.
 - Blueprints, copy/paste, clones, undo and death ghosts keep the program, and whether it was
   stopped. A copy of a running or finished program runs from the top. After a quality upgrade the
-  program carries on where it was.
+  program carries on where it was. A blueprint pasted over a Macroprocessor gives it the blueprint's
+  program; if it has the same program already, it carries on.
 
 ## What is different from Python
 

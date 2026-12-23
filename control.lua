@@ -596,6 +596,18 @@ local function take_over(proc)
   return true
 end
 
+-- The imported texts in a blueprint's tag, without anything that isn't text. nil: none.
+local function texts_only(imports)
+  local texts
+  for name, s in pairs(type(imports) == "table" and imports or {}) do
+    if type(name) == "string" and type(s) == "string" then
+      texts = texts or {}
+      texts[name] = s
+    end
+  end
+  return texts
+end
+
 local function on_built(event)
   local entity = event.entity or event.destination
   if not (entity and entity.valid) then return end
@@ -624,16 +636,7 @@ local function on_built(event)
     -- Keep the carried texts even if the program doesn't compile here (a signal from a mod
     -- that isn't loaded, say): a later Run, or a blueprint of it, still has them. A
     -- compile that works replaces them with what it used.
-    if type(imports) == "table" then
-      local texts
-      for name, s in pairs(imports) do
-        if type(name) == "string" and type(s) == "string" then
-          texts = texts or {}
-          texts[name] = s
-        end
-      end
-      set_imports(proc, texts)
-    end
+    if type(imports) == "table" then set_imports(proc, texts_only(imports)) end
     -- It runs the imported text it carries (a copy runs what the original ran); the
     -- library is only asked for an import it doesn't carry. A copy (clone) is owned like
     -- the original, no owner included, and takes nothing from anyone's My programs; a
@@ -753,6 +756,34 @@ local function show_link(player, proc)
   gui.set_library_current(player, proc.lib_name, proc.lib_name ~= nil and not proc.lib_private)
 end
 
+-- The text a processor's editor shows (an open editor's, else the draft kept from the last one),
+-- and the players who have it open.
+local function shown_text(proc)
+  local editors, shown = {}, proc.draft or proc.source
+  for player_index, unit in pairs(storage.open_guis) do
+    local player = unit == proc.entity.unit_number and game.get_player(player_index)
+    if player then
+      editors[#editors + 1] = player
+      local text = gui.source_text(player)
+      if text and text ~= proc.source then shown = text end
+    end
+  end
+  return shown, editors, proc.source
+end
+
+-- After another program was pasted onto a processor. shown, editors, before: from shown_text().
+local function after_paste(proc, shown, editors, before)
+  if shown ~= proc.source then proc.breakpoints = nil end -- another program: its lines differ
+  if shown ~= before and shown ~= proc.source and shown:find("%S") then
+    vm_mod.append(gui.console_lines(proc), vm_mod.stamp(game.tick)
+      .. " a program was pasted here: it replaced text in the editor that was never run")
+  end
+  for _, player in ipairs(editors) do -- open editors show the new program
+    show_text(player, proc.source)
+    show_link(player, proc)
+  end
+end
+
 local function on_settings_pasted(event)
   local src, dst = event.source, event.destination
   if dst.valid and dst.name == MAIN and not (src.valid and src.name == MAIN) then
@@ -773,30 +804,35 @@ local function on_settings_pasted(event)
     -- My programs
     local lib, owner_name
     if sp.import_owner then lib, owner_name = library_owner(sp, event.player_index) end
-    -- the text its editor shows: an open editor's, else the draft kept from the last one
-    local editors, shown = {}, dp.draft or dp.source
-    for player_index, unit in pairs(storage.open_guis) do
-      local player = unit == dst.unit_number and game.get_player(player_index)
-      if player then
-        editors[#editors + 1] = player
-        local text = gui.source_text(player)
-        if text and text ~= dp.source then shown = text end
-      end
-    end
-    local unsaved = shown ~= dp.source and shown ~= sp.source and shown:find("%S")
-    if shown ~= sp.source then dp.breakpoints = nil end -- another program: its lines differ
+    local shown, editors, before = shown_text(dp)
     start_program(dp, sp.source, copy_runs(sp), nil, carried(sp, dst.force.index, lib), owner_name)
     dp.import_owner = sp.import_owner
     dp.lib_name, dp.lib_private, dp.lib_owner = sp.lib_name, sp.lib_private, sp.lib_owner
-    if unsaved then
-      vm_mod.append(gui.console_lines(dp), vm_mod.stamp(game.tick)
-        .. " a program was pasted here: it replaced text in the editor that was never run")
-    end
-    for _, player in ipairs(editors) do -- open editors show the new program
-      show_text(player, dp.source)
-      show_link(player, dp)
-    end
+    after_paste(dp, shown, editors, before)
   end
+end
+
+-- A blueprint pasted over a processor that is already there. Like the vanilla combinators it takes
+-- the blueprint's settings. The same program carries on, with the imports it has: pasting a blueprint
+-- over its own copy (to extend it, say) must not restart anything. A processor that was empty in
+-- the blueprint changes nothing.
+local function on_blueprint_settings_pasted(event)
+  local entity = event.entity
+  if not (entity and entity.valid and entity.name == MAIN) then return end
+  local tags = event.tags or {}
+  local source = tags[TAG]
+  if type(source) ~= "string" or source == "" then return end
+  local proc = storage.processors[entity.unit_number] or register(entity)
+  if source == proc.source and proc.vm then return end
+  local imports = texts_only(tags[TAG_IMPORTS])
+  local shown, editors, before = shown_text(proc)
+  local owner = event.player_index
+  proc.import_owner = nil -- whoever pastes it owns it, like one they build
+  set_imports(proc, imports)
+  start_program(proc, source, not tags[TAG_STOPPED], owner, carried(imports, entity.force.index, owner))
+  proc.lib_name, proc.lib_private, proc.lib_owner = nil, nil, nil
+  if type(tags[TAG_LIB]) == "string" then proc.lib_name = tags[TAG_LIB] end
+  after_paste(proc, shown, editors, before)
 end
 
 local function on_setup_blueprint(event)
@@ -1559,6 +1595,7 @@ end)
 script.on_event(defines.events.on_undo_applied, on_undo_applied)
 script.on_event(defines.events.on_object_destroyed, on_destroyed)
 script.on_event(defines.events.on_entity_settings_pasted, on_settings_pasted)
+script.on_event(defines.events.on_blueprint_settings_pasted, on_blueprint_settings_pasted)
 script.on_event(defines.events.on_player_setup_blueprint, on_setup_blueprint)
 script.on_event(defines.events.on_tick, on_tick)
 script.on_event(defines.events.on_gui_opened, on_gui_opened)

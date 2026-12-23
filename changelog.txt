@@ -10,6 +10,9 @@
       the Macroprocessor is built doesn't count, as before.
     - Upgrading the quality of a Macroprocessor with an upgrade planner keeps its program, and the
       program carries on where it was. Before, the new Macroprocessor was empty.
+    - Pasting a blueprint over a Macroprocessor that is already there now gives it the program from
+      the blueprint, like the settings of other combinators. If it has the same program already, it
+      carries on without a restart. Before, the program in the blueprint was ignored.
 ---------------------------------------------------------------------------------------------------
 Version: 1.3.1
 Date: 2026-12-22
