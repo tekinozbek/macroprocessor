@@ -4,6 +4,10 @@
       program with an error when a reference is on one wire and input asks for both wires, as
       wait_lt(input.red.A, 5, input) already did. Before, they only watched the reference's wire.
       Leave out input to keep that.
+    - Numbers are formatted as in Python in two more cases. Zeros that fill up the width get
+      separators too: f'{1234:08,}' is 0,001,234 (before: 0001,234). A float with a precision and no
+      letter keeps a decimal or uses an exponent: f'{1.0:.3}' is 1.0 (before: 1) and f'{123.0:.3}'
+      is 1.23e+02 (before: 123). Use .3g for the old result.
   Bugfixes:
     - Opening a frozen Macroprocessor that has no program no longer crashes the game. This happened
       on Aquilo, when you opened a new one before it had heat.

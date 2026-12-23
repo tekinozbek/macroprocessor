@@ -2971,6 +2971,21 @@ test("defaults: one that needs itself is an error, not an endless compile", func
   compile_err(src, "program too large")
 end)
 
+test("format: zeros are grouped, and a precision alone works as in Python", function()
+  -- { value, spec, what Python gives }
+  for _, c in ipairs({
+    { "1234", "08,", "0,001,234" }, { "1234", "07,", "001,234" }, { "-1234", "09,", "-0,001,234" },
+    { "1234", "0=8,", "0,001,234" }, { "1234", "0>8,", "0001,234" }, { "1234", "*=9,", "****1,234" },
+    { "0", "04,", "0,000" }, { "1234567.5", "015,.1f", "0,001,234,567.5" }, { "255", "#010_x", "0x000_00ff" },
+    { "12.0", "014,%", "01,200.000000%" }, { "1234", "8,", "   1,234" }, { "1234", "08", "00001234" },
+    { "1.0", ".3", "1.0" }, { "123.0", ".3", "1.23e+02" }, { "123.0", ".4", "123.0" }, { "1e3", ".4", "1e+03" },
+    { "0.5", ".1", "0.5" }, { "0.0001", ".2", "0.0001" }, { "0.00001234", ".2", "1.2e-05" },
+    { "3.14159", ".3", "3.14" }, { "-2.0", ".5", "-2.0" }, { "100.0", ".3", "1e+02" },
+  }) do
+    eq(show("format(" .. c[1] .. ", '" .. c[2] .. "')"), "'" .. c[3] .. "'", c[1] .. " " .. c[2])
+  end
+end)
+
 test("steps: every operation costs the steps it always did, on the same ticks", function()
   -- Programs rely on how long they take. Each line: a program (after the setup below), the steps
   -- it takes in all, and the tick it ends on with 7 steps

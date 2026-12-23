@@ -563,7 +563,11 @@ local function parse_spec(spec)
   return f
 end
 
-local function group_digits(digits, sep, every)
+-- min: the zeros of a zero-filled width are digits too, so they are grouped: f"{1234:08,}" is 0,001,234
+local function group_digits(digits, sep, every, min)
+  local k = #digits
+  while k + floor((k - 1) / every) < min do k = k + 1 end
+  digits = string.rep("0", k - #digits) .. digits
   local out = digits
   local n = #digits
   if n <= every then return digits end
@@ -602,12 +606,26 @@ local function float_body(v, ty, prec, alt)
     return (s:gsub("e([+-])0*(%d%d)", "e%1%2"))
   else -- no type: like str(), or general format when a precision is given
     if prec then
-      local s = string.format("%." .. math.max(prec, 1) .. "g", v)
-      s = s:gsub("e([+-])0*(%d%d)", "e%1%2")
-      return s
+      -- as in Python: like "g", but a number without an exponent keeps a digit after the point
+      local p = math.max(prec, 1)
+      local hash = alt and "#" or ""
+      local exp = tonumber(string.format("%." .. (p - 1) .. "e", v):match("e(.+)$"))
+      if exp >= -4 and exp < p - 1 then
+        local s = string.format("%" .. hash .. "." .. p .. "g", v)
+        return s:find(".", 1, true) and s or s .. ".0"
+      end
+      local mantissa, e = string.format("%" .. hash .. "." .. (p - 1) .. "e", v):match("^(.-)(e.*)$")
+      if not alt and mantissa:find(".", 1, true) then mantissa = mantissa:gsub("0+$", ""):gsub("%.$", "") end
+      return mantissa .. e:gsub("e([+-])0*(%d%d)", "e%1%2")
     end
     return V.fmt_float(v)
   end
+end
+
+-- the width left for the digits of a zero-filled number, 0 without zero fill
+local function zero_width(f, used)
+  local zeros = f.align == "=" and f.fill == "0" or not f.align and f.zero and (f.fill or "0") == "0"
+  return zeros and (f.width or 0) - used or 0
 end
 
 local function pad(f, sign, body, default_align)
@@ -655,6 +673,7 @@ function M.format_value(x, spec)
     end
     local neg = v < 0
     local a = neg and -v or v
+    local sign = neg and "-" or (f.sign == "+" and "+" or (f.sign == " " and " " or ""))
     local body, prefix, every
     if ty == "b" then body, prefix, every = to_base(a, 2), "0b", 4
     elseif ty == "o" then body, prefix, every = to_base(a, 8), "0o", 4
@@ -662,10 +681,9 @@ function M.format_value(x, spec)
     else body, prefix, every = string.format("%d", a), "", 3 end
     if f.group then
       if f.group == "," and every == 4 then return nil, "cannot use ',' with '" .. ty .. "'" end
-      body = group_digits(body, f.group, every)
+      body = group_digits(body, f.group, every, zero_width(f, #sign + (f.alt and #prefix or 0)))
     end
     if ty == "X" then body, prefix = body:upper(), "0X" end
-    local sign = neg and "-" or (f.sign == "+" and "+" or (f.sign == " " and " " or ""))
     return pad(f, sign .. (f.alt and prefix or ""), body, ">")
   end
   if ty and not (ty == "f" or ty == "F" or ty == "e" or ty == "E" or ty == "g" or ty == "G" or ty == "%") then
@@ -673,14 +691,14 @@ function M.format_value(x, spec)
   end
   if ty == "%" then v = v * 100 end
   local neg = v < 0 or (v == 0 and 1 / v < 0)
+  local sign = neg and "-" or (f.sign == "+" and "+" or (f.sign == " " and " " or ""))
   local body = float_body(neg and -v or v, ty, f.prec, f.alt)
   if f.group and body:match("^%d") then
     local ip, rest = body:match("^(%d+)(.*)$")
-    body = group_digits(ip, f.group, 3) .. rest
+    body = group_digits(ip, f.group, 3, zero_width(f, #sign + #rest + (ty == "%" and 1 or 0))) .. rest
   end
   if ty == "F" or ty == "E" or ty == "G" then body = body:upper() end
   if ty == "%" then body = body .. "%" end
-  local sign = neg and "-" or (f.sign == "+" and "+" or (f.sign == " " and " " or ""))
   return pad(f, sign, body, ">")
 end
 

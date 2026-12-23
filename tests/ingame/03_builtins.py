@@ -136,6 +136,8 @@ eq("{:!>5}".format(3), "!!!!3", "'!' as a fill")
 def again(x=lambda: again()):
     return x
 eq(type(again()()), "function", "a default that calls its own function")
+eq(f"{1234:08,} {-1234:09,}", "0,001,234 -0,001,234", "zeros with separators")
+eq(f"{1.0:.3} {123.0:.3}", "1.0 1.23e+02", "a precision without a letter")
 
 if failed:
     output["signal-red"] = 1
