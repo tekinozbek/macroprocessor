@@ -283,6 +283,44 @@ local function start_program(proc, source, run, owner, modules, owner_name)
   clear_outputs(proc)
 end
 
+-- storage.editor_shown[player_index]: the text the mod last put in that player's editor. While the
+-- editor still has it, the player has typed nothing there.
+local function note_shown(player)
+  storage.editor_shown = storage.editor_shown or {}
+  storage.editor_shown[player.index] = gui.source_text(player)
+end
+
+local function show_text(player, text, keep_breakpoints)
+  gui.set_source_text(player, text, keep_breakpoints)
+  note_shown(player)
+end
+
+-- Unsaved editor text is kept as a draft; proc.source stays the program that
+-- last ran, which is what blueprints, copy/paste and mod updates use. An editor
+-- the player didn't type in changes nothing: another player may have left a draft since.
+local function save_draft(player)
+  local unit = storage.open_guis[player.index]
+  local proc = unit and storage.processors[unit]
+  local text = gui.source_text(player)
+  if not (proc and text) or (storage.editor_shown and text == storage.editor_shown[player.index]) then return end
+  if text == proc.source then proc.draft = nil else proc.draft = text end
+  note_shown(player)
+end
+
+-- After a Run: every open editor of the processor that its player didn't type in shows the new
+-- program. The others keep their text.
+local function update_editors(proc)
+  for player_index, unit in pairs(storage.open_guis) do
+    local player = unit == proc.entity.unit_number and game.get_player(player_index)
+    local text = player and gui.source_text(player)
+    if text == proc.source then
+      note_shown(player)
+    elseif text and storage.editor_shown and text == storage.editor_shown[player_index] then
+      show_text(player, proc.source, true)
+    end
+  end
+end
+
 -- Whose My programs a compile by this player (nil: no player, e.g. a remote call) may
 -- take plain imports from: the player's own, when they own the processor or it has no
 -- owner yet (they become it). Anyone else gets nil: only the plain imports the
@@ -311,6 +349,7 @@ end
 
 local function start_from_editor(proc, text, player_index)
   start_program(proc, text, nil, rerun_imports(proc, text, player_index))
+  update_editors(proc)
 end
 
 -- Running or waiting, and not paused.
@@ -661,7 +700,7 @@ local function on_player_removed(event)
     if proc.import_owner == i then proc.import_owner = nil end
     if proc.lib_private and proc.lib_owner == i then proc.lib_name, proc.lib_private, proc.lib_owner = nil, nil, nil end
   end
-  for _, key in ipairs({ "editor_prev", "console_follow", "pending_scroll", "pending_editor_scroll" }) do
+  for _, key in ipairs({ "editor_prev", "editor_shown", "console_follow", "pending_scroll", "pending_editor_scroll" }) do
     if storage[key] then storage[key][i] = nil end
   end
 end
@@ -720,7 +759,7 @@ local function on_settings_pasted(event)
         .. " a program was pasted here: it replaced text in the editor that was never run")
     end
     for _, player in ipairs(editors) do -- open editors show the new program
-      gui.set_source_text(player, dp.source)
+      show_text(player, dp.source)
       show_link(player, dp)
     end
   end
@@ -978,18 +1017,8 @@ local function on_gui_opened(event)
   local proc = storage.processors[entity.unit_number] or register(entity)
   read_power(proc, entity)
   gui.open(player, entity.unit_number, proc)
+  note_shown(player)
   if proc.lib_name then show_link(player, proc) end
-end
-
--- Unsaved editor text is kept as a draft; proc.source stays the program that
--- last ran, which is what blueprints, copy/paste and mod updates use.
-local function save_draft(player)
-  local unit = storage.open_guis[player.index]
-  local proc = unit and storage.processors[unit]
-  local text = gui.source_text(player)
-  if proc and text then
-    if text == proc.source then proc.draft = nil else proc.draft = text end
-  end
 end
 
 -- Run one console line against the current inputs in a throwaway VM.
@@ -1215,7 +1244,7 @@ local function lib_load(player, proc, shared)
   end
   gui.disarm_library(player)
   gui.show_library_name(player, nil)
-  gui.set_source_text(player, entry.source)
+  show_text(player, entry.source)
   proc.draft = entry.source ~= proc.source and entry.source or nil
   set_current(player, name, shared)
   gui.library_message(player, { "macroprocessor.lib-loaded", name })
@@ -1554,7 +1583,7 @@ remote.add_interface("macroprocessor", {
     start_from_editor(proc, source, player_index)
     for player_index, u in pairs(storage.open_guis) do -- open editors show the new text
       local player = u == unit and game.get_player(player_index)
-      if player then gui.set_source_text(player, source) end
+      if player then show_text(player, source) end
     end
     return proc.compile_error
   end,

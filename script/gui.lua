@@ -52,6 +52,7 @@ function M.close(player)
   if frame then frame.destroy() end
   storage.open_guis[player.index] = nil
   if storage.editor_prev then storage.editor_prev[player.index] = nil end
+  if storage.editor_shown then storage.editor_shown[player.index] = nil end
   if storage.console_follow then storage.console_follow[player.index] = nil end
   if storage.pending_editor_scroll then storage.pending_editor_scroll[player.index] = nil end
 end
@@ -1143,11 +1144,12 @@ function M.arm_library_name(player, name)
   if f then set_tag(f, "armed", name) end
 end
 
-function M.set_source_text(player, text)
+-- keep_breakpoints: the breakpoints already belong to this text (another player ran it).
+function M.set_source_text(player, text, keep_breakpoints)
   local code = el(player, "mp_code")
   if not code then return end
   local proc = open_proc(player)
-  if proc and code.text ~= text then proc.breakpoints = nil end -- another program: its lines differ
+  if proc and code.text ~= text and not keep_breakpoints then proc.breakpoints = nil end -- another program: its lines differ
   code.text = text
   storage.editor_prev = storage.editor_prev or {}
   storage.editor_prev[player.index] = text

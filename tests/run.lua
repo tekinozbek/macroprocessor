@@ -3821,6 +3821,55 @@ test("library: every processor has an owner, and a removed owner leaves the carr
   end)
 end)
 
+test("editor: two players in the same processor don't bring back old code", function()
+  with_control(function(h)
+    local a, b = h.player(1), h.player(2)
+    local gui = package.loaded["script.gui"]
+    gui.FRAME = "frame"
+    gui.open = function(p, unit, proc) storage.open_guis[p.index], p.text = unit, proc.draft or proc.source end
+    gui.close = function(p) storage.open_guis[p.index], p.text = nil, nil end
+    local function open(p, entity) h.handlers[defines.events.on_gui_opened]({ player_index = p.index, entity = entity }) end
+    local function close(p)
+      h.handlers[defines.events.on_gui_closed]({ player_index = p.index, element = { valid = true, name = "frame" } })
+    end
+    local p, e = h.build({ player_index = 1, tags = { macroprocessor_source = "output.A = 1\n" } })
+    open(a, e)
+    open(b, e)
+    -- b typed nothing: a's Run shows up there, and closing leaves no draft
+    p.breakpoints = { [1] = true }
+    a.text = "output.A = 2\n"
+    h.click(a, "run", p)
+    eq(b.text, "output.A = 2\n")
+    eq(p.breakpoints and p.breakpoints[1], true)
+    close(b)
+    eq(p.draft, nil)
+    -- a player who only looks doesn't drop the other's draft
+    open(b, e)
+    a.text = "output.A = 3\n"
+    close(a)
+    eq(p.draft, "output.A = 3\n")
+    close(b)
+    eq(p.draft, "output.A = 3\n")
+    -- text b typed stays, as b's draft
+    open(a, e)
+    open(b, e)
+    b.text = "output.A = 4\n"
+    h.click(a, "run", p)
+    eq(p.source, "output.A = 3\n")
+    eq(b.text, "output.A = 4\n")
+    close(b)
+    eq(p.draft, "output.A = 4\n")
+    -- typing back to the program drops the draft
+    open(b, e)
+    b.text = "output.A = 5\n"
+    h.click(b, "stop", p)
+    eq(p.draft, "output.A = 5\n")
+    b.text = p.source
+    close(b)
+    eq(p.draft, nil)
+  end)
+end)
+
 test("debug pane: the owner comes last", function()
   local gui = require("script.gui")
   local saved = { game = _G.game, settings = _G.settings, defines = _G.defines, storage = _G.storage }
