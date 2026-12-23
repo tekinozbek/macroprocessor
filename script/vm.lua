@@ -37,6 +37,7 @@ function M.new(program)
     consts = program.consts,
     var_names = program.var_names,
     functions = program.functions or {},
+    whole_waits = program.whole_waits,
     main_end = program.main_end, -- pc of the HALT that ends the main program
     refs = program.uses_refs, -- the program uses ref(): builtins get references' values
     modules = program.modules, -- imported programs, for M.line_text (script/compiler.lua, link)
@@ -657,10 +658,11 @@ end
 -- or nil and an error message. prefix is "wait_" or "on_", for messages.
 -- chan "dyn": the wire is a value (a wire reference) at stack[last], below the arguments.
 -- Signal references among the names pick the wire too (spec 5.3).
-local function read_event(ctx, stack, last, kind, chan, count, prefix)
+-- whole: both wires were given as `input` (see whole_waits in script/compiler.lua).
+local function read_event(ctx, stack, last, kind, chan, count, prefix, whole)
   local nnames = (kind == "any" and count) or ((kind == "change" or kind == "power" or kind == "empty" or kind == "nonempty") and 0) or 1
   local nvals = (kind == "lt" or kind == "gt" or kind == "eq" or kind == "neq") and 1 or 0
-  local fixed = chan ~= "both" -- the wire was given, so signal references must be on it
+  local fixed = whole or chan ~= "both" -- the wire was given, so signal references must be on it
   local wire_err = prefix .. kind .. "(): the wire must be input, input.red or input.green, or a ref() to one"
   if chan == "dyn" then
     local r = stack[last]
@@ -1835,7 +1837,7 @@ run_inner = function(vm, host, budget)
         return executed
       end
       local timeout = stack[sp]
-      local w, first = read_event(ctx, stack, sp - 1, kind, chan, count, "wait_")
+      local w, first = read_event(ctx, stack, sp - 1, kind, chan, count, "wait_", vm.whole_waits and vm.whole_waits[pc])
       if not w then
         err_out(first)
         return executed
@@ -1881,7 +1883,7 @@ run_inner = function(vm, host, budget)
         err_out("too many event handlers (" .. M.MAX_HANDLERS .. "), remove some with unhook(h)")
         return executed
       end
-      local w, first = read_event(ctx, stack, sp - 1, kind, chan, count, "on_")
+      local w, first = read_event(ctx, stack, sp - 1, kind, chan, count, "on_", vm.whole_waits and vm.whole_waits[pc])
       if not w then
         err_out(first)
         return executed

@@ -163,6 +163,9 @@ end
 local function compile_ast(ast, resolve_signal, opts)
   opts = opts or {}
   local code, lines, consts = {}, {}, {}
+  -- { [pc] = true }: waits and handlers given both wires as `input`, whose signal can turn out to be
+  -- a reference to one wire (an error). Kept beside the bytecode, so that is the same as before.
+  local whole_waits
   local const_index = {}
   local gslots, gnames = {}, {}
 
@@ -485,6 +488,7 @@ local function compile_ast(ast, resolve_signal, opts)
           end
           pos[#pos] = nil
         end
+        local as_value -- a signal is given by an expression, which can be a reference
         local want = ({ change = 0, power = 0, empty = 0, nonempty = 0, signal = 1, lt = 2, gt = 2, eq = 2, neq = 2 })[kind]
         -- a trailing input / input.red / input.green is the wire, and so is one argument
         -- more than the call takes (a wire reference, checked when it runs)
@@ -518,6 +522,7 @@ local function compile_ast(ast, resolve_signal, opts)
               if dyn then emit("SREF", a.side, a.chan) end
             end
           else
+            if a.k ~= "str" then as_value = true end
             expr(a)
           end
         end
@@ -542,15 +547,13 @@ local function compile_ast(ast, resolve_signal, opts)
           expr(dyn)
           chan = "dyn" -- the wire is on the stack, below the timeout or handler
         end
-        if is_on then
-          expr(handler)
-          cur_line = n.line
-          emit("ON_EV", kind, chan or "both", kind == "any" and #pos or nil)
-          return
-        end
-        if timeout then expr(timeout) else emit("PUSH_NONE") end
+        if is_on then expr(handler) elseif timeout then expr(timeout) else emit("PUSH_NONE") end
         cur_line = n.line
-        emit("WAIT_EV", kind, chan or "both", kind == "any" and #pos or nil)
+        local at = emit(is_on and "ON_EV" or "WAIT_EV", kind, chan or "both", kind == "any" and #pos or nil)
+        if chan == "both" and as_value then
+          whole_waits = whole_waits or {}
+          whole_waits[at] = true
+        end
         return
       elseif name == "wait" then
         if #kwargs > 0 or #args > 1 then err_at(n, "wait() takes at most 1 argument") end
@@ -1191,6 +1194,7 @@ local function compile_ast(ast, resolve_signal, opts)
     var_names = gnames,
     functions = fn_table,
     main_end = main_end,
+    whole_waits = whole_waits,
   }
 end
 

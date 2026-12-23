@@ -2937,6 +2937,28 @@ test("signal digits: a method call can follow, as in w.0.set(5)", function()
   assert(compile_err("w = ref(output)\nw.0x.set(5)\n"):find("invalid number literal"))
 end)
 
+test("waits: input as the wire and a ref() to one wire don't fit", function()
+  local msg = "all signals must be on the same wire"
+  for _, line in ipairs({ "wait_lt(r, 5, input)", "wait_lt(r, 5, wire=input)", "wait_any(r, 'B', input)",
+      "wait_any([r], input)", "on_lt(r, 5, input, lambda: print(1))" }) do
+    local p = run("r = ref(input.red.A)\n" .. line .. "\n", { ticks = 3 })
+    eq(p.status, "error", line)
+    assert(p.error:find(msg, 1, true), p.error)
+  end
+  for _, line in ipairs({ "wait_lt(r, -5)", "wait_lt(r, -5, input.red)", "wait_lt(ref(input.A), -5, input)",
+      "wait_lt('A', -5, input)", "wait_lt(n, -5, input)" }) do
+    local p = run("r = ref(input.red.A)\nn = 'A'\n" .. line .. "\n", { ticks = 3 })
+    eq(p.status, "waiting", tostring(p.error))
+  end
+  -- the bytecode is the same as in 1.3.1, so running programs carry on after an update
+  local prog = compiler.compile("n = 'A'\nwait_lt(n, 5, input)\n", resolve)
+  local found
+  for pc, ins in ipairs(prog.code) do
+    if ins[1] == "WAIT_EV" then found = pc eq(ins[3], "both") end
+  end
+  eq(prog.whole_waits[found], true)
+end)
+
 test("steps: every operation costs the steps it always did, on the same ticks", function()
   -- Programs rely on how long they take. Each line: a program (after the setup below), the steps
   -- it takes in all, and the tick it ends on with 7 steps

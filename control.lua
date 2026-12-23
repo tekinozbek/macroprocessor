@@ -374,7 +374,7 @@ end
 -- The compiled program a VM was made from, to make a fresh VM of it.
 local function program_of(vm)
   return { version = vm.version, code = vm.code, lines = vm.lines, consts = vm.consts,
-    var_names = vm.var_names, functions = vm.functions, main_end = vm.main_end, uses_refs = vm.refs,
+    var_names = vm.var_names, functions = vm.functions, main_end = vm.main_end, whole_waits = vm.whole_waits, uses_refs = vm.refs,
     modules = vm.modules }
 end
 
@@ -410,7 +410,7 @@ local function carry_on(vm, prog)
     return false
   end
   vm.lines, vm.functions, vm.var_names, vm.main_end = prog.lines, prog.functions, prog.var_names, prog.main_end
-  vm.modules = prog.modules
+  vm.modules, vm.whole_waits = prog.modules, prog.whole_waits
   return true
 end
 

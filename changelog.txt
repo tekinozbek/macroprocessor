@@ -1,4 +1,9 @@
 ---------------------------------------------------------------------------------------------------
+  Changes:
+    - wait_lt(ref(input.red.A), 5, input) and the other waits and on_*() handlers now stop the
+      program with an error when a reference is on one wire and input asks for both wires, as
+      wait_lt(input.red.A, 5, input) already did. Before, they only watched the reference's wire.
+      Leave out input to keep that.
   Bugfixes:
     - Opening a frozen Macroprocessor that has no program no longer crashes the game. This happened
       on Aquilo, when you opened a new one before it had heat.
