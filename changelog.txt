@@ -14,6 +14,7 @@
       the blueprint, like the settings of other combinators. If it has the same program already, it
       carries on without a restart. Before, the program in the blueprint was ignored.
     - w.0.set(5) works for a wire reference w. Before, only (w.0).set(5) did.
+    - Console: a line with a comment, such as input.A # note, prints its value.
 ---------------------------------------------------------------------------------------------------
 Version: 1.3.1
 Date: 2026-12-22

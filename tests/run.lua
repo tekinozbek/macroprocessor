@@ -5146,6 +5146,10 @@ test("console: assignments run as statements, and 1, 2 prints a tuple", function
     eq(console("(1, 2)"), "(1, 2)")
     eq(console("'a' * 2"), "'aa'")
     eq(console("None"), "")
+    eq(console("1 + 1 # a note"), "2")
+    eq(console("'#' # a note"), "'#'")
+    eq(console("x = 5 # a note"), "")
+    eq(console("# a note"), "")
     assert(console("1 +"):find("col ", 1, true))
     assert(console("1 / 0"):find("division by zero", 1, true))
     -- a line has a budget of its own, and says so when it runs out

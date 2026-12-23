@@ -1109,9 +1109,10 @@ local function run_console(proc, line, owner)
   console_log(proc, ">>> " .. line)
   local first = line:match("^%s*([%a_][%w_]*)")
   local prog, err
-  if not (first and NO_WRAP[first]) then
+  if not (first and NO_WRAP[first]) and not line:match("^%s*#") then
     -- in its own brackets: 1, 2 is a tuple, and x = 5 isn't an expression, so it runs as a statement
-    prog = compile("_repl((" .. line .. "))", { repl = true })
+    -- (the line break ends a # comment)
+    prog = compile("_repl((" .. line .. "\n))", { repl = true })
   end
   if not prog then
     -- the console's imports: the library (plain names: the typing player's own programs only
