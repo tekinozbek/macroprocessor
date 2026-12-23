@@ -625,12 +625,16 @@ build_ctx = function(vm, host)
     end
     log.open = nil
     if ending ~= nil then
+      V.charge_text(#ending)
       local lines = {}
       for l in (ending .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = l end
       -- text after the last newline in `end` starts the next line; no newline keeps it open
       continue_line(log, lines[1])
       -- the lines after a newline in `end` are the program's text: no marker bytes at their start
-      for i = 2, #lines - 1 do M.append(log, M.plain(lines[i])) end
+      -- (lines that later ones would push out of the console right away are only counted)
+      local first = math.max(2, #lines - 1 - M.LOG_LINES)
+      log.seq = (log.seq or 0) + first - 2
+      for i = first, #lines - 1 do M.append(log, M.plain(lines[i])) end
       if #lines == 1 then log.open = true
       elseif lines[#lines] ~= "" then M.append(log, M.plain(lines[#lines])); log.open = true end
     end

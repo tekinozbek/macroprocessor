@@ -2986,6 +2986,50 @@ test("format: zeros are grouped, and a precision alone works as in Python", func
   end
 end)
 
+test("strings: searching very long repeating text gives the same results", function()
+  local rep = string.rep
+  local function same(s, q, from)
+    local i, j = V.find_text(s, q, from)
+    local a, b = s:find(q, from, true)
+    eq(i, a)
+    eq(j, b)
+  end
+  local s = rep("a", 20000) .. "b" .. rep("a", 9000)
+  for _, q in ipairs({ rep("a", 9000) .. "b", rep("a", 4000) .. "b" .. rep("a", 4000), rep("a", 8000),
+      rep("a", 9000) .. "c", rep("a", 20001), rep("ab", 4000), "b", "" }) do
+    for _, from in ipairs({ 1, 500, 13000, 20002, #s, #s + 1 }) do same(s, q, from) end
+  end
+  local t = rep("abcab", 6000)
+  for _, q in ipairs({ rep("abcab", 1500) .. "abcab", rep("abcab", 1200) .. "abd", rep("cabab", 1300) }) do
+    for _, from in ipairs({ 1, 2, 7, 15000 }) do same(t, q, from) end
+  end
+  local p = run("s = 'a' * 30000\nq = 'a' * 9000\nx = [s.count(q), len(s.split(q)), len(s.replace(q, '-')), q in s,"
+    .. " s.find(q + 'b'), s.startswith((q + 'b', q)), s.endswith(('b' + q, 'b')), s.index(q, 5)]\n")
+  eq(gshow(p, "x"), "[3, 4, 3003, True, -1, True, False, 5]")
+end)
+
+test("strings: reading short text stays free, long text costs steps", function()
+  local function steps(src)
+    local prog = assert(compiler.compile("s = 'ab' * 40000\nt = 'ab' * 499\nwait()\n" .. src .. "\n", resolve))
+    local vm, host = vm_mod.new(prog), make_host()
+    host.now = 0
+    vm_mod.run(vm, host, 1000000)
+    host.now = 1
+    vm_mod.wake(vm, 1, host)
+    return vm_mod.run(vm, host, 1000000)
+  end
+  for _, op in ipairs({ "%s.find('c')", "%s.startswith(%s)", "%s.endswith((%s, 'x'))", "repr(%s)" }) do
+    local base = steps((op:gsub("%%s", "'ab'")))
+    eq(steps((op:gsub("%%s", "t"))), base, op)
+    eq(steps((op:gsub("%%s", "s"))) >= 1250, true, op)
+  end
+  -- end= with many lines: the console keeps the last ones
+  local p = run("print('x', end='\\n' * 5000 + 'y')\nprint('z')\n")
+  eq(#p.log, 200)
+  eq(p.log[200], "yz")
+  eq(p.log.seq, 5001)
+end)
+
 test("steps: every operation costs the steps it always did, on the same ticks", function()
   -- Programs rely on how long they take. Each line: a program (after the setup below), the steps
   -- it takes in all, and the tick it ends on with 7 steps

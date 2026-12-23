@@ -138,6 +138,9 @@ def again(x=lambda: again()):
 eq(type(again()()), "function", "a default that calls its own function")
 eq(f"{1234:08,} {-1234:09,}", "0,001,234 -0,001,234", "zeros with separators")
 eq(f"{1.0:.3} {123.0:.3}", "1.0 1.23e+02", "a precision without a letter")
+s = "a" * 60000
+q = "a" * 20000
+eq((s.count(q), s.find(q + "b"), q in s), (3, -1, True), "long repeating text")
 
 if failed:
     output["signal-red"] = 1

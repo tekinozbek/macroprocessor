@@ -64,6 +64,9 @@ cheaper. If a single step would do more than 250 000 elements of work, the progr
 "operation too large": for example `sorted()` of tens of thousands of lists, or `set()` of more
 than about 15 000 pairs in one call (adding them one by one works).
 
+`find`, `index`, `startswith`, `endswith`, `repr` and `print(end=)` on a text of 1,000 characters or
+more cost 1 extra step per 64 characters.
+
 Printing a wire (`print(input.red)`) shows it like a dict, sorted by type and then name:
 `{'iron-plate': 50, 'signal-A': 7}`.
 

@@ -524,7 +524,9 @@ end
 FUNCS.repr = function(ctx, args, nargs, kw)
   local e = argn("repr", nargs, 1, 1) or no_kw("repr", kw)
   if e then return nil, e end
-  return V.repr(args[1])
+  local s = V.repr(args[1])
+  if type(args[1]) == "string" then V.charge_text(#args[1]) end -- (a collection pays per element)
+  return s
 end
 
 ---------------------------------------------------------------------------
@@ -1463,7 +1465,7 @@ METHODS.str.split = function(ctx, self, args, nargs)
     V.touch(floor(#self / 16))
     while true do
       local i, j
-      if r.n < max then i, j = self:find(s, pos, true) end
+      if r.n < max then i, j = V.find_text(self, s, pos) end
       r.n = r.n + 1
       if r.n > V.MAX_LEN then return nil, "split() result too long (over 100,000 items)" end
       if not i then r[r.n] = self:sub(pos) break end
@@ -1497,15 +1499,22 @@ local function affix(name, at_end)
     if not a then return nil, b end
     local list = args[1]
     if typename(list) ~= "tuple" then list = { n = 1, args[1] } end
+    local read, found = 0, false
     for i = 1, list.n do
       local s, err = str_check(name, list[i])
       if not s then return nil, err end
+      read = read + 1
       if a + #s <= b then
         local from = at_end and b - #s or a
-        if self:sub(from + 1, from + #s) == s then return true end
+        -- (its ends first: that is enough for most texts that don't fit)
+        if s == "" or self:byte(from + 1) == s:byte(1) and self:byte(from + #s) == s:byte(#s) then
+          read = read + #s
+          if self:sub(from + 1, from + #s) == s then found = true break end
+        end
       end
     end
-    return false
+    V.charge_text(read)
+    return found
   end
 end
 METHODS.str.startswith = affix("startswith", false)
@@ -1517,7 +1526,8 @@ local function find_in(name, self, args)
   local a, b = span(name, #self, args[2], args[3], true)
   if not a then return nil, b end
   if a > b then return -1 end
-  local i, j = self:find(s, a + 1, true)
+  V.charge_text(#self - a)
+  local i, j = V.find_text(self, s, a + 1)
   return i and j <= b and (i - 1) or -1
 end
 
@@ -1539,7 +1549,7 @@ METHODS.str.count = function(ctx, self, args)
   V.touch(floor(#self / 16))
   local c, pos = 0, a + 1
   while true do
-    local i, j = self:find(s, pos, true)
+    local i, j = V.find_text(self, s, pos)
     if not i or j > b then return c end
     c = c + 1
     pos = j + 1
@@ -1570,7 +1580,7 @@ METHODS.str.replace = function(ctx, self, args, nargs)
   local done = 0
   while done < max do
     done = done + 1
-    local i, j = self:find(a, pos, true)
+    local i, j = V.find_text(self, a, pos)
     if not i then break end
     size = size + #b - #a
     if size > V.MAX_STR then return nil, "string too large (over 100,000 characters)" end

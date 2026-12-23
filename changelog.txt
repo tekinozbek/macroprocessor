@@ -8,6 +8,10 @@
       separators too: f'{1234:08,}' is 0,001,234 (before: 0001,234). A float with a precision and no
       letter keeps a decimal or uses an exponent: f'{1.0:.3}' is 1.0 (before: 1) and f'{123.0:.3}'
       is 1.23e+02 (before: 123). Use .3g for the old result.
+    - Searching very long repeating text no longer stops the game for a moment. find, index,
+      startswith, endswith, repr and print(end=) now cost 1 extra step for each 64 characters when
+      the text has 1,000 characters or more. Before, they cost the same for any length. Shorter
+      texts cost the same as before.
   Bugfixes:
     - Opening a frozen Macroprocessor that has no program no longer crashes the game. This happened
       on Aquilo, when you opened a new one before it had heat.

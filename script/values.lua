@@ -54,6 +54,39 @@ M.touch = touch
 local function charge(n) M.steps = M.steps + n end
 M.charge = charge
 
+-- Reading a long string that no other step count covers: 1 step per 64 characters. Free below
+-- 1,000 characters, so it changes nothing for ordinary programs.
+function M.charge_text(n)
+  if n >= 1000 then charge(floor(n / 64)) end
+end
+
+-- s:find(q, from, true). string.find starts over at every position, which takes 50 ms on repeating
+-- text of 100,000 characters with a search text half as long. When both are that long this uses
+-- Knuth-Morris-Pratt, which looks at each character about once.
+function M.find_text(s, q, from)
+  local m, n = #q, #s - from + 1
+  if m > n then return nil end
+  if m * (n - m + 1) <= 2500 * (n + m) then return s:find(q, from, true) end
+  local byte = string.byte
+  local pat, back = {}, { 0 } -- back[i]: length of the longest start of q that also ends q:sub(1, i)
+  for i = 1, m do pat[i] = byte(q, i) end
+  local k = 0
+  for i = 2, m do
+    local c = pat[i]
+    while k > 0 and pat[k + 1] ~= c do k = back[k] end
+    if pat[k + 1] == c then k = k + 1 end
+    back[i] = k
+  end
+  k = 0
+  for i = from, #s do
+    local c = byte(s, i)
+    while k > 0 and pat[k + 1] ~= c do k = back[k] end
+    if pat[k + 1] == c then k = k + 1 end
+    if k == m then return i - m + 1, i end
+  end
+  return nil
+end
+
 -- Names signals in str()/repr() of a wire; the VM points this at the host's namer.
 M.name_of = nil
 
@@ -921,7 +954,7 @@ function M.contains(container, x, resolve)
   if t == "str" then
     if type(x) ~= "string" then return nil, "'in <string>' requires a string" end
     touch(floor(#container / 16))
-    return container:find(x, 1, true) ~= nil
+    return M.find_text(container, x, 1) ~= nil
   end
   if t == "list" or t == "tuple" then
     for i = 1, container.n do
