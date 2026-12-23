@@ -568,6 +568,34 @@ local function register(entity)
   return proc
 end
 
+-- A quality upgrade (upgrade planner) mines the old processor and builds the new one in its place in
+-- the same tick, without tags. storage.mined = { tick = n, [position key] = unit number }.
+local function remember_mined(entity)
+  if not (storage.mined and storage.mined.tick == game.tick) then storage.mined = { tick = game.tick } end
+  storage.mined[pos_key(entity.surface_index, entity.position)] = entity.unit_number
+end
+
+local KEPT = { "source", "draft", "compile_error", "import_error", "import_ids", "import_owner", "lib_name",
+  "lib_private", "lib_owner", "breakpoints", "vm", "console" }
+
+-- Moves the program of the processor that an upgrade replaced to the new one, where it carries on
+-- with its variables, outputs and console. Returns whether there was one.
+local function take_over(proc)
+  local mined = storage.mined
+  local entity = proc.entity
+  local unit = mined and mined.tick == game.tick and mined[pos_key(entity.surface_index, entity.position)]
+  local old = unit and storage.processors[unit]
+  if not old then return false end
+  for player_index, u in pairs(storage.open_guis) do -- (its editor closes: keep the text)
+    local player = u == unit and game.get_player(player_index)
+    if player then save_draft(player) end
+  end
+  for _, field in ipairs(KEPT) do proc[field], old[field] = old[field], nil end
+  old.source = "" -- (old is dropped when the game reports its entity destroyed)
+  if proc.vm then proc.vm.dirty = true end -- the new outputs are still empty
+  return true
+end
+
 local function on_built(event)
   local entity = event.entity or event.destination
   if not (entity and entity.valid) then return end
@@ -584,6 +612,7 @@ local function on_built(event)
   local stopped = event.tags and event.tags[TAG_STOPPED]
   local lib = event.tags and event.tags[TAG_LIB]
   local imports = event.tags and event.tags[TAG_IMPORTS]
+  if not (source or event.source) and take_over(proc) then return end
   if event.source and event.source.valid then
     local src_proc = storage.processors[event.source.unit_number]
     source = src_proc and src_proc.source
@@ -658,6 +687,7 @@ end
 local function on_mined(event)
   local entity = event.entity
   if not (entity and entity.valid and entity.name == MAIN) then return end
+  remember_mined(entity)
   local source, stopped, lib, imports = remember_removed(entity)
   if not (source and event.player_index) then return end
   local player = game.get_player(event.player_index)

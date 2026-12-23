@@ -55,7 +55,8 @@ while True:
 - Each processor runs a fixed number of steps per tick (a map setting), so one processor can't
   slow the game down. Everything is kept in the save, and a running program continues after loading.
 - Blueprints, copy/paste, clones, undo and death ghosts keep the program, and whether it was
-  stopped. A copy of a running or finished program runs from the top.
+  stopped. A copy of a running or finished program runs from the top. After a quality upgrade the
+  program carries on where it was.
 
 ## What is different from Python
 

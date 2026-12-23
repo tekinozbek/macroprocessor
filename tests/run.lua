@@ -3515,7 +3515,7 @@ local function with_control(fn)
     function h.build(ev, force)
       unit = unit + 1
       local entity = setmetatable({ valid = true, unit_number = unit, name = "macroprocessor",
-        force = forces[force or 1], position = { x = unit, y = 0 }, surface_index = 1, status = "working", is_freezable = false, frozen = false,
+        force = forces[force or 1], position = ev.position or { x = unit, y = 0 }, surface_index = 1, status = "working", is_freezable = false, frozen = false,
         red = {}, green = {}, wired = false }, { __index = anything() })
       -- circuit inputs: entity.red / entity.green = { [name] = count } (virtual signals), entity.wired
       local W = defines.wire_connector_id
@@ -4393,6 +4393,45 @@ test("circuit control: a signal from a combinator built in the same tick isn't a
     h.on_tick(7)
     h.on_tick(8)
     eq(q.vm.stopped, nil)
+  end)
+end)
+
+test("upgrade: the new processor takes over the program, and it carries on", function()
+  with_control(function(h)
+    h.player(1)
+    local b = h.player(2)
+    local function replace(e, ticks)
+      h.handlers[defines.events.on_robot_mined_entity]({ entity = e })
+      e.valid = false
+      game.tick = game.tick + (ticks or 0)
+      return h.build({ position = e.position })
+    end
+    local p, e = h.build({ player_index = 1, tags = { macroprocessor_source = LOOP } })
+    for t = 1, 5 do h.on_tick(t) end
+    local n = var(p.vm, "n")
+    assert(n > 1)
+    p.lib_name = "loop"
+    p.breakpoints = { [3] = true }
+    storage.open_guis[2] = e.unit_number
+    b.text = "typed = 1\n"
+    local q, qe = replace(e)
+    eq(q.source, LOOP)
+    eq(q.lib_name, "loop")
+    eq(q.breakpoints[3], true)
+    eq(q.draft, "typed = 1\n", "text in an open editor is kept")
+    eq(q.vm.dirty, true, "the outputs are written again")
+    q.breakpoints = nil
+    h.on_tick(6)
+    assert(var(q.vm, "n") > n, "it carries on")
+    eq(p.vm, nil)
+    -- a program that doesn't compile is kept too
+    q.vm, q.compile_error, q.source = nil, "1:1: bad", "x = \n"
+    local r, re = replace(qe)
+    eq(r.source, "x = \n")
+    eq(r.compile_error, "1:1: bad")
+    -- one built there later is a new one
+    local s = replace(re, 1)
+    eq(s.source, "")
   end)
 end)
 

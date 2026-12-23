@@ -726,6 +726,8 @@ booleans, or tables tagged with `t` (see `script/values.lua`).
   the VM state. A copy starts from the top if the original was running or had finished (reached its
   end or called `halt()`). If it was stopped, paused or failed, the copy is stopped. Undo and the
   ghosts of destroyed processors work the same way.
+- A quality upgrade (upgrade planner) keeps the whole program: it carries on in the new processor,
+  with its variables, outputs and console.
 - Imports are linked before compiling: each module's names are prefixed with its name
   (`hysteresis.setup`), and its lines are numbered `i * 100000 + line` for the i-th module, so
   errors and the VM can name the module. A program without imports compiles exactly as before.
