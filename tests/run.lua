@@ -2959,6 +2959,18 @@ test("waits: input as the wire and a ref() to one wire don't fit", function()
   eq(prog.whole_waits[found], true)
 end)
 
+test("defaults: one that needs itself is an error, not an endless compile", function()
+  compile_err("def f(x=f()):\n    return x\nf()\n", "1:9: the default of 'x' in f() calls f() again")
+  compile_err("def f(x=g()):\n    return x\ndef g(y=f()):\n    return y\n", "again without")
+  eq(gshow(run("def f(x=f(1)):\n    return x\ny = f()\n"), "y"), "1")
+  eq(gshow(run("def f(x=lambda: f()):\n    return x\ny = f()\nz = y() == y\n"), "z"), "True")
+  local src = "def f0(x=1):\n    return x\n"
+  for i = 1, 24 do
+    src = src .. ("def f%d(x=f%d() + f%d()):\n    return x\n"):format(i, i - 1, i - 1)
+  end
+  compile_err(src, "program too large")
+end)
+
 test("steps: every operation costs the steps it always did, on the same ticks", function()
   -- Programs rely on how long they take. Each line: a program (after the setup below), the steps
   -- it takes in all, and the tick it ends on with 7 steps

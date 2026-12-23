@@ -23,6 +23,7 @@ M.MAX_ARGS = 32
 -- Longest program: compiling, blueprints and the editor all scale with its size.
 M.MAX_SOURCE = 65536
 M.MAX_LINES = 5000
+M.MAX_CODE = 500000 -- instructions a program can compile to
 
 -- compile-time handled builtins
 local SPECIAL = { wait = true, halt = true, help = true, clear = true }
@@ -172,6 +173,7 @@ local function compile_ast(ast, resolve_signal, opts)
   -- functions
   local funcs, func_index = {}, {}
   local lambdas = {} -- compiled after the defs; function index = #funcs + i
+  local in_lambda -- the entry of lambdas being compiled
   for _, s in ipairs(ast) do
     if s.k == "def" then
       if func_index[s.name] then err_at(s, "function '" .. s.name .. "' is defined twice") end
@@ -201,6 +203,10 @@ local function compile_ast(ast, resolve_signal, opts)
 
   local cur_line = 1
   local function emit(op, a, b, c)
+    if #code >= M.MAX_CODE then
+      -- (each call compiles the defaults it needs, so defaults that call each other can multiply)
+      err_at({ line = cur_line, col = 1 }, "program too large (over 500,000 instructions)")
+    end
     code[#code + 1] = { op, a, b, c }
     lines[#code] = cur_line
     return #code
@@ -312,7 +318,15 @@ local function compile_ast(ast, resolve_signal, opts)
       table.sort(caps)
       for _, name in ipairs(caps) do emit("LOAD_LN", scope.locals[name]) end
     end
-    lambdas[#lambdas + 1] = { node = n, caps = caps }
+    -- a default like def f(x=lambda: f()) comes back to the same lambda inside itself: use that one
+    local around = in_lambda
+    while around and around.node ~= n do around = around.outer end
+    if around then
+      cur_line = n.line
+      emit("MKFUNC", around.index, 0)
+      return
+    end
+    lambdas[#lambdas + 1] = { node = n, caps = caps, index = #funcs + #lambdas + 1, outer = in_lambda }
     cur_line = n.line
     emit("MKFUNC", #funcs + #lambdas, #caps)
   end
@@ -333,6 +347,7 @@ local function compile_ast(ast, resolve_signal, opts)
     emit("KEYS_END", name, #rest > 0 and kwargs_table(rest) or nil)
   end
 
+  local in_default = {} -- parameters whose default is being compiled into a call
   local function call(n)
     local f = n.func
     local args, kwargs = n.args, n.kwargs
@@ -363,11 +378,15 @@ local function compile_ast(ast, resolve_signal, opts)
           if given[i] then
             expr(given[i])
           elseif prm.default then
+            if in_default[prm] then
+              err_at(prm.default, "the default of '" .. prm.name .. "' in " .. name .. "() calls " .. name
+                .. "() again without '" .. prm.name .. "', which never ends")
+            end
             -- defaults see top-level names, not the caller's locals (like Python)
             local saved = scope
-            scope = nil
+            scope, in_default[prm] = nil, true
             expr(prm.default)
-            scope = saved
+            scope, in_default[prm] = saved, nil
           else
             err_at(n, name .. "() missing argument '" .. prm.name .. "'")
           end
@@ -1151,6 +1170,7 @@ local function compile_ast(ast, resolve_signal, opts)
   while lambdas[li] do
     local lam = lambdas[li]
     local n = lam.node
+    in_lambda = lam
     local locals, names = {}, {}
     for _, prm in ipairs(n.params) do
       if RESERVED[prm.name] or is_builtin(prm.name) or func_index[prm.name] then

@@ -133,6 +133,9 @@ check("abc".startswith("b", 1) and "abc".endswith(("x", "c")), "startswith and e
 eq([1, 2, 1].index(1, 1), 2, "index with a start")
 ws = ["ccc", "a", "bb"]; ws.sort(key=len); eq(ws, ["a", "bb", "ccc"], "sort key=")
 eq("{:!>5}".format(3), "!!!!3", "'!' as a fill")
+def again(x=lambda: again()):
+    return x
+eq(type(again()()), "function", "a default that calls its own function")
 
 if failed:
     output["signal-red"] = 1
