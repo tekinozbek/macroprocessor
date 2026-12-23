@@ -178,9 +178,12 @@ function M.tokenize(src)
       elseif c:match("%d") or (c == "." and text:sub(i + 1, i + 1):match("%d")
           and not (tokens[#tokens] and (tokens[#tokens].type == "NAME" or tokens[#tokens].value == ")"
             or tokens[#tokens].value == "]"))) then
-        local fraw = text:match("^%d[%d_]*%.[%d_]*[eE][+-]?%d+", i) or text:match("^%d[%d_]*[eE][+-]?%d+", i)
+        -- after a dot it is a signal's digit, never a float: w.0.set(5) is (w.0).set(5)
+        local prev = tokens[#tokens]
+        local after_dot = prev and prev.type == "OP" and prev.value == "."
+        local fraw = not after_dot and (text:match("^%d[%d_]*%.[%d_]*[eE][+-]?%d+", i) or text:match("^%d[%d_]*[eE][+-]?%d+", i)
           or text:match("^%d[%d_]*%.[%d_]*", i) or text:match("^%.%d[%d_]*[eE][+-]?%d+", i)
-          or text:match("^%.%d[%d_]*", i)
+          or text:match("^%.%d[%d_]*", i))
         if fraw and not text:match("^0[xXbBoO]", i) then
           local after = text:sub(i + #fraw, i + #fraw)
           if after:match("[A-Za-z0-9_.]") then err(line, col, "invalid number literal") end

@@ -2930,6 +2930,13 @@ test("ref: references survive save/load and count for memory", function()
   assert(m < 4100, tostring(m)) -- 3 lists of 1000, plus the 1000 refs in c
 end)
 
+test("signal digits: a method call can follow, as in w.0.set(5)", function()
+  local p = run("w = ref(output)\nw.0.set(5)\nw.1.set(6)\nx = [w.0 + w.1, 1.5, .5, 2., 1.e2]\n")
+  eq(gshow(p, "x"), "[11, 1.5, 0.5, 2.0, 100.0]")
+  eq(p.outputs.red["virtual:signal-0@normal"], 5)
+  assert(compile_err("w = ref(output)\nw.0x.set(5)\n"):find("invalid number literal"))
+end)
+
 test("steps: every operation costs the steps it always did, on the same ticks", function()
   -- Programs rely on how long they take. Each line: a program (after the setup below), the steps
   -- it takes in all, and the tick it ends on with 7 steps

@@ -83,6 +83,10 @@ eq(wait_gt(ref(input.green.X), 10, timeout=10), ("signal-X", 11), "a wait on a s
 eq(wait_gt("X", 10, ref(input.green), timeout=10), ("signal-X", 11), "a wait on a wire ref")
 refs = [ref(input.green.X), ref(input.red)]
 eq(repr(refs), "[ref(input.green.X), ref(input.red)]", "a list of refs")
+w = ref(output.green)
+w.0.set(5)
+wait(2)
+eq(input.green.0, 5, "w.0.set(5)")
 clear(output)
 wait(2)
 
