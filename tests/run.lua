@@ -5307,6 +5307,20 @@ local function with_gui(fn)
   if not ok then error(e, 0) end
 end
 
+test("editor: a frozen processor without a program opens", function()
+  with_gui(function(gui, player, find)
+    local entity = { valid = true, unit_number = 1, get_signals = function() end }
+    local proc = { entity = entity, source = "", frozen = true }
+    storage.processors[1] = proc
+    gui.open(player, 1, proc)
+    assert(find("mp_code"), "the editor is open")
+    -- with a program, the state says that it is frozen
+    proc.vm = { status = "running", log = {} }
+    local text = gui.status_text(proc)
+    eq(type(text) == "table" and text[4][1], "macroprocessor.status-frozen")
+  end)
+end)
+
 test("editor: a long Library note or program name can't widen the centre column", function()
   with_gui(function(gui, player, find)
     local proc = { entity = { valid = true, unit_number = 1, get_signals = function() end }, source = "x = 1\n" }

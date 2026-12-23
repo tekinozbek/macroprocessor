@@ -386,8 +386,8 @@ function M.status_text(proc)
     -- a library program it imports was saved with code it doesn't compile with
     text, detail = text .. " [color=yellow](old version of an import)[/color]", proc.import_error
   end
-  local s = proc.vm and proc.vm.status
-  if proc.frozen and not proc.compile_error and not proc.vm.paused and (s == "running" or s == "waiting") then
+  local vm = proc.vm -- nil: no program yet
+  if proc.frozen and vm and not proc.compile_error and not vm.paused and (vm.status == "running" or vm.status == "waiting") then
     text = { "", text, " [color=#80c8ff]", { "macroprocessor.status-frozen" }, "[/color]" }
   end
   return text, detail
