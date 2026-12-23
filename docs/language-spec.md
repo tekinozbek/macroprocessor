@@ -515,8 +515,9 @@ The editor has Run, Pause, Stop and Reset buttons (with the same ▶ ❚❚ ■ 
 and the mod adds four signals of the same names (Macroprocessor run, pause, stop and reset, in the
 Signals tab). They work like a media player. On the input wires, each signal acts on the tick it
 turns non-zero. Keeping it on does nothing more, so the editor's buttons still work while one is
-on. A signal that is already on the wire when the processor is built, placed from a blueprint, cloned or brought back by
-undo doesn't count. It has to turn off and on again.
+on. A signal that is already on the wire when the processor is built, placed from a blueprint,
+cloned or brought back by undo doesn't count, and neither does one from a combinator built in the
+same tick. It has to turn off and on again.
 
 - run: a paused program continues where it was. A stopped, finished or failed program starts from
   the top. It does nothing if the program is running. The Run button also starts from the top when

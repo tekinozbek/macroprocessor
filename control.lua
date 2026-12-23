@@ -547,6 +547,10 @@ local function tag_ghost(ghost, source, stopped, lib, imports)
   ghost.tags = tags
 end
 
+-- For this many ticks after a processor is built, control signals are only recorded. The signal
+-- of a combinator built in the same tick is on the wire one tick later than one that was there.
+local PRIME_TICKS = 2
+
 -- Starts tracking a processor (empty program). Also used for one that another
 -- mod created without raising an event, the first time someone opens it.
 local function register(entity)
@@ -557,7 +561,7 @@ local function register(entity)
     source = "",
     vm = nil,
     -- control signals already on the wire when it's built, copied or undone aren't edges
-    ctl = { prime = true },
+    ctl = { prime = PRIME_TICKS },
   }
   storage.processors[entity.unit_number] = proc
   ensure_outputs(proc)
@@ -871,11 +875,13 @@ end
 -- Run / pause / stop / reset from the circuit: each acts on the tick its signal
 -- turns non-zero (holding it does nothing more). When several turn on in the
 -- same tick, only the strongest acts: reset, then stop, then pause, then run.
--- A processor's first tick after it's built only records what is on the wire.
+-- A processor's first ticks after it's built only record what is on the wire (PRIME_TICKS).
 local function circuit_control(proc, entity)
   local prev = proc.ctl or {}
+  local prime = prev.prime == true and 1 or prev.prime -- (true: a save from 1.3.1 or older)
+  local left = prime and prime > 1 and prime - 1 or nil
   if not (entity.get_circuit_network(W.combinator_input_red) or entity.get_circuit_network(W.combinator_input_green)) then
-    proc.ctl = nil -- no input wire: skip the three signal reads
+    proc.ctl = left and { prime = left } -- no input wire: skip the signal reads
     return
   end
   local r, g = W.combinator_input_red, W.combinator_input_green
@@ -883,8 +889,9 @@ local function circuit_control(proc, entity)
   local pause = entity.get_signal(CTL_PAUSE, r, g) ~= 0
   local stop = entity.get_signal(CTL_STOP, r, g) ~= 0
   local reset = entity.get_signal(CTL_RESET, r, g) ~= 0
-  proc.ctl = (run or pause or stop or reset) and { run = run, pause = pause, stop = stop, reset = reset } or nil
-  if prev.prime then return end
+  proc.ctl = (run or pause or stop or reset or left)
+    and { run = run, pause = pause, stop = stop, reset = reset, prime = left } or nil
+  if prime then return end
   if reset and not prev.reset then
     restart_by_circuit(proc, "reset")
   elseif stop and not prev.stop then

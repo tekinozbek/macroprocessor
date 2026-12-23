@@ -4290,7 +4290,7 @@ test("removal: a destroyed processor is forgotten, its outputs go and its editor
   end)
 end)
 
-test("circuit control: signals act on their rising edge, the strongest wins, the first tick only looks", function()
+test("circuit control: signals act on their rising edge, the strongest wins, the first ticks only look", function()
   with_control(function(h)
     h.player(1)
     local p = h.build({ player_index = 1, tags = { macroprocessor_source = LOOP } })
@@ -4361,12 +4361,38 @@ test("circuit control: signals act on their rising edge, the strongest wins, the
     q.source, q.compile_error = "wait(1000)\n", "old error"
     q.draft = "unsaved too"
     q.entity.wired = true
-    tick()
+    tick(); tick()
     q.entity.red["macroprocessor-reset"] = 1
     tick()
     eq(q.compile_error, nil)
     eq(q.draft, "unsaved too", "the compile keeps the editor's unsaved text")
     assert(q.vm and (q.vm.status == "running" or q.vm.status == "waiting"))
+  end)
+end)
+
+test("circuit control: a signal from a combinator built in the same tick isn't an edge", function()
+  with_control(function(h)
+    h.player(1)
+    local p, e = h.build({ player_index = 1, tags = { macroprocessor_source = LOOP } })
+    e.wired = true
+    h.on_tick(1)
+    e.red["macroprocessor-reset"] = 1 -- it shows one tick late
+    h.on_tick(2)
+    h.on_tick(3)
+    assert(not says(p, "by circuit"), "it was reset")
+    e.red["macroprocessor-reset"] = nil
+    h.on_tick(4)
+    e.red["macroprocessor-reset"] = 1
+    h.on_tick(5)
+    assert(says(p, "reset by circuit"), "turned off and on again it counts")
+    -- and when the wire itself shows one tick late
+    local q, qe = h.build({ player_index = 1, tags = { macroprocessor_source = LOOP } })
+    h.on_tick(6)
+    qe.wired = true
+    qe.red["macroprocessor-stop"] = 1
+    h.on_tick(7)
+    h.on_tick(8)
+    eq(q.vm.stopped, nil)
   end)
 end)
 
