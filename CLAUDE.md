@@ -45,6 +45,20 @@ A Factorio 2.1 mod: a combinator that runs a small Python-like language.
 Run `lua tests/run.lua` from the repo root (Lua 5.2 or newer; the tests add `bit32` where it is
 missing).
 
+## Code reviews
+
+Check that the documentation still matches the code changes. Compare each change with all of these:
+
+- `docs/language-spec.md`, `docs/tutorial.md` (code samples too) and `README.md`
+- the in-game `help()` text in `script/help.lua`
+- the in-game strings in `locale/en/locale.cfg`, such as tooltips and setting descriptions, and the
+  messages written in the Lua code, such as compile errors
+- the programs in `examples/`
+- the newest entry in `changelog.txt`
+
+Look for text that is now wrong and for new features that are not documented. Also check that these
+places agree with each other. Report every mismatch as a review finding.
+
 ## Releasing
 
 1. Check every commit since the last release for anything that could break existing programs
