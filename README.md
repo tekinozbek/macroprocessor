@@ -136,8 +136,9 @@ To build the mod zip, run `python package.py` (Python 3.8+, nothing to install).
 checkout it packs the tracked files as they are on disk, so commit first for a release build.
 Files marked `export-ignore` in `.gitattributes` are left out, as with `git archive`: `blender/`,
 `tests/`, `examples/`, the art generator and the thumbnail source. The script also leaves out itself
-and `dist/`. `--list` shows what would be packed, and `--install` also copies the zip into
-Factorio's mods folder.
+and `dist/`. `--list` shows what would be packed. `--install` makes a build for testing instead: it
+is called "Macroprocessor (unstable)" in the game's mod list, its zip goes to `dist/unstable/`, and
+a copy goes into Factorio's mods folder.
 
 The mod is written from scratch. It was inspired by fCPU, but fCPU's code is under a "Limited
 Distribution Only" licence, so none of its code or art is used here.
@@ -158,8 +159,9 @@ state. Back up your save before trying it.
 3. Move any other copy of Macroprocessor out of the mods folder. The script lists the ones it
    finds.
 
-The experimental zip has the version of the last release, so it has the same file name as that
-release. To go back to the release, download it again from the mod portal.
+The game's mod list shows it as "Macroprocessor (unstable)". It can have the same version and file
+name as a release. To go back to the release, remove the unstable zip from the mods folder and
+download the mod again from the mod portal.
 
 ## License
 
