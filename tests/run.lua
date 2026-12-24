@@ -698,7 +698,7 @@ test("help", function()
     return table.concat(vm.log, "\n")
   end
   assert(help_text("help()"):find("Macroprocessor help"))
-  assert(help_text("help(wait)"):find("wait%(n=1%)"))
+  assert(help_text("help(wait)"):find("wait%(%[n%]%)"))
   assert(help_text('help("while")'):find("while cond"))
   assert(help_text("help(range)"):find("range%(stop%)"))
   assert(help_text("help(input.red)"):find("Signals arriving"))

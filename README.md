@@ -75,8 +75,8 @@ The language is close to Python, but it is small. These are not supported:
 - Big numbers. An `int` is 32 bits and wraps around like a circuit signal: `2147483647 + 1` is
   `-2147483648`.
 - Strings over several lines (`"""..."""`), raw strings (`r"..."`) and bytes (`b"..."`).
-
-The full list is in the [language reference](docs/language-spec.md).
+- Reusing names. Builtin names such as `sum`, `max`, `list` or `tick` can't be used for your own
+  variables, functions or parameters. Two functions can't have the same name.
 
 ## Usage
 
@@ -97,15 +97,16 @@ The Instructions per tick map setting (default 32) sets how much each processor 
 Higher values make long computations finish sooner, but cost more UPS when many processors are busy.
 
 To see what processors cost, look at the Cost section of the editor's Debug pane: the program
-steps per tick and the script time per tick, averaged over the last second. Or type
-`/macroprocessor-stats` in the chat: it times every processor for 5 seconds (or the number of
-ticks you give it) and lists the busiest, with map links. Measuring only happens while an editor
-is open or the command runs, and the times are from your own computer.
+steps per tick and the script time per tick, averaged over the last second, and the memory the
+program uses. Or type `/macroprocessor-stats` in the chat: it times every processor for 5 seconds
+(or the number of ticks you give it) and lists the busiest, with map links. Measuring only happens
+while an editor is open or the command runs, and the times are from your own computer.
 
 ## Development
 
 ```
-info.json, data.lua, settings.lua, control.lua
+info.json, data.lua, data-updates.lua, settings.lua, control.lua
+package.py    builds the zip in dist/
 prototypes/   entity (main + hidden output combinators), item, recipe, technology, graphics, GUI styles;
               model.lua is generated from the Blender model
 locale/en/    strings
@@ -113,7 +114,8 @@ graphics/     sprites and icons: the entity and item icon are rendered from blen
               button icons and the thumbnail come from graphics/generate.py (needs Pillow)
 blender/      the 3D model and its render scripts (see blender/README.md)
 docs/         language spec
-script/       lexer, parser, compiler, VM (pure Lua), builtins, signal names, editor GUI, help text
+script/       lexer, parser, compiler, VM (pure Lua), builtins, values, 32-bit ints, text, step costs,
+              signal names, the program Library, editor GUI, help text
 tests/        plain-Lua unit tests: lua tests/run.lua (Lua 5.2+)
 tests/ingame/ the in-game test board: a blueprint of test programs to run in a real game
 ```

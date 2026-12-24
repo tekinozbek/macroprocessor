@@ -74,10 +74,10 @@ Signals arriving on the processor's input side (read-only).
   input["A"]              the same: a letter or digit name is that signal
   input[name]             name can be any string expression
   input["fluid:water"]    type prefix; input["iron-plate@rare"] for quality
-  input, input.red        the whole signal set: output = input * 2 is one step
+  input, input.red        the whole signal set: output = input * 2
 
 ## Whole wire
-  for sig, value in input.red:    every signal (ordered by type, then name)
+  for sig, value in input.red:    every signal, by type (A to Z), then name
   input.red.items()  .keys()  .values()  .get(name, default)
   input.red.quality(">=", "rare")   only some qualities, see help(quality)
   len(input)  dict(input.red)]],
@@ -91,7 +91,8 @@ change them.
   output["iron-plate"] = 0    0 removes the signal
   output[name] = v            name can be any string expression
   output.A += 1               reading output.X gives the red-wire value
-  output = input * 2          set every signal at once (one step)
+  output = input * 2          set every signal at once (a few steps,
+                              more with many signals)
   output.red = {"iron-plate": 10, "signal-A": 1}
   clear(output)               also clear(output.red), clear(output.green)
   output.set("E", 1)          output.E = 1 as an expression, for lambdas:
@@ -132,8 +133,9 @@ To clear the console, use cls().]],
   cls = "cls(): clear the console (like its Clear button).\n"
     .. "Otherwise the console is kept across Run and Stop.",
   wait = [[
-## wait(n=1)
-Pause this program for n game ticks (n >= 1), then continue.
+## wait([n])
+Pause this program for n game ticks (n >= 1), then continue. n is 1 if
+left out.
 
 wait() ends the current tick and resumes on the next one. Outputs written
 before the wait are on the wire from the next tick. A loop without wait()
@@ -171,7 +173,8 @@ once a tick, before the program runs. See Cost below.
 
 sig is a name ("iron-plate", "A") or a reference like input.red.A.
 wait_any and on_any take a list too: wait_any(["A", "B"]).
-Thresholds, wait_any and wait_power return at once if they already hold.
+Thresholds, wait_any, wait_power, wait_empty and wait_nonempty return at
+once if they already hold.
 wait_change and wait_signal count changes from the moment of the call.
 
 ## ANY_SIGNAL and EVERY_SIGNAL: any / all signals on the wire
@@ -181,8 +184,8 @@ wait_change and wait_signal count changes from the moment of the call.
   wait_gt(EVERY_SIGNAL, 0)            every signal positive    -> [(sig, v)]
   wait_eq(EVERY_SIGNAL, 0)            the wire is empty        -> []
 
-ANY_SIGNAL returns the first match, in order of type and then name. Only
-signals on the wire count, so wait_eq(ANY_SIGNAL, 0) is an error.
+ANY_SIGNAL returns the first match, in order of type (A to Z) and then
+name. Only signals on the wire count, so wait_eq(ANY_SIGNAL, 0) is an error.
 EVERY_SIGNAL works with wait_lt/gt/eq/neq and, like vanilla Everything,
 is true on an empty wire. It returns the whole wire, and [] is falsy:
 check for a timeout with `is None`. To wait for an empty or non-empty
@@ -248,8 +251,8 @@ work wherever a signal name is taken. A lambda can't assign, so write
 outputs with output.set("E", 1) (see help(output)).
 
 ## How they run
-- They fire once when the condition becomes true (at once if it holds
-  already), and again only after it has been false.
+- They fire once when the condition becomes true (at the next check if it
+  holds already, except on_power), and again only after it has been false.
 - The engine checks them at the start of each tick. Their calls run in
   order, only while the main program waits (wait, wait_*, wait_until) or
   has reached its end, so they never interrupt a statement.
@@ -301,7 +304,7 @@ The console keeps the last 200 lines. cls() clears it.]],
   abs = "abs(x): absolute value.",
   min = "min(a, b, ..., key=f) or min(iterable, key=f, default=...): smallest value.",
   max = "max(a, b, ..., key=f) or max(iterable, key=f, default=...): largest value.",
-  sum = "sum(iterable, start=0): the total of all the items.",
+  sum = "sum(iterable[, start]): the total of all the items, plus start.",
   len = "len(x): length of a str, list, tuple, dict, set or range, or the\n"
     .. "number of signals on a wire.",
   range = [[
@@ -332,7 +335,7 @@ call itself through a local variable. Use a def for recursion.]],
 ## wait_until(f, timeout=None)
 Calls f() now, then once per tick until it returns something truthy,
 and returns that value (None on timeout). The timeout also ends a call
-of f() that is still running.
+of f() that is still running. timeout= must be written by name.
 
   wait_until(lambda: input["iron-plate"] > 100)
   v = wait_until(lambda: input.A > 0 and input.A, timeout=600)
@@ -357,8 +360,9 @@ See help(events).]],
   int = "int(x): convert to a 32-bit int (floats truncate toward zero,\n"
     .. "strings are parsed).",
   float = "float(x): convert to float. float('inf') and float('nan') work too.",
-  bool = "bool(x): True or False. 0, 0.0, None, '' and empty lists, dicts and\n"
-    .. "sets are False. Everything else is True.",
+  bool = "bool(x): True or False. 0, 0.0, None and anything empty (text, list,\n"
+    .. "tuple, dict, set, range, wire) are False. A signal reference counts as\n"
+    .. "its value. Everything else is True.",
   str = [[
 ## str
 'text' or "text". str(x) gives the text form of x. repr(x) adds quotes.
@@ -372,7 +376,8 @@ See help(events).]],
   repr = [[
 ## repr
 repr(x): x written the way you would type it in code. It differs from
-str(x) only for strings, which come out quoted:
+str(x) only for strings, which come out quoted, and for a ref(), which
+shows as ref(...):
   str("hi")   -> hi        repr("hi")   -> 'hi'
   str(5)      -> 5         repr(5)      -> 5
 Useful for debugging, to see '' or ' x ' clearly: print(repr(s)).
@@ -387,8 +392,8 @@ The console shows a bare expression with repr, so typing "hi" shows 'hi'.]],
 ## quality
 w.quality(name) keeps only the signals of a whole wire with that quality.
 w.quality(op, name) compares qualities, with == != < <= > or >=.
-The result is a snapshot, like x = input.red, and costs one step plus
-a little per signal.
+The result is a snapshot, like x = input.red, and costs a few steps
+plus a little per signal.
 
   output = input.red.quality("rare")        only rare signals
   output = input.red.quality(">=", "rare")  rare, epic and legendary
@@ -498,8 +503,8 @@ Uses another library program as a module.
   from hysteresis import setup   setup(10, 20)
   from hysteresis import update as upd, low
 
-A plain name is one of the programs of the processor's owner: the player
-who first ran it, shown in the Debug pane. On a teammate's processor you
+A plain name is one of the programs of the processor's owner: usually the
+player who first ran it, shown in the Debug pane. On a teammate's processor you
 get only the plain imports it already has. shared.name is one of your force's
 Shared library. A shared program can only import shared ones.
 
@@ -525,6 +530,9 @@ there.]],
     .. "  Also: x if cond else y. Comparisons chain: 0 < x < 10.",
   ["and"] = "a and b / a or b: short-circuit, and return one of the operands\n"
     .. "like Python. not x gives True/False.",
+  is = "a is b / a is not b: True if both are the very same object. Mostly used to\n"
+    .. "test for None: x is None. Use == to compare values.",
+  pass = "pass: does nothing. Use it where a block needs at least one line.",
   ["None"] = "None: no value. Functions without return give None. Test with x is None.",
 }
 TOPICS["or"] = TOPICS["and"]
@@ -547,6 +555,8 @@ TOPICS["stop"] = TOPICS["control"]
 TOPICS["quality_of"] = TOPICS["quality"]
 TOPICS["reset"] = TOPICS["control"]
 TOPICS["run"] = TOPICS["control"]
+TOPICS["step"] = TOPICS["control"]
+TOPICS["del"] = TOPICS["dict"]
 TOPICS["EVERY_SIGNAL"] = TOPICS["events"]
 
 local LATER = { class = true, try = true, map = true, filter = true,

@@ -10,8 +10,10 @@
       is 1.23e+02 (before: 123). Use .3g for the old result.
     - Searching very long repeating text no longer stops the game for a moment. find, index,
       startswith, endswith, repr and print(end=) now cost 1 extra step for each 64 characters when
-      the text has 1,000 characters or more. Before, they cost the same for any length. Shorter
+      they look at 1,000 characters or more. Before, they cost the same for any length. Shorter
       texts cost the same as before.
+    - A program that would compile to more than 500,000 instructions is now an error.
+    - help(step), help(del), help(pass) and help(is) now explain these words.
   Bugfixes:
     - Opening a frozen Macroprocessor that has no program no longer crashes the game. This happened
       on Aquilo, when you opened a new one before it had heat.

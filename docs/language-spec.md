@@ -12,19 +12,21 @@ editor does this by rewriting its text, so in multiplayer with lag, keys typed i
 be lost. The Editor auto-indent per-player setting turns it off.
 
 The console under the editor runs one line at a time against the live inputs, for example `help()`,
-`input.red.A * 2` or `sorted(input)`. A bare expression shows its `repr`, like the Python REPL. The
-console keeps its last 200 lines across Run, Stop and compile errors, and only `cls()` or the
-Clear button empties it. You can select the console's text and copy it with Ctrl+C. New lines
-clear the selection, so copy while the program is quiet or paused. Lines are prefixed with the elapsed game time as `[HH:MM:SS]`
-(hours grow past 99 as needed), or with the game tick as `[1234]` if the per-player "Console time
-stamps" mod setting says so. The program's own lines say when it started, paused, resumed,
-stopped, finished (ran off the end or called `halt()`) or failed. Help text fits in 80 columns, and
-the editor is wide enough to show 80 columns of code. The console is as tall as the program editor.
+`input.red.A * 2` or `sorted(input)`. A bare expression shows its `repr`, like the Python REPL. Each
+line runs on its own. It can't see the program's variables, it doesn't keep its own, and it doesn't
+change the outputs. It stops after 10 000 steps, and a wait ends it. The console keeps its last 200
+lines across Run, Stop and compile errors, and only `cls()` or the Clear button empties it. You can
+select the console's text and copy it with Ctrl+C. New lines clear the selection, so copy while the
+program is quiet or paused. Lines are prefixed with the elapsed game time as `[HH:MM:SS]` (hours
+grow past 99 as needed), or with the game tick as `[1234]` if the per-player "Console time stamps"
+mod setting says so. The program's own lines say when it started, paused, resumed, stopped, finished
+(ran off the end or called `halt()`) or failed. Help text fits in 80 columns, and the editor is wide
+enough to show 80 columns of code. The console is as tall as the program editor.
 
-The console follows new lines while the follow button (the arrow above the console) shows pressed,
-which it does when the editor opens. Click it to stop following so you can scroll back, and click
-it again to follow. Factorio doesn't report the scroll position or scroll events, so following can't turn itself off
-when you scroll.
+The console follows new lines while the follow button (the arrow at the right end of the command
+line, below the console) shows pressed, which it does when the editor opens. Click it to stop
+following so you can scroll back, and click it again to follow. Factorio doesn't report the scroll
+position or scroll events, so following can't turn itself off when you scroll.
 
 ## 1. Values
 
@@ -33,7 +35,7 @@ when you scroll.
 | `int` | 32-bit signed, like Factorio signals. Arithmetic wraps on overflow (Python ints don't). |
 | `float` | Lua double. `/` always gives a float (`7 / 2 == 3.5`), as in Python. |
 | `bool` | `True` / `False`. They act as 1 / 0 in arithmetic. |
-| `str` | `'...'` or `"..."`, with escapes `\n \t \\ \' \"`. Adjacent literals are joined. |
+| `str` | `'...'` or `"..."`, with escapes (see section 2). Adjacent literals are joined. Text is counted in bytes, so `len("é")` is 2. |
 | `None` | Result of functions without `return`. Test with `is None`. |
 | `list`, `tuple`, `dict`, `set` | As in Python. Dicts keep insertion order. Keys can be int, float, bool, str, None, or tuples of those. |
 | `range` | `range(stop)`, `range(start, stop[, step])`. |
@@ -46,29 +48,35 @@ error).
 
 Size limits:
 
-- Lists and tuples hold up to 100 000 items, strings up to 100 000 characters.
+- Lists and tuples hold up to 100 000 items, strings up to 100 000 characters (counted in bytes,
+  like `len()`).
 - Call depth is 200.
 - Nesting depth is 100 for comparing, printing and hashing. Cycles print as `[...]`.
 - `str()`/`repr()` output is cut at 100 000 characters, and console lines at 2 000.
-- A program's source is at most 65 536 characters and 5 000 lines.
+- A program's source is at most 65 536 characters and 5 000 lines, and it can compile to at most
+  500 000 instructions.
+- A call takes at most 32 arguments.
 - All the values a program holds together (its variables, call frames and handlers) come to at most
-  1 000 000 items: one per list or tuple item, dict entry, set item or wire signal, one per float,
-  and one per 16 characters of a string. An object that several names refer to counts once. The
-  processor counts every so often, and past the limit the program stops with "out of memory".
+  1 000 000 items: one per list or tuple item, dict entry or set item, about 6 per signal of a saved
+  wire (`x = input.red`), one per float, and one per 16 characters of a string. An object that
+  several names refer to counts once. The processor counts every so often, and past the limit the
+  program stops with "out of memory".
 
 Work on big values (copying, comparing, printing, joining, sorting, whole-wire operations) costs
-extra steps, about one per 4 elements or 64 characters. A tuple used as a dict key or set item
-costs 2 steps per element, and a sort by comparison (of lists, tuples, mixed types, or by string
-or float keys) 1 step per comparison. Sorting plain ints, floats or strings, or by int keys, is
-cheaper. If a single step would do more than 250 000 elements of work, the program stops with
-"operation too large": for example `sorted()` of tens of thousands of lists, or `set()` of more
-than about 15 000 pairs in one call (adding them one by one works).
+extra steps, about one per 4 elements or 64 characters. Slicing a string, or turning it into a list,
+costs 1 step per 4 characters. A tuple used as a dict key or set item costs 2 steps per element, and
+a sort by comparison (of lists, tuples, mixed types, or by string or float keys) 1 step per
+comparison. Sorting plain ints, floats or strings, or by int keys, is cheaper. If a single step
+would do more than 250 000 elements of work, the program stops with "operation too large": for
+example `sorted()` of more than about 4 500 lists or tuples in random order, or `set()` of more than
+about 15 000 pairs in one call (adding them one by one works).
 
-`find`, `index`, `startswith`, `endswith`, `repr` and `print(end=)` on a text of 1,000 characters or
-more cost 1 extra step per 64 characters.
+`find`, `index`, `startswith`, `endswith`, `repr` and `print(end=)` cost 1 extra step per 64
+characters when they have to look at 1 000 characters or more. `find` and `index` count from the
+start position. `startswith` and `endswith` count only the start or end you look for.
 
-Printing a wire (`print(input.red)`) shows it like a dict, sorted by type and then name:
-`{'iron-plate': 50, 'signal-A': 7}`.
+Printing a wire (`print(input.red)`) shows it like a dict, sorted by type (in alphabetical order)
+and then name: `{'iron-plate': 50, 'signal-A': 7}`.
 
 ## 2. Lexical rules
 
@@ -77,7 +85,8 @@ Printing a wire (`print(input.red)`) shows it like a dict, sorted by type and th
 - Newlines inside `()`, `[]`, `{}` are ignored. `;` separates statements on one line.
 - Ints: `123`, `0x1F`, `0b101`, `0o17`, `1_000` (up to `0xFFFFFFFF`, which is `-1`).
   Floats: `1.5`, `.5`, `1e9`, `2.5e-3`.
-- Strings `'..'` / `".."` with `\n`, `\t`, `\\`, `\'`, `\"`. Adjacent literals are joined.
+- Strings `'..'` / `".."` with `\n`, `\t`, `\r`, `\0`, `\\`, `\'`, `\"` and `\xNN` (two hex digits).
+  Any other `\` stays as it is. Adjacent literals are joined.
 - f-strings `f"..."` / `F'...'`: `{expr}`, `{expr!r}` / `{expr!s}`, `{expr:spec}` (the spec may contain
   nested `{expr}`), `{expr=}` (shows `expr=` followed by the repr), and `{{` / `}}` for braces.
   No triple-quoted or raw strings.
@@ -91,16 +100,17 @@ These work as in Python:
 
 - Assignment `x = v`, chained `a = b = 0`, unpacking `a, b = b, a`, `for k, v in d.items()`,
   augmented `+= -= *= /= //= %= **= &= |= ^= <<= >>=`, item/slice assignment `a[i] = v`,
-  `a[1:3] = [..]`, `del x`, `del a[i]`, `del d[k]`.
+  `a[1:3] = [..]`, `del x`, `del a[i]`, `del d[k]` (but not `del a[1:3]`).
 - `if/elif/else`, `while`, `for x in iterable`, `break`, `continue`, `pass`. No `else` on loops.
 - `def f(a, b=1): ... return v`, at the top level only, with positional and keyword arguments and
   defaults. Defaults are evaluated at each call, so `def f(x=[])` gets a fresh list every time.
   A comprehension in a default keeps its loop variables to itself.
   Names assigned in a function are local unless declared `global`. Recursion works (depth 200).
 - Functions are values: `f = add`, `[abs, len]`, `{"+": lambda a, b: a + b}`, `g(f)`. Builtins
-  are too (`key=len`). `lambda a, b: expr` makes an unnamed function (without default arguments).
-  Calling a function value takes positional arguments only, though the defaults of a `def` still
-  apply.
+  are too (`key=len`), except `halt`, `help`, `clear`, `ref`, `breakpoint`, `wait` and the `wait_*`
+  and `on_*` calls. Put those in a lambda: `lambda: halt()`. `lambda a, b: expr` makes an unnamed
+  function (without default arguments). Calling a function value takes positional arguments only,
+  though the defaults of a `def` still apply.
 - A lambda inside a `def` keeps a copy of the function's local variables that it uses, taken when
   the lambda is made. Globals are read live, so a top-level `fact = lambda n: ... fact(n - 1)`
   recurses. The copy has two effects. Inside a `def`, `[lambda: i for i in range(3)]` gives
@@ -112,7 +122,11 @@ These work as in Python:
   indexing `a[i]` (negative is fine), slicing `a[lo:hi:step]`, list/dict/set comprehensions
   (`[x*x for x in xs if x > 0]`, nested `for` allowed, and the loop variable is not local to the
   comprehension), and method calls such as `xs.append(1)`.
+- Shift counts must be 0 to 31, so `1 << 32` is an error.
 - Reading a variable before anything was assigned to it is a runtime error.
+- Unlike in Python, builtin names such as `sum`, `max`, `list` or `tick` can't be used for your own
+  variables, functions or parameters. Names that were added later still can: `ref`, `breakpoint`,
+  `random`, `quality_of`, `unhook` and the `on_*` names. Two functions can't have the same name.
 
 ## 4. Builtins
 
@@ -120,28 +134,31 @@ These work as in Python:
 `sorted(it, key=, reverse=)`, `reversed`, `enumerate(it, start=)`, `zip`, `any`, `all`, `list`, `tuple`,
 `dict` (also `dict(a=1)`, `dict(pairs)`, `dict(input.red)`), `set`, `str`, `repr`, `int`, `float`,
 `bool`, `round(x[, n])` (half to even, on the exact value as in Python: `round(2.675, 2)` is `2.67`), `divmod`, `pow`, `type` (returns the name as a string),
-`format(x, spec="")`, `tick()`, `wait(n=1)`, the `random` module (`random.randint` and friends,
-see below), the event waits in 6.1, the event handlers in 6.2 (`on_gt(...)`, `unhook(h)` and friends), `halt()`, `clear(x)`, `cls()` (clears the console), `help([name])` and
-`quality_of(sig)` (see 5.2).
+`format(x[, spec])`, `tick()`, `wait([n])` (n is 1 or more, and 1 if left out), the `random` module
+(`random.randint` and friends, see below), the event waits in 6.1, the event handlers in 6.2
+(`on_gt(...)`, `unhook(h)` and friends), `halt()`, `clear(x)`, `cls()` (clears the console),
+`help([name])`, `quality_of(sig)` (see 5.2), `ref(x)` (see 5.3) and `breakpoint()` (see 6.3).
 
 Format specs (f-strings, `format`, `str.format`) follow Python's mini-language:
 `[[fill]align][sign][#][0][width][,|_][.precision][type]`, align `< > ^ =`, sign `+ - space`,
 types `d n b o x X c` for ints, `f F e E g G %` for numbers, `s` for anything (precision truncates).
+The width can be at most 200 and the precision at most 50.
 
 `enumerate`, `zip`, `reversed` and `dict.keys/values/items` return lists, not lazy views.
 
 `math`: `sqrt sin cos tan asin acos atan atan2 exp log(x[, base]) log2 log10 fabs hypot degrees
 radians isnan isinf isclose gcd`, plus `floor ceil trunc`, which return ints. Constants: `pi e tau inf
-nan`. You don't need to `import` it.
+nan`. The functions take no keyword arguments. You don't need to `import` it.
 
 Methods (they take the arguments Python takes, and wrong ones are an error):
 - list: `append(x) extend(it) insert(i, x) pop([i]) remove(x) index(x[, start[, end]]) count(x)
   sort(key=, reverse=) reverse() clear() copy()`
 - tuple: `index(x[, start[, end]]) count(x)`
 - dict: `get(k[, default]) keys() values() items() pop(k[, default]) setdefault(k[, default])
-  update([d], name=value ...) clear() copy()`. As in Python, `default` has no keyword form.
+  update([d], name=value ...) clear() copy()`, operator `|`. As in Python, `default` has no keyword
+  form.
 - set: `add(x) remove(x) discard(x) pop() clear() copy()`, `union intersection difference` with any
-  number of collections, operators `| & - ^ <= >=`
+  number of collections, operators `| & - ^ < > <= >=`
 - str: `upper() lower() strip([chars]) split(sep=None, maxsplit=-1) join(it)
   find index count startswith endswith` (all `(text[, start[, end]])`, and `startswith` and
   `endswith` also take a tuple of texts), `replace(old, new, count=-1)`, `format` (`{}`, `{0}`,
@@ -184,30 +201,30 @@ recipe space-location asteroid-chunk quality`. Without a type, the first match i
 ### 5.2 Whole wires
 
 `input`, `input.red`, `input.green`, `output`, `output.red` and `output.green` without a signal
-give a `signals` value. Operations on a whole set cost one step plus a little per signal:
+give a `signals` value. Operations on a whole set cost a few steps plus a little per signal:
 
 ```python
 output = input                          # pass everything through, on both wires
 output = input.red - input.green        # per-signal difference (+ and - between sets)
-output = input * 2                      # * // % & | ^ << >> with a number (set on the left)
+output = input * 2                      # * / // % ** & | ^ << >> with a number (2 * input works too)
 output.red = input.green                # swap wires
 output += input.red
 output.green = {"iron-plate": 10, "signal-A": 1}   # a dict of name -> number also works
 clear(output.red)                       # clear(output) / clear(output.green)
 ```
 
-Iterating a wire gives `(name, value)` pairs in a stable order (by type, then name), so
-`for sig, value in input.red:` works directly. `name` is the shortest string that names the signal
-again (`"iron-plate"`, `"signal-A"`, `"water"`, `"recipe:iron-plate"`, `"iron-plate@rare"`), so
-`output[sig] = value` gives back the same signal. You can also use `len(input)`,
-`"iron-plate" in input.red`, `input.red.items()/keys()/values()/get(name, 0)`, `dict(input.red)`,
-and `x = input.red` (which takes a snapshot). A snapshot, and any other `signals` value such as
-`input * 2`, reads like the wire: `x.A`, `x["iron-plate"]`. It has no wires, so `x.red` and
-`x.green` are errors (use `x["signal-red"]` for the virtual signal).
+Iterating a wire gives `(name, value)` pairs in a stable order (by type in alphabetical order, then
+name), so `for sig, value in input.red:` works directly. `name` is the shortest string that names
+the signal again (`"iron-plate"`, `"signal-A"`, `"water"`, `"recipe:iron-plate"`,
+`"iron-plate@rare"`), so `output[sig] = value` gives back the same signal. You can also use
+`len(input)`, `"iron-plate" in input.red`, `input.red.items()/keys()/values()/get(name, 0)`,
+`dict(input.red)`, and `x = input.red` (which takes a snapshot). A snapshot, and any other `signals`
+value such as `input * 2`, reads like the wire: `x.A`, `x["iron-plate"]`. It has no wires, so
+`x.red` and `x.green` are errors (use `x["signal-red"]` for the virtual signal).
 
 `w.quality(name)` gives the signals of a whole wire with that quality, and `w.quality(op, name)`
 compares qualities, with `op` one of `==`, `!=`, `<`, `<=`, `>`, `>=`. The result is a snapshot,
-like `x = input.red`, so it works with everything above, and it costs one step plus a little per
+like `x = input.red`, so it works with everything above, and it costs a few steps plus a little per
 signal:
 
 ```python
@@ -232,6 +249,9 @@ passes its value at that moment, and `x = input.red` takes a snapshot. `ref()` m
 instead, which can be stored and passed around and reads its wire or signal each time it is used.
 
 ```python
+def low(sig, v):
+    print(sig, "is low")
+
 def watch(s, f):
     on_lt(s, 10, f)                 # s is a live signal: the handler watches it
 
@@ -260,13 +280,14 @@ drive(ref(input.red), ref(output.green))
   `len(w)`, `"A" in w`, `dict(w)`, `w.items()`, `w * 2`, `print(w)`, `output = w`.
 - Writes work through output references only: `w.A = 1`, `w["A"] = 1`, `w.A += 1`,
   `w.set("A", 1)`, `w.red = {...}` (on `ref(output)`), `clear(w)`, and `s.set(1)` on a signal
-  reference. On an input reference they stop the program with "input wires are read-only".
+  reference. On an input reference they stop the program with an error.
 - The waits and handlers take signal references as signals and wire references as the wire:
   `on_lt(s, 10, f)`, `wait_change(w)`, `wait_gt("A", 5, w)`, `wait_any(w.A, w.B)`,
   `on_change(w, f)`, or `wire=w`. A signal reference picks the wire, like `input.red.A`,
-  and every signal of one call must be on the same wire. They watch input references only. A
-  reference used as the value to compare with (`wait_gt(s, t)`) is read once, when the call is
-  made.
+  and every signal of one call must be on the same wire. `input` as the wire means both wires, so
+  `wait_lt(ref(input.red.A), 5, input)` is an error. Leave `input` out. They watch input references
+  only. A reference used as the value to compare with (`wait_gt(s, t)`) is read once, when the call
+  is made.
 - `type()` gives `'wire_ref'` or `'signal_ref'`, and `repr()` shows the reference, such as
   `ref(input.red.A)`. Lists show the references they hold the same way.
 
@@ -286,9 +307,9 @@ signal directly costs, and programs that don't call `ref()` don't pay anything f
   for it (see 6.1).
 - Inputs show the network as it was on the previous tick, like any combinator.
 - Outputs are buffered and sent to the hidden output combinators (one per output wire) once, at
-  the end of the processor's turn. They appear on the network the following tick. A wire whose
-  outputs changed is rewritten whole, which costs 1 step per 16 output signals out of the next
-  tick's budget (free for small outputs).
+  the end of the processor's turn. They appear on the network the following tick. Writing outputs
+  costs 1 step per 16 output signals (red and green together) out of the next tick's budget, so
+  fewer than 16 are free. This also counts when `output = ...` sets the same values again.
 - Reaching the end of the program ends it, like `halt()`, unless event handlers are installed (see
   6.2). Outputs keep their values.
 - An unpowered or frozen processor doesn't run, but its state is kept, and it goes on from there
@@ -316,7 +337,7 @@ while True:
 
 `wait_until(f, timeout=None)` calls `f()` right away, then once per tick until it returns something
 truthy, and returns that value (or `None` on timeout). For example:
-`wait_until(lambda: input.A > 5 and input.B == 0)`.
+`wait_until(lambda: input.A > 5 and input.B == 0)`. `timeout=` must be written by name.
 
 `f()` runs every tick for the whole wait, and its steps come out of the processor's per-tick budget
 like any other code, so keep it short. A short lambda costs a few steps a tick. One that loops over
@@ -428,10 +449,11 @@ on_change(input.red, print)         # log every change on the red wire
 | `on_empty(f)` | the wire becomes empty | `f()` |
 | `on_nonempty(f)` | the wire gets its first signal | `f(signals)`, a sorted list of `(sig, v)` |
 
-- **The handler** is a `def`, a `lambda` or a builtin (`on_change(print)`). A handler that takes no
-  parameters is called with none, so `on_gt("A", 25, lambda: print("A is high"))` works, and so
-  do the builtins that take none (`tick`, `cls`). Otherwise the arguments must fit, or the program
-  stops with an error when the handler is first called.
+- **The handler** is a `def`, a `lambda` or a builtin (`on_change(print)`), but not `halt` or the
+  others listed in section 3, which need a lambda: `on_gt("A", 25, lambda: halt())`. A handler that
+  takes no parameters is called with none, so `on_gt("A", 25, lambda: print("A is high"))` works,
+  and so do the builtins that take none (`tick`, `cls`). Otherwise the arguments must fit, or the
+  program stops with an error when the handler is first called.
 - **The handler's own handle.** A handler with one parameter more than its event passes gets its
   handle (see below) as the last argument: `f(sig, v, h)`, `f(signals, h)` for `on_change`,
   `on_nonempty` and `EVERY_SIGNAL`, and `f(h)` for `on_power` and `on_empty`. This also applies to
@@ -500,7 +522,8 @@ on_change(input.red, print)         # log every change on the red wire
   counts as running, so run does nothing to it.
 - **Save/load.** The handlers, the queue and a handler call in progress are part of the program's
   state, and a loaded save continues with them. After a mod update that changes the compiled
-  program, it restarts from the top (see 7) and installs its handlers again.
+  program, a running program restarts from the top and installs its handlers again, and any other is
+  stopped (see 7).
 - **Debugging.** Step and breakpoints work inside handlers, and the Debug pane shows a handler call
   like any other function call.
 - **The console** can't install handlers (`on_*()` there is an error), since the console's line ends
@@ -536,8 +559,8 @@ same tick. It has to turn off and on again.
 
 The editor also has a Step button (there is no Step signal). On a paused program it runs up to the
 next source line, into a function call if the line calls one, and pauses there. Stepping over a
-`wait()` takes as long as the wait. A running program pauses, and a stopped or finished program, or
-edited code, starts paused at its first line.
+`wait()` takes as long as the wait. A running program pauses, and a stopped, finished or failed
+program, or edited code, starts paused at its first line.
 
 Clicking a line number sets a breakpoint (a red dot), and clicking it again clears it. The program
 pauses just before it runs a line with a breakpoint, and the console says so. `breakpoint()` in the
@@ -550,8 +573,9 @@ The Debug pane on the right of the editor shows the live input and output signal
 their wire's colour, with the value in the corner and the name as the tooltip. While the program is paused or stopped on an error it also shows its variables
 (globals, plus the locals of each function call in progress), read-only. Its Cost section shows the
 program steps the processor runs per tick (out of the Instructions per tick setting) and the script
-time it takes per tick, averaged over the last second while the editor is open. Last, Owner names
-the player whose own programs the program's plain imports come from (6.5), or says "(none yet)".
+time it takes per tick, averaged over the last second while the editor is open, and the memory it
+uses, in items (see the size limits in section 1). Last, Owner names the player whose own programs
+the program's plain imports come from (6.5), or says "(none yet)".
 
 The `/macroprocessor-stats [ticks]` chat command times every processor for 300 ticks (or the given
 number, up to 18000) and lists the ten that run the most steps, with their time per tick and a map
@@ -609,9 +633,10 @@ every program stays where the whole force can see it.
 
 ### 6.5 Imports
 
-A program can use another library program by its name:
+A program can use another library program by its name, in any of these ways:
 
 ```python
+# use one of these
 import hysteresis                  # one of your programs: hysteresis.setup(10, 20)
 import shared.hysteresis           # the Shared library: shared.hysteresis.setup(10, 20)
 import shared.hysteresis as h      # h.setup(10, 20)
@@ -623,17 +648,18 @@ from shared.hysteresis import (low,  # parentheses let the list run over several
 
 - A plain name is one of the programs of the processor's owner: the player who first compiled a
   program on it (pressed Run, Step or Reset, or built it from a blueprint). A processor from an
-  older version has no owner until a player presses Run, Step or Reset on it. Ownership doesn't
-  change after that. Only
-  the owner takes plain imports from their own programs. A teammate who edits the program and presses
-  Run (or types in its console) gets only the plain imports the processor already carries, never
-  their own programs or the owner's others, so the owner's programs stay private. Copy-paste
-  and clones keep the original's owner, or its lack of one. The Debug pane names the owner, at
-  the bottom. When the owner is removed from the map, the processor has no owner and keeps
-  running the copies it carries. The next player to compile it becomes its owner. `shared.name`
-  is always the force's Shared library. A program of each kind with the same name are two different modules, and one never
-  stands in for the other. A program in the Shared library can only import shared programs, so it
-  means the same to everyone.
+  older version has no owner until a player presses Run, Step or Reset on it. After that, the owner
+  changes only when you paste another processor's settings onto it (it takes that processor's
+  owner), when you paste a blueprint with a different program over it (you become the owner), or
+  when the owner is removed from the map. Only the owner takes plain imports from their own
+  programs. A teammate who edits the program and presses Run (or types in its console) gets only the
+  plain imports the processor already carries, never their own programs or the owner's others, so
+  the owner's programs stay private. Copy-paste and clones keep the original's owner, or its lack of
+  one. The Debug pane names the owner, at the bottom. When the owner is removed from the map, the
+  processor has no owner and keeps running the copies it carries. The next player to compile it
+  becomes its owner. `shared.name` is always the force's Shared library. A program of each kind with
+  the same name are two different modules, and one never stands in for the other. A program in the
+  Shared library can only import shared programs, so it means the same to everyone.
 - The name must be a library program whose name is a valid identifier (`hysteresis`, `my_lib`),
   and is matched exactly, capitals included. Programs with spaces in their names can't be imported.
   `shared` alone isn't a module: write `shared.name`. In a program that doesn't import a shared
@@ -670,9 +696,10 @@ version of a module only when you press Run on edited text, or when the module i
 library is used only for an import the processor doesn't carry: shared names from the force's
 Shared library, and plain names from the owner's programs when the owner presses the button or
 pastes, or from the builder's for a new processor built from a blueprint (whoever placed the
-ghost, for a robot). A circuit reset, a mod update, a clone and a teammate use only the copies
-for plain names. Edited text takes each module from the library (plain names from the owner's
-programs only when the owner pressed Run), and falls back to the copy the processor had.
+ghost, for a robot), or from the player who pastes a blueprint over a processor. A circuit reset, a
+mod update, a clone and a teammate use only the copies for plain names. Edited text takes each
+module from the library (plain names from the owner's programs only when the owner pressed Run), and
+falls back to the copy the processor had.
 
 The copies travel with the program: blueprints, copy-paste and undo carry the full text of every
 imported program, your own programs included. Your own list is private, but not secret: anyone
@@ -682,13 +709,14 @@ what it imports. Each text is kept once per map however many processors import i
 Save only saves: processors that import the program keep running the version they were compiled
 with. Save and deploy first checks that the program compiles (with your library), and refuses,
 saving nothing, if it doesn't. It then compiles again every processor that imports it, directly or through
-another module. For a shared program that is every such processor of the force. For one of My
+another module. For a shared program that is every such processor of the force. For one of your own
 programs it is the processors on your force whose plain imports came from your programs. Other
 players' and other forces' processors aren't affected. For each processor:
 
 - If its bytecode is unchanged (only comments or spacing changed), it keeps running as it was.
 - Otherwise it restarts from the top with the new code: running if it was running, paused at the
-  top if it was paused, and stopped if it was stopped. Variables, waits and handlers start over.
+  top if it was paused, and stopped if it was stopped, finished or failed. Variables, waits and
+  handlers start over.
 - If it no longer compiles, it keeps running the previous version. Its console and status say why,
   until it is compiled again.
 
@@ -724,7 +752,8 @@ loaded save continues mid-program exactly where it stopped. Values are Lua numbe
 booleans, or tables tagged with `t` (see `script/values.lua`).
 
 - Mod updates: `on_configuration_changed` recompiles every processor from its `source`. If the
-  bytecode changed, the program restarts (or shows the compile error).
+  bytecode changed, a running program restarts from the top, and any other is stopped. If the
+  program no longer compiles, the editor shows the compile error.
 - Blueprints, copy-paste and clones carry the source and the imported programs' text (6.5), never
   the VM state. A copy starts from the top if the original was running or had finished (reached its
   end or called `halt()`). If it was stopped, paused or failed, the copy is stopped. Undo and the

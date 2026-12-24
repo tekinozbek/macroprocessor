@@ -42,7 +42,8 @@ A Factorio 2.1 mod: a combinator that runs a small Python-like language.
 
 ## Testing
 
-Run `lua tests/run.lua` from the repo root (Lua 5.4, with the tests shimming `bit32`).
+Run `lua tests/run.lua` from the repo root (Lua 5.2 or newer; the tests add `bit32` where it is
+missing).
 
 ## Releasing
 
