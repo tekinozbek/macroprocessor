@@ -90,6 +90,8 @@ The language is close to Python, but it is small. These are not supported:
 4. Use the console line below the editor to try things out, for example `help()`, `input.red` or
    `sorted(input.red.keys())`. `cls()` clears the console.
 
+New to the mod? The [tutorial](docs/tutorial.md) shows how to use signals, whole wires, waits, event
+handlers and references, with examples.
 The full language reference is in [`docs/language-spec.md`](docs/language-spec.md).
 Example programs, such as a backup power switch and a train loader, are in [`examples/`](examples/).
 
@@ -113,7 +115,7 @@ locale/en/    strings
 graphics/     sprites and icons: the entity and item icon are rendered from blender/, the signal and
               button icons and the thumbnail come from graphics/generate.py (needs Pillow)
 blender/      the 3D model and its render scripts (see blender/README.md)
-docs/         language spec
+docs/         language spec, tutorial
 script/       lexer, parser, compiler, VM (pure Lua), builtins, values, 32-bit ints, text, step costs,
               signal names, the program Library, editor GUI, help text
 tests/        plain-Lua unit tests: lua tests/run.lua (Lua 5.2+)
