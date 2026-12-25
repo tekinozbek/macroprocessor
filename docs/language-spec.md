@@ -76,7 +76,10 @@ characters when they have to look at 1 000 characters or more. `find` and `index
 start position. `startswith` and `endswith` count only the start or end you look for.
 
 Printing a wire (`print(input.red)`) shows it like a dict, sorted by type (in alphabetical order)
-and then name: `{'iron-plate': 50, 'signal-A': 7}`.
+and then name: `{'iron-plate': 50, 'signal-A': 7}`. The name is compared together with its quality,
+as in `stone@normal`. So a name that goes on with a `-` or a digit comes before the shorter
+name: `stone-brick` is before `stone`. The qualities of one signal are in alphabetical order (`stone@epic`,
+then `stone`, which is normal, then `stone@rare`). This is the iteration order everywhere below.
 
 ## 2. Lexical rules
 
@@ -104,7 +107,8 @@ These work as in Python:
 - `if/elif/else`, `while`, `for x in iterable`, `break`, `continue`, `pass`. No `else` on loops.
 - `def f(a, b=1): ... return v`, at the top level only, with positional and keyword arguments and
   defaults. Defaults are evaluated at each call, so `def f(x=[])` gets a fresh list every time.
-  A comprehension in a default keeps its loop variables to itself.
+  A comprehension in a default keeps its loop variables to itself. In a call of a `def`, named
+  arguments are evaluated in the order of the parameters, not in the order you write them.
   Names assigned in a function are local unless declared `global`. Recursion works (depth 200).
 - Functions are values: `f = add`, `[abs, len]`, `{"+": lambda a, b: a + b}`, `g(f)`. Builtins
   are too (`key=len`), except `halt`, `help`, `clear`, `ref`, `breakpoint`, `wait` and the `wait_*`
@@ -142,7 +146,8 @@ These work as in Python:
 Format specs (f-strings, `format`, `str.format`) follow Python's mini-language:
 `[[fill]align][sign][#][0][width][,|_][.precision][type]`, align `< > ^ =`, sign `+ - space`,
 types `d n b o x X c` for ints, `f F e E g G %` for numbers, `s` for anything (precision truncates).
-The width can be at most 200 and the precision at most 50.
+The width can be at most 200 and the precision at most 50. A `0` before the width fills numbers with
+zeros and text with spaces: `format('ab', '04')` is `'ab  '` (Python 3.10 and later give `'ab00'`).
 
 `enumerate`, `zip`, `reversed` and `dict.keys/values/items` return lists, not lazy views.
 
@@ -213,8 +218,8 @@ output.green = {"iron-plate": 10, "signal-A": 1}   # a dict of name -> number al
 clear(output.red)                       # clear(output) / clear(output.green)
 ```
 
-Iterating a wire gives `(name, value)` pairs in a stable order (by type in alphabetical order, then
-name), so `for sig, value in input.red:` works directly. `name` is the shortest string that names
+Iterating a wire gives `(name, value)` pairs in a stable order (by type, then name, see section 1),
+so `for sig, value in input.red:` works directly. `name` is the shortest string that names
 the signal again (`"iron-plate"`, `"signal-A"`, `"water"`, `"recipe:iron-plate"`,
 `"iron-plate@rare"`), so `output[sig] = value` gives back the same signal. You can also use
 `len(input)`, `"iron-plate" in input.red`, `input.red.items()/keys()/values()/get(name, 0)`,
