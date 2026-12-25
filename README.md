@@ -118,7 +118,7 @@ blender/      the 3D model and its render scripts (see blender/README.md)
 docs/         language spec, tutorial
 script/       lexer, parser, compiler, VM (pure Lua), builtins, values, 32-bit ints, text, step costs,
               signal names, the program Library, editor GUI, help text
-tests/        plain-Lua unit tests: lua tests/run.lua (Lua 5.2+)
+tests/        the tests: lua tests/run.lua (Lua 5.2+, needs git with the version tags)
 tests/ingame/ the in-game test board: a blueprint of test programs to run in a real game
 ```
 

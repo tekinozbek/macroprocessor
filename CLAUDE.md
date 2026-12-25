@@ -43,7 +43,22 @@ A Factorio 2.1 mod: a combinator that runs a small Python-like language.
 ## Testing
 
 Run `lua tests/run.lua` from the repo root (Lua 5.2 or newer; the tests add `bit32` where it is
-missing).
+missing). It takes about 20 seconds, and runs all of these:
+
+- `tests/run.lua`: the language, the VM, the library and the editor's text functions
+- `tests/frozen.lua`: names, limits, settings, prototypes and the bytecode version, which must not change
+- `tests/language.lua`: the results of expressions and programs, and the line of errors
+- `tests/game.lua`: `control.lua` and the editor in a stand-in for the game (`tests/world.lua`)
+- `tests/releases.lua`: this version against the released ones. Games saved by every release carry on,
+  and every program in the tests does the same as in the last release.
+
+`tests/releases.lua` reads the old code from git, so it needs all version tags (`git fetch --tags`).
+GitHub runs the tests on Lua 5.2 and 5.4 on every push (`.github/workflows/tests.yml`).
+
+When one of these tests fails after a change, the change most likely breaks players' programs. Don't
+change what the test expects: ask the user first (rule 8). If the user wants the difference, write it in
+`changelog.txt` and change the expected value. For `tests/releases.lua`, add the difference to
+`tests/approved.lua` instead, as narrow as possible. After a release, delete the old entries there.
 
 ## Code reviews
 

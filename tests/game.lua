@@ -1,0 +1,838 @@
+-- The part of the mod that talks to the game: wires, power, building, saves, circuit control and the
+-- editor, on the stand-in game of tests/world.lua. Run by tests/run.lua.
+local T = ...
+local test, eq = T.test, T.eq
+local World = T.World
+
+local LOOP = "n = 0\nwhile True:\n    n += 1\n    output.N = n\n    wait()\n"
+
+-- A world with one program and its input wires. Returns the world, the processor, its entity and the
+-- two constant combinators on the wires.
+local function with_inputs(src, red, green, o)
+  local w = World.new()
+  o = o or {}
+  o.source, o.player = src, o.player or 1
+  local p, e = w.build(o)
+  local cr, cg = w.constant(red), w.constant(green)
+  w.wire(cr, "red", e, "input_red")
+  w.wire(cg, "green", e, "input_green")
+  return w, p, e, cr, cg
+end
+
+local function var(p, name)
+  for i, n in ipairs(p.vm.var_names) do
+    if n == name then return p.vm.vars[i] end
+  end
+  error("no variable " .. name)
+end
+
+local function has(text, part, msg)
+  if not text:find(part, 1, true) then error((msg or "") .. " expected '" .. part .. "' in:\n" .. text, 2) end
+end
+local function has_not(text, part, msg)
+  if text:find(part, 1, true) then error((msg or "") .. " expected no '" .. part .. "' in:\n" .. text, 2) end
+end
+
+-- Wires --------------------------------------------------------------------------
+
+test("game: red and green input are separate wires, and input is their sum", function()
+  local w, p, e, cr = with_inputs([[
+wait()
+print(input.red.A, input.green.A, input.A)
+print(input.red["iron-plate"], input.green["iron-plate"], input["iron-plate"])
+print(input.red["iron-plate@rare"], input["water"], input["entity:stone-furnace"], input["stone-furnace"])
+print(input.red)
+print(input.green)
+print(input)
+wait_gt("A", 100, input.red)
+print(input.red.A, input.green.A)
+]], { { "virtual", "signal-A", 5 }, { "item", "iron-plate", 2 }, { "item", "iron-plate", 9, "rare" }, { "fluid", "water", 30 } },
+    { { "virtual", "signal-A", 7 }, { "item", "copper-plate", 1 }, { "entity", "stone-furnace", 4 } })
+  w.tick(8)
+  eq(w.log(p), "started\n5 7 12\n2 0 2\n9 30 4 0\n"
+    .. "{'water': 30, 'iron-plate': 2, 'iron-plate@rare': 9, 'signal-A': 5}\n"
+    .. "{'entity:stone-furnace': 4, 'copper-plate': 1, 'signal-A': 7}\n"
+    .. "{'entity:stone-furnace': 4, 'water': 30, 'copper-plate': 1, 'iron-plate': 2, 'iron-plate@rare': 9, 'signal-A': 12}")
+  w.set(cr, { { "virtual", "signal-A", 101 } })
+  w.tick(3)
+  has(w.log(p), "\n101 7\nfinished")
+end)
+
+test("game: red + green wraps to 32 bits, for one signal and for a whole wire", function()
+  local big = { { "virtual", "signal-A", 2147483647 }, { "virtual", "signal-B", -2147483648 } }
+  local w, p = with_inputs("wait()\nprint(input.A, input.B, input.red.A)\nprint(input)\noutput = input\noutput.C = input.A\n",
+    big, { { "virtual", "signal-A", 1 }, { "virtual", "signal-B", -1 } })
+  w.tick(4)
+  eq(w.log(p), "started\n-2147483648 2147483647 2147483647\n{'signal-A': -2147483648, 'signal-B': 2147483647}\nfinished")
+  eq(p.vm.status, "halted", p.vm.error)
+end)
+
+test("game: outputs go to the output connector of their own wire", function()
+  local w, p, e = with_inputs("output.red.R = 1\noutput.green.G = 2\noutput.X = 3\n", {}, {})
+  w.tick(1)
+  eq(w.out(e), "red: signal-R=1 signal-X=3 green: signal-G=2 signal-X=3")
+  eq(p.vm.status, "halted")
+  w.tick(20)
+  eq(w.out(e), "red: signal-R=1 signal-X=3 green: signal-G=2 signal-X=3", "they stay after the end of the program")
+end)
+
+test("game: an output keeps its type and quality", function()
+  local w, _, e = with_inputs([[
+output.red["iron-plate@rare"] = 1
+output.red["iron-plate"] = 2
+output.red["water"] = 3
+output.red["entity:stone-furnace"] = 4
+output.red["recipe:stone-furnace"] = 5
+output.red["quality:rare"] = 6
+output.green = {"iron-plate@legendary": 7, "space-location:nauvis": 8}
+]], {}, {})
+  w.tick(3)
+  eq(w.network(e, "output_red"), "stone-furnace=4 water=3 iron-plate=2 iron-plate@rare=1 rare=6 stone-furnace=5")
+  eq(w.network(e, "output_green"), "iron-plate@legendary=7 space-location:nauvis=8")
+end)
+
+test("game: a program sees its own output on the next tick", function()
+  local w = World.new()
+  local _, e = w.build({ source = "seen = []\nwhile True:\n    output.green.A = tick()\n    seen.append(tick() - input.green.A)\n    wait()\n", player = 1 })
+  w.wire(e, "output_green", e, "input_green")
+  w.tick(6)
+  local seen = var(w.storage.processors[e.unit_number], "seen")
+  local got = {}
+  for i = 1, seen.n do got[i] = seen[i] end
+  eq(table.concat(got, " "), "1 1 1 1 1 1")
+end)
+
+test("game: whole-wire reads leave out the control signals, reading one by name works", function()
+  for _, wire in ipairs({ "red", "green" }) do
+    local w, p, e = with_inputs("wait(3)\noutput = input\nprint(input.red, input.green, input)\nprint(len(input." .. wire
+      .. "), input['macroprocessor-run'], input." .. wire .. "['macroprocessor-run'])\n",
+      wire == "red" and { { "virtual", "macroprocessor-run", 4 }, { "virtual", "signal-A", 1 } } or {},
+      wire == "green" and { { "virtual", "macroprocessor-run", 4 }, { "virtual", "signal-A", 1 } } or {})
+    w.tick(6)
+    eq(w.out(e), "red: signal-A=1 green: signal-A=1", wire)
+    has(w.log(p), "{'signal-A': 1}\n1 4 4\n", wire)
+    has_not(w.log(p), "'macroprocessor", wire)
+  end
+  -- the other three as well: they are on the wire before the processor is built, so they do nothing to it
+  for _, name in ipairs({ "pause", "stop", "reset" }) do
+    local w = World.new()
+    local c = w.constant({ { "virtual", "macroprocessor-" .. name, 1 }, { "virtual", "signal-B", 1 } })
+    w.tick(2)
+    local p, e = w.build({ player = 1, source = "wait(3)\nprint(input, input['macroprocessor-" .. name .. "'])\noutput = input\n",
+      before = function(e) w.wire(c, "red", e, "input_red") end })
+    w.tick(6)
+    eq(w.log(p), "started\n{'signal-B': 1} 1\nfinished", name)
+    eq(w.out(e), "red: signal-B=1 green: signal-B=1", name)
+  end
+end)
+
+-- Signal names, on real names that clash ------------------------------------------------
+
+test("game: a name without a type is the first type that has it", function()
+  local signals = World.new().require("script.signals")
+  -- item, fluid, virtual, entity, recipe, space-location, asteroid-chunk, quality
+  for name, want in pairs({ ["stone-furnace"] = "item:stone-furnace", ["iron-ore"] = "item:iron-ore",
+      ["iron-gear-wheel"] = "item:iron-gear-wheel", water = "fluid:water", ["signal-A"] = "virtual:signal-A",
+      A = "virtual:signal-A", ["7"] = "virtual:signal-7", ["small-biter"] = "entity:small-biter",
+      ["advanced-oil-processing"] = "recipe:advanced-oil-processing", nauvis = "space-location:nauvis",
+      ["metallic-asteroid-chunk"] = "asteroid-chunk:metallic-asteroid-chunk", rare = "quality:rare" }) do
+    local key, sig = signals.resolve(name)
+    eq(key, want .. "@normal")
+    eq(sig.type .. ":" .. sig.name .. "@" .. sig.quality, key)
+  end
+  eq((signals.resolve("stone-furnace@epic")), "item:stone-furnace@epic")
+  eq((signals.resolve("recipe:stone-furnace@rare")), "recipe:stone-furnace@rare")
+  -- the shortest name that gives the same signal back
+  for key, want in pairs({ ["item:stone-furnace@normal"] = "stone-furnace", ["item:iron-ore@rare"] = "iron-ore@rare",
+      ["entity:stone-furnace@normal"] = "entity:stone-furnace", ["recipe:stone-furnace@epic"] = "recipe:stone-furnace@epic",
+      ["entity:small-biter@normal"] = "small-biter", ["recipe:small-biter@normal"] = "recipe:small-biter",
+      ["virtual:signal-A@normal"] = "signal-A", ["space-location:nauvis@normal"] = "nauvis",
+      ["asteroid-chunk:nauvis@normal"] = "asteroid-chunk:nauvis" }) do
+    eq(signals.name_of(key), want)
+    eq((signals.resolve(want)), key)
+  end
+  for name, want in pairs({ ["no-such"] = "unknown signal 'no-such'", ["item:water"] = "unknown item signal 'water'",
+      ["iron-plate@"] = "empty quality", ["iron-plate@best"] = "unknown quality 'best'", ["thing:x"] = "unknown signal type 'thing'",
+      ["signal-each"] = "wildcard" }) do
+    local key, e = signals.resolve(name)
+    eq(key, nil, name)
+    has(e, want)
+  end
+end)
+
+test("game: a wire is read in the same order every time, whatever order the game gives", function()
+  -- By type, then name, where "@quality" is part of the name's text. Programs rely on this order
+  -- (`for sig, v in input`, ANY_SIGNAL, the lists that waits return), so it must not change.
+  local w, p = with_inputs([[
+wait()
+print([s for s, v in input.red])
+print(input.red.keys() == [s for s, v in input.red], sorted(input.red.values()))
+print(wait_gt(ANY_SIGNAL, 2, input.red))
+print(wait_nonempty(input.red) == input.red.items())
+]], { { "item", "stone", 2 }, { "item", "stone-brick", 1 }, { "item", "stone", 4, "rare" }, { "item", "stone", 3, "epic" },
+      { "virtual", "signal-B", 1 }, { "virtual", "signal-0", 1 }, { "fluid", "water", 1 }, { "entity", "small-biter", 1 },
+      { "recipe", "stone-furnace", 1 } }, {})
+  w.tick(12)
+  eq(w.log(p), "started\n['small-biter', 'water', 'stone-brick', 'stone@epic', 'stone', 'stone@rare', "
+    .. "'recipe:stone-furnace', 'signal-0', 'signal-B']\nTrue [1, 1, 1, 1, 1, 1, 2, 3, 4]\n('stone@epic', 3)\nTrue\nfinished")
+end)
+
+-- Power and heat --------------------------------------------------------------------------
+
+test("game: low power is not full power, and no power stops the program", function()
+  local w, p, e = with_inputs("on_power(lambda: print('power', tick()))\nn = 0\nwhile True:\n    n += 1\n    wait()\n", {}, {})
+  w.tick(3)
+  w.power(e, "low_power")
+  w.tick(3)
+  eq(var(p, "n"), 6, "it runs in a brownout")
+  has_not(w.log(p), "power ")
+  w.power(e, "working")
+  w.tick(3)
+  has(w.log(p), "power 7")
+  w.power(e, "no_power")
+  w.tick(5)
+  eq(var(p, "n"), 9, "it stands still without power")
+  eq(p.no_power, true)
+  w.power(e, "working")
+  w.tick(2)
+  has(w.log(p), "power 15")
+  eq(var(p, "n"), 11)
+
+  local v, q, f = with_inputs("wait_power()\nprint('full', tick())\n", {}, {}, { status = 3 })
+  eq(v.defines.entity_status.low_power, 3)
+  v.tick(5)
+  eq(v.log(q), "started", "wait_power() waits in a brownout")
+  v.power(f, "working")
+  v.tick(2)
+  has(v.log(q), "full 6")
+end)
+
+test("game: a frozen processor stands still, and its wait goes on by the clock", function()
+  local w, p, e = with_inputs("wait(5)\nprint('done', tick())\n", {}, {}, { is_freezable = true })
+  w.tick(2)
+  w.state(e).frozen = true
+  w.tick(8)
+  eq(w.log(p), "started")
+  w.state(e).frozen = false
+  w.tick(1)
+  has(w.log(p), "done 11")
+end)
+
+-- Ticks and steps ---------------------------------------------------------------------------
+
+test("game: a program runs as many steps a tick as the map setting says", function()
+  local w, p = with_inputs("n = 0\nwhile True:\n    n += 1\n", {}, {})
+  -- the loop is 7 steps: LOAD, PUSH, BIN, STORE and the JMP, and PUSH True, JZ for the test
+  w.tick(100)
+  local at_default = var(p, "n")
+  local steps = (100 * 32 - 2) / 7
+  assert(math.abs(at_default - steps) <= 1, at_default .. " rounds in 100 ticks of 32 steps, expected about " .. steps)
+  w.env.settings.global["macroprocessor-instructions-per-tick"].value = 70
+  w.tick(100)
+  eq(var(p, "n") - at_default, 1000, "70 steps a tick are 10 rounds")
+end)
+
+test("game: a program asleep in wait(n) still runs its handlers and its wait_until timeout", function()
+  local w, p, _, cr = with_inputs("on_gt('A', 10, lambda: print('high', tick()))\nwait(600)\nprint('awake', tick())\n", {}, {})
+  w.tick(5)
+  w.set(cr, { { "virtual", "signal-A", 11 } })
+  w.tick(3)
+  has(w.log(p), "high 6")
+  w.tick(600)
+  has(w.log(p), "awake 601")
+  local v, q = with_inputs("def slow():\n    wait(100)\n    return True\nprint(wait_until(slow, timeout=20), tick())\n", {}, {})
+  v.tick(30)
+  has(v.log(q), "None 21")
+end)
+
+test("game: one processor's error leaves the others alone", function()
+  local w = World.new()
+  local bad = w.build({ source = "wait(2)\nx = 1 // 0\n", player = 1 })
+  local good = w.build({ source = LOOP, player = 1 })
+  w.tick(10)
+  eq(bad.vm.status, "error")
+  has(w.log(bad), "error: line 2: ")
+  eq(var(good, "n"), 10)
+  -- a write the game refuses is that program's error too
+  w.fail_outputs = true
+  w.tick(1)
+  eq(good.vm.status, "error")
+  has(good.vm.error, "could not set outputs")
+end)
+
+-- Building and removing -----------------------------------------------------------------------
+
+test("game: a processor gets its program however it is built", function()
+  for _, event in ipairs({ "on_built_entity", "on_robot_built_entity", "on_space_platform_built_entity",
+      "script_raised_built", "script_raised_revive" }) do
+    local w = World.new()
+    local p, e = w.build({ event = event, tags = { macroprocessor_source = LOOP } })
+    assert(p, event .. " doesn't reach the mod")
+    w.tick(3)
+    eq(w.out(e), "red: signal-N=3 green: signal-N=3", event)
+  end
+  local w = World.new()
+  local p = w.build({ source = LOOP, player = 1 })
+  w.tick(5)
+  local copy, e = w.build({ event = "on_entity_cloned", from = p.entity })
+  w.tick(2)
+  eq(w.out(e), "red: signal-N=2 green: signal-N=2", "a clone runs from the top")
+  assert(copy ~= p)
+end)
+
+test("game: events for other entities are not taken", function()
+  local w = World.new()
+  local chest = { valid = true, name = "steel-chest", unit_number = 1 }
+  for _, event in ipairs({ "on_built_entity", "on_robot_built_entity", "on_space_platform_built_entity", "script_raised_built",
+      "script_raised_revive", "on_entity_cloned", "on_entity_died", "on_player_mined_entity", "on_robot_mined_entity",
+      "on_space_platform_mined_entity" }) do
+    w.raise(event, { entity = chest })
+  end
+  eq(next(w.storage.processors), nil)
+end)
+
+test("game: a removed processor is forgotten, with its hidden outputs", function()
+  local w = World.new()
+  local p, e = w.build({ source = LOOP, player = 1 })
+  w.tick(2)
+  local red, green = p.out_red, p.out_green
+  assert(red.valid and green.valid and red ~= green)
+  eq(tostring(red.destructible) .. tostring(green.destructible), "falsefalse", "nothing can destroy the hidden outputs")
+  w.raise("on_player_mined_entity", { entity = e, player_index = 1 })
+  e.destroy()
+  w.tick(2)
+  eq(next(w.storage.processors), nil)
+  eq(red.valid, false)
+  eq(green.valid, false)
+end)
+
+test("game: an upgraded processor carries on, also on a space platform", function()
+  for _, event in ipairs({ "on_robot_mined_entity", "on_player_mined_entity", "on_space_platform_mined_entity" }) do
+    local w = World.new()
+    local _, e = w.build({ source = LOOP, player = 1 })
+    w.tick(5)
+    w.raise(event, { entity = e, player_index = event == "on_player_mined_entity" and 1 or nil })
+    local at = e.position
+    e.destroy()
+    local q, f = w.build({ event = "on_robot_built_entity", position = at })
+    w.tick(1)
+    eq(q.vm and var(q, "n"), 6, event)
+    eq(w.out(f), "red: signal-N=6 green: signal-N=6", event)
+  end
+end)
+
+-- Saves -------------------------------------------------------------------------------------------
+
+test("game: a loaded save carries on, with its library, links and editor text", function()
+  local w = World.new()
+  local lib = w.library
+  w.player(1)
+  lib.save(lib.private(1), "mine", "V = 2\n", "P1", 0)
+  lib.save(lib.shared(1), "ours", "def f(x):\n    return x * 3\n", "P1", 0)
+  local p, e = w.build({ source = "import mine\nimport shared.ours\nn = 0\nwhile True:\n    n += mine.V\n"
+    .. "    output.N = shared.ours.f(n)\n    wait()\n", player = 1 })
+  eq(p.compile_error, nil)
+  w.tick(4)
+  eq(w.out(e), "red: signal-N=24 green: signal-N=24")
+  local l = World.load(w.save())
+  l.configuration_changed()
+  local f = l.entities[e.unit_number]
+  eq(l.out(f), "red: signal-N=24 green: signal-N=24")
+  l.tick(1)
+  eq(l.out(f), "red: signal-N=30 green: signal-N=30")
+  has_not(l.log(l.storage.processors[e.unit_number]), "reloaded")
+  eq(l.library.get(l.library.private(1), "mine").source, "V = 2\n")
+  eq(table.concat(l.library.names(l.library.shared(1)), ","), "ours")
+end)
+
+test("game: a mod update restarts, rewinds or keeps a program whose bytecode changed", function()
+  local w = World.new()
+  local units = {}
+  for i, name in ipairs({ "running", "waiting", "paused", "stopped", "finished", "failed", "broken" }) do
+    local src = ({ LOOP, "output.A = 1\nwait(1000)\n", LOOP, LOOP, "output.A = 1\n", "output.A = 1\nx = 1 // 0\n", "x = \n" })[i]
+    units[name] = w.build({ source = src, player = 1 }).entity.unit_number
+  end
+  w.tick(5)
+  local api = w.remotes.macroprocessor
+  api.pause(units.paused)
+  api.stop(units.stopped)
+  w.tick(1)
+  -- the save of a version that compiled everything a little differently
+  for _, proc in pairs(w.storage.processors) do
+    if proc.vm then proc.vm.version = -1 end
+  end
+  local l = World.load(w.save())
+  for _, proc in pairs(l.storage.processors) do -- (a hidden output that is gone is made again)
+    if proc.source == LOOP then proc.out_red.destroy() end
+  end
+  l.configuration_changed()
+  local function proc(name) return l.storage.processors[units[name]] end
+  for _, name in ipairs({ "running", "waiting" }) do
+    eq(proc(name).vm.status, "running", name)
+    has(l.log(proc(name)), "program reloaded after mod update", name)
+  end
+  for _, name in ipairs({ "paused", "stopped", "finished", "failed" }) do
+    eq(proc(name).vm.status, "halted", name)
+    eq(proc(name).vm.stopped, true, name)
+    eq(l.out(proc(name).entity), "red:  green: ", name)
+  end
+  assert(proc("broken").compile_error)
+  l.tick(2)
+  eq(l.out(proc("running").entity), "red: signal-N=2 green: signal-N=2")
+  -- and with the same bytecode nothing is touched
+  local m = World.load(l.save())
+  m.configuration_changed()
+  for name, unit in pairs(units) do
+    if name ~= "broken" then eq(m.log(m.storage.processors[unit]), l.log(proc(name)), name) end
+  end
+  m.tick(1)
+  eq(m.out(m.entities[units.running]), "red: signal-N=3 green: signal-N=3")
+  eq(m.storage.processors[units.paused].vm.status, "halted")
+end)
+
+-- The editor ------------------------------------------------------------------------------------------
+
+local function editor(src)
+  local w = World.new()
+  local p, e = w.build({ source = src, player = 1 })
+  local player = w.players[1]
+  w.open(player, e)
+  return w, p, player, e
+end
+
+test("editor: Run, Pause, Stop and Reset do what they say", function()
+  local w, p, player, e = editor(LOOP)
+  w.tick(5)
+  eq(w.press(player, "run"), false, "Run is grey while the program runs")
+  w.press(player, "pause")
+  eq(p.vm.paused, true)
+  w.tick(5)
+  eq(var(p, "n"), 5)
+  eq(w.press(player, "pause"), false)
+  w.press(player, "run")
+  w.tick(1)
+  eq(var(p, "n"), 6, "Run carries on after a pause")
+  w.press(player, "reset")
+  w.tick(1)
+  eq(var(p, "n"), 1, "Reset starts over")
+  local console = w.log(p)
+  w.press(player, "stop")
+  eq(p.vm.status, "halted")
+  eq(w.out(e), "red:  green: ")
+  eq(w.log(p):sub(1, #console), console, "Stop keeps the console")
+  eq(w.press(player, "stop"), false)
+  w.press(player, "run")
+  w.tick(2)
+  eq(var(p, "n"), 2)
+  -- edited text runs from the top; until then the old program goes on
+  w.type(player, "output.Z = 9\n")
+  w.tick(1)
+  eq(var(p, "n"), 3)
+  w.press(player, "run")
+  w.tick(1)
+  eq(w.out(e), "red: signal-Z=9 green: signal-Z=9")
+  eq(p.source, "output.Z = 9\n")
+end)
+
+test("editor: Step runs one line at a time and pauses again", function()
+  local w, p, player = editor("a = 1\nb = 2\nwait(3)\nc = 4\n")
+  w.press(player, "stop")
+  local function line() return p.vm.lines[p.vm.cur or p.vm.pc] end
+  w.press(player, "step")
+  eq(p.vm.paused, true, "Step on a stopped program starts paused at the top")
+  eq(p.vm.vars[1], nil)
+  w.press(player, "step")
+  eq(p.vm.paused, true)
+  eq(line(), 2)
+  eq(var(p, "a"), 1)
+  w.press(player, "step")
+  eq(line(), 3)
+  w.press(player, "step") -- over the wait: it takes as long as the wait
+  eq(p.vm.paused, nil)
+  w.tick(2)
+  eq(var(p, "b"), 2)
+  w.tick(2)
+  eq(p.vm.paused, true)
+  eq(line(), 4)
+  w.press(player, "run")
+  w.tick(1)
+  eq(p.vm.status, "halted")
+  -- on a running program Step pauses
+  local v, q, one = editor(LOOP)
+  v.tick(3)
+  v.press(one, "step")
+  eq(q.vm.paused, true)
+  eq(var(q, "n"), 3)
+end)
+
+test("editor: a breakpoint pauses the program before its line, until it is cleared", function()
+  local w, p, player = editor("n = 0\nwhile True:\n    n += 1\n    wait()\n")
+  w.tick(1)
+  w.press(player, "breakpoint", 3)
+  w.tick(3)
+  eq(p.vm.paused, true)
+  eq(var(p, "n"), 1)
+  has(w.log(p), "paused at the breakpoint on line 3")
+  w.press(player, "run")
+  w.tick(3)
+  eq(p.vm.paused, true)
+  eq(var(p, "n"), 2, "once around")
+  w.press(player, "breakpoint", 3)
+  w.press(player, "run")
+  w.tick(3)
+  eq(p.vm.paused, nil)
+  assert(var(p, "n") >= 4)
+  -- breakpoint() in the code pauses there too
+  local v, q, one = editor("x = 1\nbreakpoint()\nx = 2\n")
+  v.tick(3)
+  eq(q.vm.paused, true)
+  eq(var(q, "x"), 1)
+  v.press(one, "run")
+  v.tick(1)
+  eq(var(q, "x"), 2)
+end)
+
+test("editor: the console works on the live inputs, and never on the program", function()
+  local w, p, player, e = editor("x = 1\nwhile True:\n    wait()\n")
+  local c = w.constant({ { "virtual", "signal-A", 21 } })
+  w.wire(c, "red", e, "input_red")
+  w.tick(2)
+  local function say(line)
+    local before = #p.vm.log
+    w.enter(player, "mp_console_input", line)
+    local out = {}
+    for i = before + 2, #p.vm.log do out[#out + 1] = p.vm.log[i]:gsub("^\2?%[%d+%] ", "") .. "" end
+    return table.concat(out, "\n")
+  end
+  eq(say("input.red.A * 2"), "42")
+  eq(say("'a' + 'b'"), "'ab'")
+  eq(say("print(1); print(2)"), "1\n2")
+  eq(say("1, 2"), "(1, 2)")
+  eq(say("for i in range(2): print(i)"), "0\n1")
+  eq(say("None"), "")
+  eq(say("output.A = 5"), "")
+  has(say("x"), "name 'x' is never assigned")
+  has(say("wait()"), "a wait ends a console line")
+  has(say("while True: pass"), "stopped after 10000 instructions")
+  eq(say("breakpoint()"), "")
+  has(say("on_gt('A', 1, print)"), "on_gt")
+  has(say("1 // 0"), "division")
+  w.tick(1)
+  eq(w.out(e), "red:  green: ")
+  eq(p.vm.paused, nil)
+  eq(var(p, "x"), 1)
+end)
+
+-- The library, in the editor -----------------------------------------------------------------------------
+
+test("library: save under a new name, load, rename, share and delete", function()
+  local w, p, player, e = editor("a = 1\n")
+  local lib = w.library
+  w.press(player, "lib_save")
+  eq(w.note(player), "lib-name-prompt")
+  w.enter(player, "mp_lib_name", "first")
+  eq(w.note(player), "lib-saved")
+  eq(lib.get(lib.private(1), "first").source, "a = 1\n")
+  eq(p.lib_name, "first")
+  eq(p.lib_private, true)
+  eq(p.lib_owner, 1)
+  -- a second one, then back to the first: text that isn't saved needs a second click
+  w.type(player, "b = 2\n")
+  w.press(player, "lib_new")
+  w.enter(player, "mp_lib_name", "second")
+  eq(p.lib_name, "second")
+  w.type(player, "b = 3\n")
+  w.pick(player, "first")
+  eq(w.note(player), "lib-load-unsaved")
+  eq(w.element(player, "mp_code").text, "b = 3\n")
+  w.pick(player, "first")
+  eq(w.note(player), "lib-loaded")
+  eq(w.element(player, "mp_code").text, "a = 1\n")
+  eq(p.lib_name, "first")
+  eq(p.source, "a = 1\n", "loading runs nothing")
+  -- a second processor linked to it, and a rename
+  local q, f = w.build({ source = "a = 1\n", player = 2 })
+  local other = w.players[2]
+  q.lib_name, q.lib_private, q.lib_owner = "first", true, 1
+  local shared = w.build({ source = "a = 1\n", player = 2, tags = { macroprocessor_source = "a = 1\n", macroprocessor_library = "first" } })
+  w.press(player, "lib_rename")
+  eq(w.note(player), "lib-rename-prompt")
+  w.enter(player, "mp_lib_name", "second")
+  eq(w.note(player), "lib-err-taken")
+  w.enter(player, "mp_lib_name", "better")
+  eq(w.note(player), "lib-renamed")
+  eq(p.lib_name, "better")
+  eq(q.lib_name, "better", "a link follows the new name")
+  eq(shared.lib_name, "first", "a link to the Shared library doesn't")
+  eq(lib.get(lib.private(1), "first"), nil)
+  -- share
+  w.open(other, f)
+  w.press(player, "lib_share")
+  eq(w.note(player), "lib-shared-import")
+  eq(lib.get(lib.private(1), "better"), nil)
+  eq(lib.get(lib.shared(1), "better").source, "a = 1\n")
+  for i, proc in ipairs({ p, q }) do
+    eq(proc.lib_name, "better", i)
+    eq(proc.lib_private, nil, i)
+    eq(proc.lib_owner, nil, i)
+  end
+  w.pick(other, "better", true)
+  eq(w.element(other, "mp_code").text, "a = 1\n", "a teammate can load it")
+  -- delete asks once more
+  w.press(player, "lib_delete_shared")
+  assert(lib.get(lib.shared(1), "better"))
+  w.press(player, "lib_delete_shared")
+  eq(w.note(player), "lib-deleted")
+  eq(lib.get(lib.shared(1), "better"), nil)
+  eq(p.lib_name, nil)
+  eq(q.lib_name, nil)
+  eq(p.source, "a = 1\n", "the processors keep their program")
+end)
+
+test("editor: two players in the same processor", function()
+  local w, p, one, e = editor("a = 1\n")
+  local two = w.player(2)
+  w.open(two, e)
+  local function text(player) return w.element(player, "mp_code").text end
+  w.type(one, "a = 2\n")
+  w.press(one, "run")
+  eq(text(two), "a = 2\n", "who typed nothing sees the new program")
+  w.type(two, "mine = 1\n")
+  w.type(one, "a = 3\n")
+  w.press(one, "run")
+  eq(text(two), "mine = 1\n", "who typed something keeps it")
+  w.remotes.macroprocessor.set_source(e.unit_number, "a = 4\n", 1)
+  eq(text(one), "a = 4\n")
+  eq(text(two), "a = 4\n")
+  eq(p.source, "a = 4\n")
+end)
+
+test("library: My programs and the Shared library can have programs of the same name", function()
+  local w, _, one, e = editor("a = 1\n")
+  local lib, two = w.library, w.player(2)
+  local _, f = w.build({ source = "b = 1\n", player = 2 })
+  lib.save(lib.private(1), "same", "x = 1\n", "P1", 0)
+  lib.save(lib.private(2), "same", "x = 2\n", "P2", 0)
+  lib.save(lib.shared(1), "same", "x = 3\n", "P1", 0)
+  w.open(one, e)
+  w.open(two, f)
+  local function current(player)
+    local name, shared = w.require("script.gui").library_current(player)
+    return tostring(name) .. (shared and " (shared)" or "")
+  end
+  w.pick(one, "same")
+  w.pick(two, "same", true)
+  eq(w.element(one, "mp_code").text .. w.element(two, "mp_code").text, "x = 1\nx = 3\n")
+  w.press(one, "lib_rename")
+  w.enter(one, "mp_lib_name", "other")
+  eq(current(one) .. ", " .. current(two), "other, same (shared)", "a rename in My programs")
+  w.pick(two, "same")
+  w.press(two, "lib_delete")
+  w.press(two, "lib_delete")
+  eq(lib.get(lib.private(2), "same"), nil)
+  eq(lib.get(lib.shared(1), "same").source, "x = 3\n", "the Shared one of the same name stays")
+  eq(lib.get(lib.private(1), "other").source, "x = 1\n")
+end)
+
+test("library: Save over another program's name asks first", function()
+  local w, _, player = editor("a = 1\n")
+  local lib = w.library
+  lib.save(lib.private(1), "taken", "old = 1\n", "P1", 0)
+  w.press(player, "lib_new")
+  w.enter(player, "mp_lib_name", "taken")
+  eq(w.note(player), "lib-exists")
+  eq(lib.get(lib.private(1), "taken").source, "old = 1\n")
+  w.enter(player, "mp_lib_name", "taken")
+  eq(lib.get(lib.private(1), "taken").source, "a = 1\n")
+end)
+
+-- Processors that import the same library program, one in each state.
+local function importers(shared)
+  local w = World.new()
+  local lib = w.library
+  w.player(1)
+  local shelf = shared and lib.shared(1) or lib.private(1)
+  lib.save(shelf, "m", "V = 1\ndef f():\n    return V\n", "P1", 0)
+  local name = shared and "shared.m" or "m"
+  local src = "import " .. name .. "\nn = 0\nwhile n < 1000:\n    n += 1\n    output.V = " .. name .. ".f()\n    output.N = n\n    wait()\n"
+  local procs = {}
+  for _, state in ipairs({ "running", "paused", "stopped", "finished" }) do
+    procs[state] = w.build({ player = 1,
+      source = state == "finished" and "import " .. name .. "\noutput.V = " .. name .. ".f()\n" or src })
+  end
+  procs.wants_v = w.build({ player = 1, source = "from " .. name .. " import V\noutput.V = V\nwait(1000)\n" })
+  procs.failed = w.build({ player = 1, source = "import " .. name .. "\nx = 1 // 0\n" })
+  procs.unrelated = w.build({ player = 1, source = LOOP })
+  local ed = w.build({ player = 1, source = "" })
+  w.tick(3)
+  local api = w.remotes.macroprocessor
+  api.pause(procs.paused.entity.unit_number)
+  api.stop(procs.stopped.entity.unit_number)
+  local player = w.players[1]
+  w.open(player, ed.entity)
+  w.pick(player, "m", shared)
+  local function deploy(text)
+    w.type(player, text)
+    w.press(player, "lib_deploy")
+  end
+  return w, procs, deploy, player, shelf
+end
+
+test("deploy: every processor that imports the program gets it, and keeps its state of running", function()
+  for _, shared in ipairs({ false, true }) do
+    local w, p, deploy, player = importers(shared)
+    deploy("V = 5\ndef f():\n    return V + 1\n")
+    eq(w.note(player), "lib-deployed")
+    w.tick(1)
+    eq(w.out(p.running.entity), "red: signal-N=1 signal-V=6 green: signal-N=1 signal-V=6", "running: from the top")
+    has(w.log(p.running), "restarted: library program '" .. (shared and "shared.m" or "m") .. "' was deployed")
+    eq(p.paused.vm.paused, true)
+    eq(var(p.paused, "n"), nil, "paused: at the top")
+    eq(w.out(p.paused.entity), "red:  green: ")
+    for _, state in ipairs({ "stopped", "finished", "failed" }) do
+      eq(p[state].vm.status, "halted", state)
+      eq(p[state].vm.stopped, true, state)
+      eq(w.out(p[state].entity), "red:  green: ", state)
+      has(w.log(p[state]), "reloaded: library program", state)
+    end
+    eq(var(p.unrelated, "n"), 4)
+    w.remotes.macroprocessor.resume(p.paused.entity.unit_number)
+    w.tick(1)
+    eq(w.out(p.paused.entity), "red: signal-N=1 signal-V=6 green: signal-N=1 signal-V=6")
+  end
+end)
+
+test("deploy: a change that compiles to the same bytecode disturbs nothing", function()
+  local w, p, deploy = importers(false)
+  local vms = {}
+  for state, proc in pairs(p) do vms[state] = proc.vm end
+  deploy("# a comment\nV = 1\n\ndef f():\n    return V # the same\n")
+  for state, proc in pairs(p) do eq(proc.vm, vms[state], state) end
+  w.tick(1)
+  eq(var(p.running, "n"), 4)
+  eq(p.paused.vm.paused, true)
+  eq(w.storage.import_texts[p.running.import_ids.m]:sub(1, 11), "# a comment", "but it carries the new text")
+end)
+
+test("deploy: a processor that doesn't compile with it keeps running the old version", function()
+  local w, p, deploy, player = importers(false)
+  deploy("W = 5\ndef f():\n    return W\n") -- no V any more
+  eq(w.note(player), "lib-deployed-failed")
+  eq(p.wants_v.vm.status, "waiting")
+  eq(w.out(p.wants_v.entity), "red: signal-V=1 green: signal-V=1")
+  has(p.wants_v.import_error, "still runs the previous version")
+  has(w.log(p.wants_v), "doesn't compile here; still running the previous version")
+  w.tick(1)
+  eq(w.out(p.running.entity), "red: signal-N=1 signal-V=5 green: signal-N=1 signal-V=5", "the others are updated")
+  -- the text it carries is still the old one, so a reset runs the old version again
+  eq(w.storage.import_texts[p.wants_v.import_ids.m], "V = 1\ndef f():\n    return V\n")
+end)
+
+test("deploy: code with an error is refused, and nothing is saved", function()
+  local w, p, deploy, player, shelf = importers(false)
+  local vm = p.running.vm
+  deploy("V = = 5\n")
+  eq(w.note(player), "lib-deploy-error")
+  eq(w.library.get(shelf, "m").source, "V = 1\ndef f():\n    return V\n")
+  eq(p.running.vm, vm)
+end)
+
+-- Other mods ----------------------------------------------------------------------------------------------
+
+test("game: the remote interface does what its functions say", function()
+  local w = World.new()
+  local p, e = w.build({ player = 1 })
+  local api = w.remotes.macroprocessor
+  local unit = e.unit_number
+  eq(api.set_source(unit, LOOP, 1), nil)
+  w.tick(3)
+  local s = api.get_state(unit)
+  eq(s.source, LOOP)
+  eq(s.status, "waiting")
+  eq(s.paused, false)
+  eq(s.error, nil)
+  eq(s.outputs.red["virtual:signal-N@normal"], 3)
+  eq(s.log[1], "[0] started")
+  eq(api.pause(unit), true)
+  eq(api.pause(unit), false)
+  eq(api.get_state(unit).paused, true)
+  eq(api.resume(unit), true)
+  w.tick(1)
+  eq(var(p, "n"), 4)
+  api.console(unit, "1 + 1")
+  has(w.log(p), ">>> 1 + 1\n2")
+  api.stop(unit)
+  eq(api.get_state(unit).status, "halted")
+  has(api.set_source(unit, "x = \n"), "1:")
+  has(api.get_state(unit).compile_error, "1:")
+end)
+
+-- The in-game test board (tests/ingame) ----------------------------------------------------------------------
+
+test("in-game board: every program passes on the stand-in game", function()
+  -- what each test has on its wires: EXTRAS in tests/ingame/make_board.py
+  local function plates()
+    local list = { { "virtual", "signal-A", 10 } }
+    for i, q in ipairs({ "normal", "uncommon", "rare", "epic", "legendary" }) do
+      list[#list + 1] = { "item", "iron-plate", i, q }
+    end
+    return list
+  end
+  local extras = {
+    ["04_wires"] = { red = { { "virtual", "signal-A", 5 }, { "virtual", "signal-0", 3 }, { "item", "iron-plate", 10 },
+      { "item", "stone-furnace", 2 }, { "fluid", "water", 20 } },
+      green = { { "virtual", "signal-A", 7 }, { "virtual", "signal-B", 1 }, { "virtual", "signal-red", 4 } } },
+    ["05_outputs"] = { feedback = true }, ["06_waits"] = { feedback = true }, ["07_handlers"] = { feedback = true },
+    ["08_refs"] = { feedback = true }, ["09_imports"] = { imports = { "testlib", "counter" } },
+    ["10_steps"] = { feedback = true }, ["11_control"] = { partner = "11_control_target" },
+    ["13_quality"] = { quality = true, feedback = true, red = plates() },
+  }
+  local read = World.read_file
+  local listed = read("tests/ingame/make_board.py"):match("\nEXTRAS = {\n(.-)\n}\n")
+  for name in listed:gmatch('\n?    "(%d%d_%w+)": {') do
+    assert(extras[name], "make_board.py has wires for " .. name .. " that aren't here")
+  end
+  local w = World.new()
+  local procs, previous, n = {}, nil, 0
+  for _, path in ipairs(T.py_files("tests/ingame")) do
+    local name = path:match("/(%d%d_[^/]+)%.py$")
+    if name then
+      local x = extras[name] or {}
+      local tags = { macroprocessor_source = read(path) }
+      for _, m in ipairs(x.imports or {}) do
+        tags.macroprocessor_imports = tags.macroprocessor_imports or {}
+        tags.macroprocessor_imports[m] = read("tests/ingame/lib/" .. m .. ".py")
+      end
+      local p, e = w.build({ tags = tags, player = 1 })
+      eq(p.compile_error, nil, name)
+      if x.feedback then w.wire(e, "output_green", e, "input_green") end
+      if x.red then w.wire(w.constant(x.red), "red", e, "input_red") end
+      if x.green then w.wire(w.constant(x.green), "green", e, "input_green") end
+      if x.partner then
+        local _, h = w.build({ source = read("tests/ingame/helpers/" .. x.partner .. ".py"), player = 1 })
+        w.wire(e, "output_green", h, "input_green")
+        w.wire(h, "output_green", e, "input_green")
+      end
+      if previous then w.wire(previous, "output_red", e, "output_red") end
+      previous, n = e, n + 1
+      procs[name] = p
+    end
+  end
+  assert(n >= 13, "only " .. n .. " programs on the board")
+  local sum, s = w.build({ source = read("tests/ingame/summary.py"):gsub("{tests}", tostring(n)), player = 1 })
+  w.wire(previous, "output_red", s, "input_red")
+  for _ = 1, 40 do
+    w.tick(50)
+    if sum.vm.status == "halted" or sum.vm.status == "error" then break end
+  end
+  for name, p in pairs(procs) do
+    assert(("\n" .. w.log(p)):find("\nPASS"), name .. ":\n" .. tostring(p.vm.error) .. "\n" .. w.log(p))
+  end
+  has(w.log(sum), "All " .. n .. " tests passed")
+  eq(w.out(s), "red: signal-green=1 green: signal-green=1")
+  -- and still passes from a save, as the release steps ask
+  local l = World.load(w.save())
+  l.configuration_changed()
+  l.tick(5)
+  eq(l.out(l.entities[s.unit_number]), "red: signal-green=1 green: signal-green=1")
+end)

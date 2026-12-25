@@ -1,0 +1,23 @@
+# Runs the tests on every push, with the Lua of Factorio (5.2) and with a newer one.
+name: Tests
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        lua: ["5.2", "5.4"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # with all release tags: the tests compare this code with the released versions
+      - run: sudo apt-get update && sudo apt-get install -y lua${{ matrix.lua }}
+      - run: lua${{ matrix.lua }} tests/run.lua

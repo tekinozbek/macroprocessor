@@ -1,5 +1,6 @@
--- Plain-Lua unit tests for the lexer, parser, compiler and VM.
--- Run from the mod root:  lua tests/run.lua
+-- Plain-Lua tests. Run from the mod root:  lua tests/run.lua
+-- This file has the unit tests of the lexer, parser, compiler, VM, library and editor text, and runs the
+-- other test files at the end (see "Testing" in CLAUDE.md).
 package.path = "./?.lua;" .. package.path
 
 if not bit32 then
@@ -24,6 +25,21 @@ end
 
 local compiler = require("script.compiler")
 local vm_mod = require("script.vm")
+
+-- Every program the tests compile, for tests/releases.lua: { source, the programs it imports }
+-- (opts.unrecorded: not this one)
+local compiled, compiled_seen = {}, {}
+do
+  local real = compiler.compile
+  compiler.compile = function(source, res, opts)
+    local prog, err = real(source, res, opts)
+    if type(source) == "string" and not compiled_seen[source] and not (opts and (opts.repl or opts.unrecorded)) then
+      compiled_seen[source] = true
+      compiled[#compiled + 1] = { source = source, imports = prog and prog.imports }
+    end
+    return prog, err
+  end
+end
 
 local function resolve(s)
   local typ, name, quality = s:match("^([%w%-]+):([^@]+)@?(.*)$")
@@ -157,11 +173,25 @@ local function deepcopy(x, seen)
   return r
 end
 
+-- pcall(f), stopped with an error after about `max` Lua instructions. A hook that was there before (a
+-- coverage tool's) is put back.
+local function limited(max, f)
+  local count = 0
+  local hook, mask, every = debug.gethook()
+  debug.sethook(function()
+    count = count + 1000
+    if count > max then error("took more than " .. max .. " Lua instructions", 0) end
+  end, "", 1000)
+  local ok, a, b = pcall(f)
+  debug.sethook(hook, mask, every)
+  return ok, a, b
+end
+
 -- Runs f() and fails when it takes more than `max` Lua instructions, or searches a long string
 -- with a pattern that backtracks over spaces, like "%s+$" or "^%s*(.-)%s*$" (quadratic time).
 -- Neither depends on the machine's speed.
 local function bounded(max, f)
-  local count, bad = 0, nil
+  local bad
   local saved = {}
   for _, name in ipairs({ "find", "match", "gmatch", "gsub" }) do
     local real = string[name]
@@ -179,12 +209,7 @@ local function bounded(max, f)
       return real(s, pattern, a, b, ...)
     end
   end
-  debug.sethook(function()
-    count = count + 1000
-    if count > max then error("took more than " .. max .. " Lua instructions", 0) end
-  end, "", 1000)
-  local ok, e = pcall(f)
-  debug.sethook()
+  local ok, e = limited(max, f)
   for name, real in pairs(saved) do string[name] = real end
   if not ok then error(e, 0) end
   assert(not bad, "a pattern that backtracks on a long string: " .. tostring(bad))
@@ -3196,6 +3221,82 @@ on_change(input.red,lambda c:c); wait(3); halt() => 1232 never
 on_change(input.red,sorted); wait(5); halt() => 1230 never
 on_nonempty(input.red,sorted); wait(5); halt() => 1215 never
 wait_until(lambda: len(xs+xs)>999,timeout=3) => 1335 177
+x=1 => 1213 173
+x=-5 => 1213 173
+x=y=1 => 1215 173
+a,b=1,2 => 1217 173
+a,(b,c)=1,(2,3) => 1221 174
+x=xs[3] => 1215 173
+x=d[3] => 1215 173
+x=st[3] => 1215 173
+xs[3]=1 => 1215 173
+d[3]=1 => 1215 173
+xs[3]+=1 => 1219 174
+d[3]+=1 => 1219 174
+x=0; x+=1 => 1217 173
+x=-x if False else ~5 => 1216 173
+x=not M => 1214 173
+x=M and 1 => 1214 173
+x=1 and M or 2 => 1219 174
+x=1<2<3 => 1220 174
+x=3<2<1 => 1218 173
+x=1 if M else 2 => 1215 173
+if M==0: x=1 => 1217 173
+if M: x=1; else: x=2 => 1215 173
+while M<5: M+=1 => 1260 179
+while True: break => 1214 173
+for i in range(5): pass => 1230 175
+for i in range(9): continue => 1242 177
+for a,b in ps[:3]: pass => 1233 176
+def f(): pass; f() => 1215 173
+def f(): return 1; x=f() => 1215 173
+def f(a,b=2): return a+b; x=f(1); y=f(1,3); z=f(b=1,a=2) => 1235 176
+def f(n): return n if n<2 else f(n-1)+f(n-2); x=f(7) => 1641 234
+def f():;     global x;     x=1; f() => 1217 173
+def f():;     a=1;     b=a;     del a;     return b; x=f() => 1220 174
+f=lambda a: a+1; x=f(2) => 1221 174
+fs=[abs,len]; x=fs[0](-3) => 1221 174
+x=[i*i for i in xs if i%2] => 1556 222
+x={i%7 for i in xs} => 1496 213
+x={i:1 for i in ys} => 1456 207
+x=[[0]*3 for _ in range(4)] => 1249 178
+x=(1,2,'a',[3],{4:5},{6}) => 1223 174
+x=f'{M}' => 1215 173
+x=f'{M:>5} {st[:3]!r} {M=}' => 1226 175
+x=input.A => 1213 173
+x=input.red.A+input.green.A => 1215 173
+x=input['iron-plate'] => 1213 173
+x=input['iron-'+'plate'] => 1216 173
+x=input.red => 1228 174
+output.A=1 => 1213 173
+output.red.A=1 => 1213 173
+output.green['iron-'+'plate']=1 => 1216 173
+output.A+=1 => 1215 173
+output.red['iron-'+'plate']+=1 => 1220 174
+x=output.A => 1213 173
+x=output.red['iron-'+'plate'] => 1216 173
+output.set('A',1) => 1215 173
+x=ref(input.red.A); y=x+1 => 1217 173
+w=ref(output.red); w.A=1; w['B']=2; w.A+=1; w.set('C',3) => 1232 175
+x=input.red.get('A') => 1230 174
+x='A' in input.red => 1230 174
+print(1) => 1214 173
+print('a','b',sep='-') => 1216 173
+x=tick() => 1213 173
+x=math.floor(2.5) => 1214 173
+x=math.pi => 1213 173
+wait() => 1214 173
+wait(5) => 1214 177
+halt() => 1209 172
+del M; M=0 => 1214 173
+random.seed(3); x=random.randint(1,6); y=random.random(); z=random.uniform(1,2) => 1224 174
+wait_signal('A',timeout=3) => 1215 175
+wait_lt('A',-5,timeout=3) => 1216 176
+wait_gt('A',-5) => 1216 never
+wait_any('A','B',timeout=3) => 1216 173
+wait_power() => 1214 173
+wait_until(lambda: False,timeout=3) => 1235 176
+wait_until(lambda: 1) => 1220 174
 ]==]):gmatch("([^\n]+) => (%d+) (%w+)\n") do
     n = n + 1
     src = src:gsub("; ", "\n")
@@ -3205,7 +3306,7 @@ wait_until(lambda: len(xs+xs)>999,timeout=3) => 1335 177
     local _, now = measure(src, 7)
     eq(tostring(now or "never"), last, src .. ": last tick")
   end
-  eq(n, 140)
+  eq(n, 216)
 end)
 
 test("ref: whole-wire reads through a reference cost like input", function()
@@ -4268,6 +4369,10 @@ test("ghosts: a destroyed processor's ghost gets its program, once and only whil
     eq(g.tags.macroprocessor_stopped, nil)
     eq(g.tags.macroprocessor_library, nil, "a private link isn't carried")
     eq(g.tags.macroprocessor_imports.helper, "V = 1\n")
+    -- a link to a Shared program is carried
+    p.lib_private, p.lib_owner = nil, nil
+    h.handlers[died]({ entity = p.entity })
+    eq(ghost_after(p.entity).tags.macroprocessor_library, "mine")
     -- a ghost that already has a program (a blueprint's) keeps it
     g = ghost_after(p.entity, { [TAG] = "print('mine')\n" })
     eq(g.tags[TAG], "print('mine')\n")
@@ -6137,7 +6242,10 @@ test("determinism: programs give the same state in a fresh Lua process", functio
   local here = determinism_probe()
   -- a second run in this process agrees with the first
   eq(determinism_probe(), here, "second run in-process:")
-  local lua = arg and arg[-1]
+  -- the interpreter is the lowest index: options such as -e or -l (a coverage tool) come after it
+  local at = 0
+  while arg and arg[at - 1] do at = at - 1 end
+  local lua = at < 0 and arg[at]
   if not lua then return end -- (embedded: no interpreter to start)
   for attempt = 1, 3 do
     -- churn the heap first so tables and strings land at other addresses
@@ -6308,6 +6416,16 @@ test("in-game board and examples: every program compiles", function()
   end
   assert(n >= #tests + 3, "only " .. n .. " programs compiled")
 end)
+
+-- More tests, in files of their own ---------------------------------------------------------
+
+local T = { test = test, eq = eq, run = run, show = show, gshow = gshow, lines = lines, compile_err = compile_err,
+  make_host = make_host, resolve = resolve, quality_level = function(q) return QUALITY_LEVELS[q] end, limited = limited,
+  py_files = py_files, compiled = compiled, World = dofile("tests/world.lua") }
+-- ("releases" is last: it runs every program the other tests have compiled)
+for _, name in ipairs({ "frozen", "language", "game", "releases" }) do
+  assert(loadfile("tests/" .. name .. ".lua"))(T)
+end
 
 print(string.format("%d passed, %d failed", passed, failed))
 if failed > 0 then os.exit(1) end
