@@ -543,7 +543,8 @@ on_change(input.red, print)         # log every change on the red wire
   called `unhook` hides it only once it has been assigned, but one called `on_gt` (say) hides
   `on_gt()` in the whole program, since the wait and `on_*` calls are compiled specially. A library
   program called `wait_lte`, `wait_gte`, `on_lte` or `on_gte` can still be imported, and hides the
-  builtin in the program that imports it.
+  builtin in the program that imports it. A program's own name never hides the builtin in the library
+  programs it imports (6.5).
 
 ### 6.3 Circuit control
 
@@ -680,7 +681,8 @@ from shared.hysteresis import (low,  # parentheses let the list run over several
 - Each imported program is a module with its own names. Its top-level variables and functions are
   `hysteresis.name` to the importer, and they never clash with the importer's names or other
   modules' names. Code in a module sees its own names, its own imports and the builtins, never the
-  importer's variables. `input` and `output` are the processor's wires in every module.
+  importer's variables or functions. That includes builtins whose names a program may use for its own
+  things: if the importer has its own `on_gt`, a module that calls `on_gt(...)` still gets the builtin. `input` and `output` are the processor's wires in every module.
 - A module's top-level code runs once, at the place where the program first imports it, directly
   or through another module. Later imports of the same module only bind names.
 - `from m import f` makes `f` another name for `m`'s function `f` (keyword arguments and defaults

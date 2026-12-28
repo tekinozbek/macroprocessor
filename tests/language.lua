@@ -10,7 +10,7 @@ local vm_mod = require("script.vm")
 -- Runs a program for up to 60 ticks. `inputs[t]` is what is on the wires from tick t on.
 local function play(source, inputs, modules)
   local prog, e = compiler.compile(source, T.resolve, { modules = modules })
-  if not prog then return "compile error: " .. e end
+  if not prog then return "compile error: " .. e .. "\n" end
   local vm, host = vm_mod.new(prog), T.make_host()
   for t = 0, 60 do
     host.now = t
@@ -1622,6 +1622,75 @@ test("results: the or-equal waits and handlers in a module", function()
   eq(play("import m\nm.low('A', 0, print)\nprint(m.full('A', 5), m.full(ref(input.red.A), 5))\nwait(3)\nunhook()\n",
     { [2] = { red = { A = 5 } }, [4] = { red = {} } }, function(name) return lib[name] end),
     "[1] signal-A 0\n[2] ('signal-A', 5) ('signal-A', 5)\n[4] signal-A 0\n")
+end)
+
+-- A builtin whose name a program may use for its own things stays the builtin in the libraries it imports.
+-- The program has to compile to what it compiles to when its own name is zz. (Up to 1.3.2 the
+-- library got the program's own function or variable, see tests/approved.lua.)
+test("results: a program's own names don't replace the builtins in its libraries", function()
+  local uses = { wait_lte = "NAME('A', 9)", wait_gte = "NAME('A', 0)", unhook = "[NAME(), NAME]", quality_of = "[NAME('A'), NAME]",
+    ref = "NAME(input.red.A) + 1", breakpoint = "NAME()", random = "NAME.randint(1, 5)", ANY_SIGNAL = "wait_neq(NAME, 0)",
+    EVERY_SIGNAL = "wait_neq(NAME, 0)", on_change = "NAME(print)", on_signal = "NAME('A', print)", on_any = "NAME('A', print)",
+    on_power = "NAME(cls)", on_empty = "NAME(cls)", on_nonempty = "NAME(print)" }
+  for _, k in ipairs({ "lt", "gt", "lte", "gte", "eq", "neq" }) do uses["on_" .. k] = "NAME('A', 1, print)" end
+  local mains = {
+    ["a def"] = "def NAME(a=1, b=2, c=3):\n    return 7\nprint(NAME(2), NAME)\n",
+    ["a variable"] = "NAME = 5\nprint(NAME)\n",
+    ["a variable with a function"] = "NAME = lambda a, b: 7\nNAME(1, 2)\n",
+    ["a loop variable"] = "for NAME in range(2): print(NAME)\n",
+    ["a variable set in a function"] = "def s():\n    global NAME\n    NAME = 5\ns()\nprint(NAME)\n",
+    ["an imported variable"] = "from other import v as NAME\nprint(NAME)\n",
+    ["an imported function"] = "from other import g as NAME\nprint(NAME(2))\n",
+    ["an imported module"] = "import other as NAME\nprint(NAME.g(2))\n",
+  }
+  local libs = {
+    "x = USE\n", "def f(): return USE\nx = f()\n", "def f(a=USE): return a\nx = [f(), f]\n", "x = lambda: USE\nx()\n",
+    "def f(a=lambda: USE):\n    k = 1\n    return [a(), (lambda: [k, USE])()]\nx = f()\n", "x = [USE for i in range(2) if i or USE]\n",
+  }
+  local n, bad = 0, {}
+  for name, use in pairs(uses) do
+    for what, main in pairs(mains) do
+      for _, lib in ipairs(libs) do
+        local source = lib:gsub("USE", (use:gsub("NAME", name)))
+        local modules = { lib = source, ["shared.lib"] = source, mid = "from lib import x as y\nx = y\n", other = "v = 3\ndef g(a): return a\n" }
+        for _, import in ipairs({ { "import lib\n", "" }, { "", "import lib\n" }, { "from lib import x\n", "" }, { "import mid\n", "" },
+            { "import shared.lib\n", "" } }) do
+          local function build(own)
+            local prog, e = compiler.compile(import[1] .. main:gsub("NAME", own) .. import[2], T.resolve,
+              { modules = function(m) return modules[m] end })
+            if not prog then return nil, e end
+            for i, v in ipairs(prog.var_names) do if v == own then prog.var_names[i] = "zz" end end
+            for _, f in ipairs(prog.functions) do if f.name == own then f.name = "zz" end end
+            return T.World.serialize({ prog.code, prog.lines, prog.consts, prog.functions, prog.var_names, prog.uses_refs or false })
+          end
+          local got, e = build(name)
+          if got or not e:find("can't import as", 1, true) then
+            n = n + 1
+            if got ~= assert(build("zz")) then bad[name .. ": " .. what .. (got and "" or " (doesn't compile)")] = true end
+          else
+            assert(what == "an imported function" or what == "an imported module", e)
+          end
+        end
+      end
+    end
+  end
+  eq(table.concat(T.World.sorted_keys(bad), "\n"), "")
+  assert(n > 3500, n)
+end)
+
+test("results: a library keeps its own names, and the builtins, when the program has the same names", function()
+  local lib = { uses = "def f(): return [quality_of('A'), wait_gte('A', 5), on_gt('A', 1, print) > 0, unhook(), ref(input.red.A) + 1]\n",
+    own = "def quality_of(x): return x * 2\nunhook = 3\ndef f(): return [quality_of(4), unhook]\n",
+    dels = "def f():\n    del unhook\n" }
+  local function check(src, want)
+    eq(play(src, { [0] = { red = { A = 5 } } }, function(name) return lib[name] end), want, src)
+  end
+  local own = "def quality_of(x): return 'mine'\ndef wait_gte(a, b): return 'mine'\ndef on_gt(a, b, c): return -1\ndef ref(x): return -1\n"
+  check("import uses, own\n" .. own .. "print(unhook())\nunhook = 7\nprint(uses.f(), own.f())\n"
+    .. "print(quality_of(1), wait_gte(1, 2), on_gt(1, 2, 3), ref(1), unhook)\n",
+    "[0] None\n[0] ['normal', ('signal-A', 5), True, None, 6] [8, 3]\n[0] mine mine -1 -1 7\n")
+  -- a library can't delete the program's variable either
+  check("import dels\nunhook = 7\ndels.f()\n", "compile error: 1:1: in dels, line 2:9: name 'unhook' is never assigned\n")
 end)
 
 test("results: names passed on by one module to another", function()

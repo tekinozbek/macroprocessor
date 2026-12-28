@@ -11,8 +11,32 @@
 --   saves       function(name, before, now): the same for a program of tests/programs.lua in a save
 -- Keep them narrow: match the programs that have to change, and nothing else.
 local RESULT, TIMING = "the result is different", "it takes other steps or ticks"
+local BYTECODE = "the bytecode is different, so running programs restart"
+
+-- Does a program that imports others have a function or variable of its own with one of these names (words)?
+local function imports_and_has_own(source, names)
+  source = "\n" .. source
+  if not (source:find("\nimport ") or source:find("\nfrom ")) then return false end
+  for name in names:gmatch("%S+") do
+    for _, pattern in ipairs({ "\ndef NAME%(", "\nNAME = ", "\nfor NAME in ", "\n +global NAME\n", "\nfrom [%w_.]+ import [^\n]* as NAME\n" }) do
+      if source:find((pattern:gsub("NAME", name))) then return true end
+    end
+  end
+  return false
+end
 
 return {
+  ["v1.3.2"] = {
+    {
+      changelog = "no longer replaces the builtin in the library programs it imports",
+      -- (the names a program could have for its own things in 1.3.2. Only the program is known here, not
+      -- its libraries: the tests also compile each of these programs with zz as the name, which must be the same)
+      programs = function(kind, source)
+        return kind == BYTECODE and imports_and_has_own(source, "on_change on_signal on_lt on_gt on_eq on_neq on_any on_power"
+          .. " on_empty on_nonempty unhook quality_of ref breakpoint random ANY_SIGNAL EVERY_SIGNAL")
+      end,
+    },
+  },
   ["v1.3.1"] = {
     {
       changelog = "when a reference is on one wire and input asks for both wires",

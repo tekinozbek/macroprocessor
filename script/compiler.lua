@@ -249,18 +249,20 @@ local function compile_ast(ast, resolve_signal, opts)
     if is_builtin(name) then err_at(n, "'" .. name .. "' is a built-in function; call it with " .. name .. "(...)") end
   end
 
+  -- (n.builtin: a module's name for a builtin, never the program's own function or variable of that
+  -- name, see link)
   local function load_name(n)
     local name = n.name
     if scope and scope.locals[name] and not scope.globals[name] then
       emit("LOAD_L", scope.locals[name])
       return
     end
-    if assigned_global[name] then
+    if assigned_global[name] and not n.builtin then
       emit("LOAD_G", gslot(name))
       return
     end
     -- functions as values
-    if func_index[name] then
+    if func_index[name] and not n.builtin then
       emit("MKFUNC", func_index[name], 0)
       return
     end
@@ -359,7 +361,7 @@ local function compile_ast(ast, resolve_signal, opts)
     if f.k == "name" then
       local name = f.name
       -- user function
-      local fi = func_index[name]
+      local fi = not f.builtin and func_index[name]
       if fi then
         local fn = funcs[fi].node
         local params = fn.params
@@ -398,7 +400,7 @@ local function compile_ast(ast, resolve_signal, opts)
         emit("CALLF", fi, #params)
         return
       end
-      if (scope and scope.locals[name] and not scope.globals[name]) or assigned_global[name] then
+      if (scope and scope.locals[name] and not scope.globals[name]) or (assigned_global[name] and not f.builtin) then
         callv(n)
         return
       end
@@ -637,7 +639,7 @@ local function compile_ast(ast, resolve_signal, opts)
     if f.k == "attr" then
       -- random.x(...): the random module, unless the program has its own variable called random
       if f.obj.k == "name" and f.obj.name == "random" and not (scope and scope.locals.random)
-          and not assigned_global.random then
+          and (f.obj.builtin or not assigned_global.random) then
         local fname = "random." .. f.name
         if not builtins.FUNCS[fname] then err_at(f, "random has no function '" .. f.name .. "'") end
         if #kwargs > 0 then err_at(n, "random functions take no keyword arguments") end
@@ -865,7 +867,7 @@ local function compile_ast(ast, resolve_signal, opts)
         end
         emit("PUSH", { t = "float", v = v })
       elseif n.obj.k == "name" and n.obj.name == "random" and not (scope and scope.locals.random)
-          and not assigned_global.random then
+          and (n.obj.builtin or not assigned_global.random) then
         err_at(n, "random." .. n.name .. " is a function; call it, e.g. random.random()")
       else
         -- w.A / w.red on a wire reference (spec 5.3); other values have no attributes
@@ -1026,7 +1028,7 @@ local function compile_ast(ast, resolve_signal, opts)
         if t.k == "name" then
           if scope and scope.locals[t.name] and not scope.globals[t.name] then
             emit("DEL_L", scope.locals[t.name])
-          elseif assigned_global[t.name] then
+          elseif assigned_global[t.name] and not t.builtin then
             emit("DEL_G", gslot(t.name))
           else
             err_at(t, "name '" .. t.name .. "' is never assigned")
@@ -1249,6 +1251,8 @@ end
 --   * a module's own names get its name in front: setup in hysteresis becomes
 --     "hysteresis.setup", which no program can write, so modules can't clash;
 --     h.setup in the importer becomes that same name;
+--   * a builtin a module uses is marked (node.builtin), so it stays the builtin
+--     when the program has a function or variable of its own with that name;
 --   * from h import f makes f another name for h's function f; for a variable,
 --     f = h.f is assigned at the import, like Python;
 --   * a module's line numbers become i * LINE_BASE + line (module i), so
@@ -1550,7 +1554,11 @@ local function link(main_ast, main_source, opts, info)
       if kind == "module" then
         err_at(node, "'" .. node.name .. "' is a module; use one of its names, e.g. " .. node.name .. ".name")
       end
-      if v then node.name = v end
+      if v then
+        node.name = v
+      elseif u.prefix and not (locals and locals[node.name]) then
+        node.builtin = true -- all its other names have got its prefix
+      end
       return
     elseif k == "attr" then
       local m = module_of(u, node.obj, locals)
