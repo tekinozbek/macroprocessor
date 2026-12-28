@@ -785,6 +785,7 @@ local function after_paste(proc, shown, editors, before)
     show_link(player, proc)
   end
   if shown ~= proc.source then proc.breakpoints = nil end -- another program: its lines differ
+  gui.redraw_gutters(proc)
 end
 
 local function on_settings_pasted(event)

@@ -899,6 +899,48 @@ test("editor: undo works on the player's own editor, also after another player r
   eq(p.draft, "a = 1\n")
 end)
 
+test("editor: every editor open on a processor shows its breakpoints", function()
+  local w, p, one, e = editor("a = 1\nb = 2\nc = 3\nd = 4\n")
+  local two, three = w.player(2), w.player(3)
+  local _, other = w.build({ source = "a = 1\nb = 2\nc = 3\nd = 4\n", player = 3 })
+  w.open(two, e)
+  w.open(three, other)
+  local function dots(player) -- the lines with a red dot
+    local list = {}
+    for i, l in ipairs(w.element(player, "mp_gutter").children) do
+      if l.caption:find("\226\151\143", 1, true) then list[#list + 1] = i end
+    end
+    return table.concat(list, " ")
+  end
+  local function check(want, what)
+    eq(points_of(p), want, what)
+    eq(dots(one), want, what .. ": the first player")
+    eq(dots(two), want, what .. ": the second player")
+    eq(dots(three), "", what .. ": another processor")
+  end
+  w.press(one, "breakpoint", 2)
+  check("2", "set")
+  w.press(two, "breakpoint", 4)
+  check("2 4", "set by the other")
+  w.press(two, "breakpoint", 2)
+  check("4", "cleared by the other")
+  w.type(one, "a = 1\nc = 3\nd = 4\n")
+  check("3", "moved by an edit")
+  w.press(one, "undo")
+  check("4", "moved back by Undo")
+  w.library.save(w.library.private(1), "prog", "x = 1\ny = 2\n", "P1", 0)
+  w.require("script.gui").refresh_library(one)
+  w.pick(one, "prog")
+  check("", "cleared by a load")
+  w.press(one, "undo")
+  check("4", "brought back by Undo")
+  -- a paste over edited text clears them, also for a player who already has the pasted text
+  w.type(one, "a = 1\nb = 2\nc = 3\nd = 9\n")
+  check("4", "kept by an edit")
+  w.raise("on_entity_settings_pasted", { source = other, destination = e, player_index = 1 })
+  check("", "cleared by a paste")
+end)
+
 test("editor: two players in the same processor", function()
   local w, p, one, e = editor("a = 1\n")
   local two = w.player(2)

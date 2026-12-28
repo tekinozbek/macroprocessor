@@ -285,13 +285,22 @@ function M.redraw_gutter(player)
   for i, l in ipairs(gutter.children) do set_gutter_label(l, i, t.mark == i and t.kind or nil, bps[i]) end
 end
 
+-- The same in every editor open on the processor: the breakpoints are the processor's, so all its
+-- editors show the same ones.
+function M.redraw_gutters(proc)
+  for index, unit in pairs(storage.open_guis) do
+    local player = storage.processors[unit] == proc and game.get_player(index)
+    if player then M.redraw_gutter(player) end
+  end
+end
+
 -- Toggle the breakpoint on a line (a click on its number).
 function M.toggle_breakpoint(player, line)
   local proc = open_proc(player)
   if not proc then return end
   proc.breakpoints = proc.breakpoints or {}
   proc.breakpoints[line] = not proc.breakpoints[line] or nil
-  M.redraw_gutter(player)
+  M.redraw_gutters(proc)
 end
 
 -- What an edit that replaced `removed` with `inserted` after byte `pre` of `old` does to the lines:
@@ -894,7 +903,7 @@ function M.on_text_changed(player, element)
   local gutter = el_(player, "mp_gutter")
   if gutter then
     M.fit_code(element, gutter, proc)
-    if moved then M.redraw_gutter(player) end
+    if moved then M.redraw_gutters(proc) end
     M.scroll_editor_to(player, select(2, element.text:sub(1, caret):gsub("\n", "")) + 1)
   end
   M.refresh_title(player)
@@ -1210,7 +1219,7 @@ local function put_text(player, code, text, proc)
   local gutter = el(player, "mp_gutter")
   if gutter then
     M.fit_code(code, gutter, proc)
-    M.redraw_gutter(player)
+    if proc then M.redraw_gutters(proc) end
   end
   M.refresh_title(player)
 end
