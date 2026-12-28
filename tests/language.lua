@@ -1689,6 +1689,10 @@ test("results: a library keeps its own names, and the builtins, when the program
   check("import uses, own\n" .. own .. "print(unhook())\nunhook = 7\nprint(uses.f(), own.f())\n"
     .. "print(quality_of(1), wait_gte(1, 2), on_gt(1, 2, 3), ref(1), unhook)\n",
     "[0] None\n[0] ['normal', ('signal-A', 5), True, None, 6] [8, 3]\n[0] mine mine -1 -1 7\n")
+  -- a library that needs the program's own function gets the builtin
+  lib.needs = "def f(): return on_gt(1, 2)\n"
+  check("import needs\ndef on_gt(a, b): return a\nneeds.f()\n", "compile error: 1:1: in needs, line 1:17: on_gt() takes a signal name"
+    .. " and a value (plus optional wire), then a handler function\n")
   -- a library can't delete the program's variable either
   check("import dels\nunhook = 7\ndels.f()\n", "compile error: 1:1: in dels, line 2:9: name 'unhook' is never assigned\n")
 end)

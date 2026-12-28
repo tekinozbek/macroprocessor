@@ -43,7 +43,7 @@ A Factorio 2.1 mod: a combinator that runs a small Python-like language.
 ## Testing
 
 Run `lua tests/run.lua` from the repo root (Lua 5.2 or newer; the tests add `bit32` where it is
-missing). It takes about 20 seconds, and runs all of these:
+missing). It takes about 30 seconds, and runs all of these:
 
 - `tests/run.lua`: the language, the VM, the library and the editor's text functions
 - `tests/frozen.lua`: names, limits, settings, prototypes and the bytecode version, which must not change

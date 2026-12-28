@@ -26,16 +26,60 @@ end
 local compiler = require("script.compiler")
 local vm_mod = require("script.vm")
 
--- Every program the tests compile, for tests/releases.lua: { source, the programs it imports }
+-- Every program the tests compile, for tests/releases.lua: { source, imports = the libraries it was
+-- compiled with, name -> source }. The same program with other libraries is another one.
 -- (opts.unrecorded: not this one)
 local compiled, compiled_seen = {}, {}
+
+-- The names in the import statements of a program, as opts.modules gets them.
+local function import_names(source)
+  local names = {}
+  source = "\n" .. source
+  for list in source:gmatch("\n[ \t]*import +([^\n#]+)") do
+    for name in list:gmatch("[%w_.]+") do names[#names + 1] = name end
+  end
+  for from, list in source:gmatch("\n[ \t]*from +([%w_.]+) +import *([^\n]*)") do
+    names[#names + 1] = from
+    if from == "shared" then
+      if list:sub(1, 1) == "(" then list = source:match("from +shared +import *(%b())") or list end
+      for name in list:gmatch("[%w_]+") do names[#names + 1] = "shared." .. name end
+    end
+  end
+  return names
+end
+
 do
   local real = compiler.compile
   compiler.compile = function(source, res, opts)
     local prog, err = real(source, res, opts)
-    if type(source) == "string" and not compiled_seen[source] and not (opts and (opts.repl or opts.unrecorded)) then
-      compiled_seen[source] = true
-      compiled[#compiled + 1] = { source = source, imports = prog and prog.imports }
+    if type(source) == "string" and not (opts and (opts.repl or opts.unrecorded)) then
+      local imports = prog and prog.imports
+      if not prog and opts and opts.modules then
+        -- it doesn't compile, but it may have in the last release: with all the libraries it can ask for
+        imports = {}
+        local function add(text)
+          for _, name in ipairs(import_names(text)) do
+            local lib = imports[name] == nil and opts.modules(name)
+            if type(lib) == "string" then
+              imports[name] = lib
+              add(lib)
+            end
+          end
+        end
+        add(source)
+      end
+      local key, copy = { source }, nil
+      for name, text in pairs(imports or {}) do
+        copy = copy or {}
+        copy[name] = text
+        key[#key + 1] = name .. "\0" .. text
+      end
+      table.sort(key)
+      key = source .. "\0\0" .. table.concat(key, "\0\0")
+      if not compiled_seen[key] then
+        compiled_seen[key] = true
+        compiled[#compiled + 1] = { source = source, imports = copy }
+      end
     end
     return prog, err
   end

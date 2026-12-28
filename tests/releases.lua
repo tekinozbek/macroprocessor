@@ -351,11 +351,15 @@ test("releases: every program the last release compiles does the same here", fun
   for _, p in ipairs(T.compiled) do corpus[#corpus + 1] = p end
   for _, p in ipairs(PROGRAMS) do corpus[#corpus + 1] = { source = p[2], imports = p.imports } end
   local n, bad, first = 0, 0, {}
-  local function differs(kind, src, a, b)
-    if is_approved("programs", kind, src, a, b) then return end
+  local function differs(kind, p, a, b)
+    local src = p.source
+    if is_approved("programs", kind, src, a, b, p.imports or {}) then return end
     bad = bad + 1
     if bad <= 3 then
-      first[bad] = kind .. ":\n" .. src:sub(1, 600) .. "\n--- " .. LAST .. ": " .. a:sub(1, 400) .. "\n--- now: " .. b:sub(1, 400)
+      for _, name in ipairs(World.sorted_keys(p.imports or {})) do
+        src = src:sub(1, 600) .. "\n--- " .. name .. ":\n" .. p.imports[name]
+      end
+      first[bad] = kind .. ":\n" .. src:sub(1, 1200) .. "\n--- " .. LAST .. ": " .. a:sub(1, 400) .. "\n--- now: " .. b:sub(1, 400)
     end
   end
   for _, p in ipairs(corpus) do
@@ -371,17 +375,17 @@ test("releases: every program the last release compiles does the same here", fun
     if a then
       n = n + 1
       local b, err = compile(new)
-      if not b then differs("doesn't compile any more", p.source, "it compiles", err)
+      if not b then differs("doesn't compile any more", p, "it compiles", err)
       elseif World.serialize({ a.code, a.consts }) ~= World.serialize({ b.code, b.consts }) then
-        differs("the bytecode is different, so running programs restart", p.source, "", "")
+        differs("the bytecode is different, so running programs restart", p, "", "")
       elseif table.concat(a.lines, " ") ~= table.concat(b.lines, " ") then
-        differs("its code belongs to other lines", p.source, table.concat(a.lines, " "), table.concat(b.lines, " "))
+        differs("its code belongs to other lines", p, table.concat(a.lines, " "), table.concat(b.lines, " "))
       elseif not p.source:find("%f[%w_]help%s*%(") then -- (help texts may change)
         local result, timing = run_in(old, a)
         local result2, timing2 = run_in(new, b)
         if result ~= result2 then
-          differs("the result is different", p.source, result, result2)
-        elseif timing ~= timing2 then differs("it takes other steps or ticks", p.source, timing, timing2) end
+          differs("the result is different", p, result, result2)
+        elseif timing ~= timing2 then differs("it takes other steps or ticks", p, timing, timing2) end
       end
     end
   end
