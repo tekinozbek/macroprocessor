@@ -18,7 +18,7 @@ def await_requests(reqs):
 
     # Wait until the chest holds at least each requested amount
     for sig, v in reqs:
-        wait_gt(sig, -v - 1, input.red)
+        wait_gte(sig, -v, input.red)
 
     # Clear the requests so no more items arrive
     clear(output.green)

@@ -497,6 +497,23 @@ def stop():
 stop()
 ]==] },
 
+{ "or_equal", [==[
+hits = 0
+def full(sig, v):
+    global hits
+    hits += 1
+    output.H = hits
+
+on_gte("A", 12, full)
+on_lte(input.red.A, 3, lambda sig, v: output.set("L", v))
+on_gte(EVERY_SIGNAL, 1, input.green, lambda s: output.set("P", len(s)))
+while True:
+    print(wait_gte("A", 14))
+    print(wait_lte(ref(input.red.A), 5))
+    print(wait_gte(ANY_SIGNAL, 100, input.red, timeout=30))
+    print(wait_lte(EVERY_SIGNAL, 200, input.red, timeout=5))
+]==], since = "v1.3.3" }, -- (the first release after 1.3.2, whatever its number)
+
 { "failed", [==[
 output.A = 7
 wait(3)

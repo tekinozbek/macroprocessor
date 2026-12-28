@@ -1373,6 +1373,21 @@ test("describe_wait: uses the namer it is given", function()
   vm_mod.run(v, make_host(), 100)
   eq(vm_mod.describe_wait(v.wait, function() return "A!" end), "A! > 3")
   eq(vm_mod.describe_wait(v.wait), "signal-A > 3")
+  for call, want in pairs({ ["wait_gte('A', 3)"] = "signal-A >= 3", ["wait_lte('A', -2)"] = "signal-A <= -2",
+      ["wait_gte(ANY_SIGNAL, 3)"] = "ANY_SIGNAL >= 3" }) do
+    v = vm_mod.new(assert(compiler.compile(call, resolve)))
+    vm_mod.run(v, make_host(), 100)
+    eq(vm_mod.describe_wait(v.wait), want)
+  end
+end)
+
+test("help: the or-equal waits and handlers have the topics of the others", function()
+  local help = require("script.help")
+  for a, b in pairs({ wait_lte = "wait_lt", wait_gte = "wait_gt", on_lte = "on_lt", on_gte = "on_gt" }) do
+    eq(help.get(a), help.get(b))
+    assert(help.get(a):find(a, 1, true), a)
+    assert(help.get():find(a, 1, true), a)
+  end
 end)
 
 test("waits: an error while checking a wait stops the program", function()

@@ -178,16 +178,17 @@ F > 0, and the ones that empty it when E > 0.
 ```python
 while True:
     output = {"F": 1}
-    wait_gt("iron-plate", 999)      # until there are more than 999
+    wait_gte("iron-plate", 1000)    # until there are 1000 or more
     output = {"E": 1}
     wait_eq("iron-plate", 0)        # until the chest is empty
 ```
 
-`wait_lt`, `wait_gt`, `wait_eq` and `wait_neq` mean less than, greater than, equal and not equal.
+`wait_lt` and `wait_gt` mean less than and greater than. `wait_lte` and `wait_gte` mean less than or
+equal, and greater than or equal. `wait_eq` and `wait_neq` mean equal and not equal.
 If the condition is already true, the program goes on at once.
 
 They look at red + green. To watch one wire, write the signal as `input.red["iron-plate"]`, or put
-the wire at the end: `wait_gt("iron-plate", 999, input.red)`.
+the wire at the end: `wait_gte("iron-plate", 1000, input.red)`.
 
 ### Give up after some time
 
@@ -195,7 +196,7 @@ Every `wait_...` function can have a `timeout=` in ticks. If the time runs out, 
 `None`. If the event comes first, a wait for one signal gives you its name and value:
 
 ```python
-r = wait_gt("iron-plate", 999, timeout=60 * 30)
+r = wait_gte("iron-plate", 1000, timeout=60 * 30)
 if r is None:
     print("Still not full after 30 seconds")
     output.W = 1                    # turn on a warning lamp
@@ -240,7 +241,7 @@ The name you get is the long one, such as `signal-A`. So write `if sig == "signa
   than one tick, it can miss a change. Then use `wait()` instead.
 - `wait_nonempty()` and `wait_empty()` wait until there is something, or nothing, on the wire.
 - `ANY_SIGNAL` in place of a name means "at least one signal". `EVERY_SIGNAL` means "all of them",
-  and it works only with `wait_lt`, `wait_gt`, `wait_eq` and `wait_neq`.
+  and it works only with `wait_lt`, `wait_gt`, `wait_lte`, `wait_gte`, `wait_eq` and `wait_neq`.
 
 This program shows the first signal that goes over 5000. It keeps showing that one until every
 signal is low again:
@@ -319,7 +320,7 @@ What your function gets depends on the handler:
 
 | Handler | Your function gets |
 |---|---|
-| `on_lt`, `on_gt`, `on_eq`, `on_neq`, `on_any`, `on_signal` | the name and the value |
+| `on_lt`, `on_gt`, `on_lte`, `on_gte`, `on_eq`, `on_neq`, `on_any`, `on_signal` | the name and the value |
 | `on_change`, `on_nonempty`, or any handler with `EVERY_SIGNAL` | one list of (name, value) pairs |
 | `on_empty`, `on_power` | nothing |
 
@@ -528,7 +529,7 @@ while True:
     have = input.red[item]
     goal = have + min(BATCH, missing[item])
     # Wait 1 minute. Use more if one item takes longer than that to make.
-    r = wait_gt(item, goal - 1, input.red, timeout=60 * 60)
+    r = wait_gte(item, goal, input.red, timeout=60 * 60)
     if r is None and input.red[item] <= have:       # not even one was made
         print(f"{item} does not work, trying something else")
         skip.add(item)
@@ -538,7 +539,7 @@ It uses most of this tutorial:
 
 - `input.green - input.red` compares two whole wires.
 - `output = {item: 1}` replaces the old recipe in one go.
-- `wait_gt` with a `timeout=` waits for the items, but not forever.
+- `wait_gte` with a `timeout=` waits for the items, but not forever.
 - `on_neq` answers a question while the main program waits.
 
 ## 9. Finding problems

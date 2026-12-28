@@ -1223,6 +1223,60 @@ print(wait_eq(EVERY_SIGNAL, 0), wait_neq('signal-anything', 0, timeout=1))
 [7] ('signal-A', 6) ('signal-B', 7) None
 [10] [] None
 ]==], { [0] = { red = { A = 1, B = 2 } }, [2] = { red = { A = 1, B = 6, ["iron-plate"] = 7 } }, [4] = { red = { A = 6, B = 6 } }, [6] = { red = { A = 6, B = 7 } }, [9] = { red = {} } } },
+  { "waits: or equal, at the value and next to it", [==[
+print(wait_gte('A', 5), wait_lte('A', 5))
+print(wait_gte('A', 6, timeout=0), wait_lte('A', 4, timeout=0), wait_gte('A', 6, timeout=2))
+print(wait_gte('A', 6), wait_lte('A', 6))
+print(wait_lte('A', 5.5), wait_gte('A', 5.5, timeout=0), wait_gte('A', 4.5), wait_gte('A', math.nan, timeout=0))
+print(wait_lte('X', 0), wait_gte('X', 0), wait_gte('X', 1, timeout=0))
+print(wait_gte(input.green.B, 3), wait_gte('B', 3, input.red, timeout=0), wait_lte('B', 2, wire=input.red))
+s = ref(input.green.B); w = ref(input.green)
+print(wait_gte(s, 3), wait_lte(s, 2, timeout=0), wait_lte('B', 3, w), wait_gte('A', s, timeout=0), wait_lte(s, s))
+print(wait_gte(s, 3, input.red))
+]==], [==[
+[2] ('signal-A', 5) ('signal-A', 5)
+[4] None None None
+[6] ('signal-A', 6) ('signal-A', 6)
+[8] ('signal-A', 5) None ('signal-A', 5) None
+[8] ('signal-X', 0) ('signal-X', 0) None
+[8] ('signal-B', 3) None ('signal-B', 0)
+[8] ('signal-B', 3) None ('signal-B', 3) ('signal-A', 5) ('signal-B', 3)
+[8] error: line 9: wait_gte(): all signals must be on the same wire
+]==], { [0] = { red = { A = 4 }, green = { B = 3 } }, [2] = { red = { A = 5 } }, [6] = { red = { A = 6 } }, [8] = { red = { A = 5 } } } },
+  { "waits: or equal, any and every signal", [==[
+print(wait_gte(ANY_SIGNAL, 5), wait_lte(ANY_SIGNAL, 1), wait_gte(ANY_SIGNAL, 6, timeout=0), wait_lte(ANY_SIGNAL, 0, timeout=0))
+print(wait_gte(EVERY_SIGNAL, 1), wait_lte(EVERY_SIGNAL, 5), wait_gte(EVERY_SIGNAL, 2, timeout=0), wait_lte(EVERY_SIGNAL, 4, timeout=0))
+print(wait_gte(EVERY_SIGNAL, 5))
+print(wait_gte(EVERY_SIGNAL, 9, input.green), wait_lte(EVERY_SIGNAL, -9, input.green))
+print(wait_signal(EVERY_SIGNAL))
+]==], [==[
+[1] ('signal-B', 5) ('signal-A', 1) None None
+[1] [('signal-A', 1), ('signal-B', 5)] [('signal-A', 1), ('signal-B', 5)] None None
+[3] [('signal-A', 5), ('signal-B', 5)]
+[3] [] []
+[3] error: line 5: EVERY_SIGNAL works with wait_lt, wait_gt, wait_lte, wait_gte, wait_eq and wait_neq
+]==], { [0] = { red = { A = 1, B = 4 } }, [1] = { red = { A = 1, B = 5 } }, [3] = { red = { A = 5, B = 5 } } } },
+  { "handlers: or equal, once each time it becomes true", [==[
+def say(k): return lambda sig, v: print(k, sig, v)
+on_gte('A', 5, say('gte'))
+h = on_lte('A', 3, say('lte'))
+on_gte(ref(input.green.B), 2, say('green'))
+on_lte('B', 1, input.green, say('green low'))
+on_gte(ANY_SIGNAL, 9, say('any'))
+on_gte(EVERY_SIGNAL, 5, input.red, lambda s: print('every', s))
+wait(12); print(unhook(h)); wait(3); unhook()
+]==], [==[
+[1] green low signal-B 0
+[2] gte signal-A 5
+[2] every [('signal-A', 5)]
+[5] lte signal-A 3
+[7] gte signal-A 9
+[7] any signal-A 9
+[7] every [('signal-A', 9)]
+[9] green signal-B 2
+[12] True
+]==], { [0] = { red = { A = 4 } }, [2] = { red = { A = 5 } }, [3] = { red = { A = 6 } }, [4] = { red = { A = 4 } }, [5] = { red = { A = 3 } },
+  [6] = { red = { A = 2 } }, [7] = { red = { A = 9 } }, [9] = { green = { B = 2 } }, [10] = { green = { B = 3 } }, [13] = { red = { A = 1 } } } },
   { "handlers: what they are called with, and when", [==[
 def low(sig, v, tag='low'): print(tag, sig, v)
 def high(sig, v): print('high', sig, v)
@@ -1538,6 +1592,36 @@ test("errors: the line, also in statements over many lines", function()
     local function place(s) return s:match("^COMPILE %d+:%d+") or s:match("^line %d+[^:]*:") end
     eq(place((prog and "" or "COMPILE ") .. tostring(e)), assert(place(c[2])), c[1] .. "\n" .. tostring(e))
   end
+end)
+
+-- wait_lte, wait_gte, on_lte and on_gte came after 1.3.2. Programs that use the names must keep working.
+test("results: modules, functions and variables called like the or-equal waits and handlers", function()
+  local own = "v = 3\ndef f(x=1):\n    return x + v\n"
+  local uses = "import NAME\nfrom NAME import f as g\nNAME.v += 1\ndef both(): return NAME.f() + g(2) + NAME.v\n"
+  for _, name in ipairs({ "wait_lte", "wait_gte", "on_lte", "on_gte" }) do
+    local function check(src, want, lib)
+      lib = lib or { [name] = own, uses = uses:gsub("NAME", name), ["shared." .. name] = own,
+        fn = "def " .. name .. "(a, b):\n    return a * b\n", var = name .. " = 8\n" }
+      eq(play((src:gsub("NAME", name)), nil, function(m) return lib[m] end), want, name)
+    end
+    check("import NAME\nNAME.v = 7\nprint(NAME.v, NAME.f(), NAME.f(x=2), [NAME.f(i) for i in range(2)])\n", "[0] 7 8 9 [7, 8]\n")
+    check("import NAME as m\nprint(m.v, m.f())\n", "[0] 3 4\n")
+    check("import uses as NAME\nprint(NAME.both())\n", "[0] 15\n")
+    check("import uses\nimport NAME\nprint(uses.both(), NAME.v)\n", "[0] 15 4\n")
+    check("import shared.NAME\nfrom shared import NAME\nprint(shared.NAME.v, NAME.f())\n", "[0] 3 4\n")
+    check("from fn import NAME\nprint(NAME(3, 4), [g(2, 5) for g in [NAME]])\n", "[0] 12 [10]\n")
+    check("from var import NAME\nprint(NAME + 1)\n", "[0] 9\n")
+    check("import fn, var\nprint(fn.NAME(3, 4), var.NAME)\n", "[0] 12 8\n")
+    check("def NAME(a, b=2):\n    return a - b\nprint(NAME(9), NAME(b=1, a=3))\n", "[0] 7 2\n")
+    check("def p(NAME): return NAME(5)\nNAME = 4\nprint(p(lambda x: x * 2), NAME)\n", "[0] 10 4\n")
+  end
+end)
+
+test("results: the or-equal waits and handlers in a module", function()
+  local lib = { m = "def full(s, n): return wait_gte(s, n)\ndef low(s, n, f): return on_lte(s, n, f)\n" }
+  eq(play("import m\nm.low('A', 0, print)\nprint(m.full('A', 5), m.full(ref(input.red.A), 5))\nwait(3)\nunhook()\n",
+    { [2] = { red = { A = 5 } }, [4] = { red = {} } }, function(name) return lib[name] end),
+    "[1] signal-A 0\n[2] ('signal-A', 5) ('signal-A', 5)\n[4] signal-A 0\n")
 end)
 
 test("results: names passed on by one module to another", function()

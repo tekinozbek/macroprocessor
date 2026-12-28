@@ -32,15 +32,15 @@ help(list), help(f), help(for) ...
 
 ## Waiting
   wait(n)                            see help(wait)
-  wait_change  wait_signal  wait_lt  wait_gt  wait_eq  wait_neq
-  wait_any  wait_power  wait_empty  wait_nonempty
+  wait_change  wait_signal  wait_lt  wait_gt  wait_lte  wait_gte
+  wait_eq  wait_neq  wait_any  wait_power  wait_empty  wait_nonempty
   ANY_SIGNAL  EVERY_SIGNAL           see help(events)
   wait_until(f)                      see help(wait_until)
   run / pause / stop / reset         see help(control)
 
 ## Event handlers
-  on_change  on_signal  on_lt  on_gt  on_eq  on_neq  on_any
-  on_power  on_empty  on_nonempty  unhook  see help(handlers)
+  on_change  on_signal  on_lt  on_gt  on_lte  on_gte  on_eq  on_neq
+  on_any  on_power  on_empty  on_nonempty  unhook   see help(handlers)
 
 ## Strings
   f"x = {x}  {y:.2f}"   "{} {}".format(a, b)   see help(f), help(str)
@@ -156,6 +156,8 @@ once a tick, before the program runs. See Cost below.
   wait_signal(sig)         sig's value changes     -> (sig, v)
   wait_lt(sig, x)          value < x               -> (sig, v)
   wait_gt(sig, x)          value > x               -> (sig, v)
+  wait_lte(sig, x)         value <= x              -> (sig, v)
+  wait_gte(sig, x)         value >= x              -> (sig, v)
   wait_eq(sig, x)          value == x              -> (sig, v)
   wait_neq(sig, x)         value != x              -> (sig, v)
   wait_any(sig, sig, ...)  one becomes non-zero    -> (sig, v) of the first
@@ -186,14 +188,15 @@ wait_change and wait_signal count changes from the moment of the call.
 
 ANY_SIGNAL returns the first match, in order of type (A to Z) and then
 name. Only signals on the wire count, so wait_eq(ANY_SIGNAL, 0) is an error.
-EVERY_SIGNAL works with wait_lt/gt/eq/neq and, like vanilla Everything,
-is true on an empty wire. It returns the whole wire, and [] is falsy:
-check for a timeout with `is None`. To wait for an empty or non-empty
-wire, wait_empty() and wait_nonempty() are cheaper (1 step per 16 signals).
+EVERY_SIGNAL works with wait_lt/gt/lte/gte/eq/neq and, like vanilla
+Everything, is true on an empty wire. It returns the whole wire, and []
+is falsy: check for a timeout with `is None`. To wait for an empty or
+non-empty wire, wait_empty() and wait_nonempty() are cheaper (1 step
+per 16 signals).
 
 ## Cost (steps per tick while waiting, out of the processor's budget)
-  0                     wait_signal, wait_lt/gt/eq/neq, wait_any (named
-                        signals), wait_power
+  0                     wait_signal, wait_lt/gt/lte/gte/eq/neq, wait_any
+                        (named signals), wait_power
   1 per 16 signals      wait_empty, wait_nonempty
   1 per 4 signals       wait_change, ANY_SIGNAL, EVERY_SIGNAL: they read
                         the whole wire. Over a tick's budget, they check
@@ -235,7 +238,8 @@ program keeps doing its own work:
   on_change(f)             any signal changes      f([(sig, v), ...])
   on_signal(sig, f)        sig's value changes     f(sig, v)
   on_lt(sig, x, f)         value becomes < x       f(sig, v)
-  on_gt / on_eq / on_neq   the same way            f(sig, v)
+  on_gt / on_lte / on_gte  the same way            f(sig, v)
+  on_eq / on_neq           the same way            f(sig, v)
   on_any(sig, ..., f)      one becomes non-zero    f(sig, v)
   on_power(f)              power returns           f()  (after an outage,
                            or after it was frozen)

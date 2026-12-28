@@ -59,6 +59,7 @@ EXTRAS = {
             ("item", "iron-plate", n + 1, q)
             for n, q in enumerate(["normal", "uncommon", "rare", "epic", "legendary"])],
     },
+    "14_limits": {"feedback": True},
 }
 
 BOARDS = {"blueprint.txt": False, "blueprint_quality.txt": True}

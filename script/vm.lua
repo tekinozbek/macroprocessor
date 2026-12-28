@@ -656,6 +656,13 @@ end
 
 -- Event arguments ---------------------------------------------------------
 
+-- The waits and handlers that compare a signal with a value.
+local CMP = {
+  lt = function(a, b) return a < b end, gt = function(a, b) return a > b end,
+  lte = function(a, b) return a <= b end, gte = function(a, b) return a >= b end,
+  eq = function(a, b) return a == b end, neq = function(a, b) return a ~= b end,
+}
+
 -- Reads the arguments of an event wait or handler from the stack: the signal
 -- names (and the value to compare with), the last of them at stack[last].
 -- Returns the wait table and the stack index just below the first argument,
@@ -665,7 +672,7 @@ end
 -- whole: both wires were given as `input` (see whole_waits in script/compiler.lua).
 local function read_event(ctx, stack, last, kind, chan, count, prefix, whole)
   local nnames = (kind == "any" and count) or ((kind == "change" or kind == "power" or kind == "empty" or kind == "nonempty") and 0) or 1
-  local nvals = (kind == "lt" or kind == "gt" or kind == "eq" or kind == "neq") and 1 or 0
+  local nvals = CMP[kind] and 1 or 0 -- the value to compare with
   local fixed = whole or chan ~= "both" -- the wire was given, so signal references must be on it
   local wire_err = prefix .. kind .. "(): the wire must be input, input.red or input.green, or a ref() to one"
   if chan == "dyn" then
@@ -725,8 +732,8 @@ local function read_event(ctx, stack, last, kind, chan, count, prefix, whole)
       w.any = true -- ANY_SIGNAL: some signal on the wire (see check_any)
     elseif M.EVERY_NAMES[name] then
       if nvals ~= 1 then
-        return nil, "EVERY_SIGNAL works with " .. prefix .. "lt, " .. prefix .. "gt, " .. prefix .. "eq and "
-          .. prefix .. "neq"
+        return nil, "EVERY_SIGNAL works with " .. prefix .. "lt, " .. prefix .. "gt, " .. prefix .. "lte, "
+          .. prefix .. "gte, " .. prefix .. "eq and " .. prefix .. "neq"
       end
       w.every = true -- EVERY_SIGNAL: all signals on the wire (see check_every)
     else
@@ -1945,11 +1952,6 @@ local function sig_result(host, key, sig, v)
   return V.tuple({ name, v }, 2)
 end
 
-local CMP = {
-  lt = function(a, b) return a < b end, gt = function(a, b) return a > b end,
-  eq = function(a, b) return a == b end, neq = function(a, b) return a ~= b end,
-}
-
 -- What changed on a wire since w.snap: the wire now and the changed keys, sorted, or nil.
 local function changes(host, w)
   local v, entries, ekeys = wire_values(host, w.chan)
@@ -2084,7 +2086,7 @@ local function describe_wait(w, namer)
   if w.every then names = { "EVERY_SIGNAL" } end
   local what = ({ change = "any input change", power = "full power", signal = "a change of ",
     empty = "an empty wire", nonempty = "a signal on the wire",
-    any = "any of ", lt = "< ", gt = "> ", eq = "== ", neq = "!= " })[w.kind]
+    any = "any of ", lt = "< ", gt = "> ", lte = "<= ", gte = ">= ", eq = "== ", neq = "!= " })[w.kind]
   if w.kind == "signal" or w.kind == "any" then return what .. table.concat(names, ", ") end
   if w.value then return names[1] .. " " .. what .. tostring(w.value) end
   return what

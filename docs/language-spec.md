@@ -130,7 +130,8 @@ These work as in Python:
 - Reading a variable before anything was assigned to it is a runtime error.
 - Unlike in Python, builtin names such as `sum`, `max`, `list` or `tick` can't be used for your own
   variables, functions or parameters. Names that were added later still can: `ref`, `breakpoint`,
-  `random`, `quality_of`, `unhook` and the `on_*` names. Two functions can't have the same name.
+  `random`, `quality_of`, `unhook`, `wait_lte`, `wait_gte` and the `on_*` names. Two functions
+  can't have the same name.
 
 ## 4. Builtins
 
@@ -369,7 +370,7 @@ the wire. A `ref()` to a signal or a wire works there too, and is the way to pas
 |---|---|---|
 | `wait_change()` | any signal on the wire changes | list of `(sig, v)` for every changed signal, sorted |
 | `wait_signal(sig)` | that signal's value changes (to anything, including 0) | `(sig, v)` |
-| `wait_lt(sig, x)` / `wait_gt` / `wait_eq` / `wait_neq` | the value is `<` / `>` / `==` / `!=` x | `(sig, v)` |
+| `wait_lt(sig, x)` / `wait_gt` / `wait_lte` / `wait_gte` / `wait_eq` / `wait_neq` | the value is `<` / `>` / `<=` / `>=` / `==` / `!=` x | `(sig, v)` |
 | `wait_any(sig, ...)` | any of them is non-zero (first in argument order wins). A list or tuple of names counts as its names, so `wait_any(["A", "B"])` is `wait_any("A", "B")` | `(sig, v)` |
 | `wait_power()` | the processor has full power (not in a brownout) | `True` |
 | `wait_empty()` | the wire has no signals (on both wires: every red + green sum is 0) | `True` |
@@ -391,9 +392,9 @@ anything is on the red wire, `wait_gt(ANY_SIGNAL, 100)` fires when any signal go
 whole wire each tick and pays 1 step per 4 signals. `ANY_SIGNAL` only means something in these waits
 (`input[ANY_SIGNAL]` and `output[ANY_SIGNAL] = 1` are errors).
 
-`EVERY_SIGNAL` (or `"signal-everything"`) works with `wait_lt`, `wait_gt`, `wait_eq` and
-`wait_neq`. It fires when every signal on the wire passes the comparison, for example
-`wait_gt(EVERY_SIGNAL, 0, input.red)`. Like vanilla Everything, it is true on an empty wire, so
+`EVERY_SIGNAL` (or `"signal-everything"`) works with `wait_lt`, `wait_gt`, `wait_lte`,
+`wait_gte`, `wait_eq` and `wait_neq`. It fires when every signal on the wire passes the comparison,
+for example `wait_gt(EVERY_SIGNAL, 0, input.red)`. Like vanilla Everything, it is true on an empty wire, so
 `wait_eq(EVERY_SIGNAL, 0)` waits for the wire to be empty. It returns the whole wire as a list of
 `(sig, v)` in iteration order. For an empty wire that is `[]`, which is falsy, so check for a timeout
 with `is None`. It costs the same as `ANY_SIGNAL`. `sig` in the result is the short name that
@@ -401,8 +402,8 @@ with `is None`. It costs the same as `ANY_SIGNAL`. `sig` in the result is the sh
 
 To wait for a rising edge, use `wait_eq(s, 0)` and then `wait_neq(s, 0)`.
 
-Choosing a wait: while waiting, the single-signal waits (`wait_signal`, `wait_lt` / `gt` / `eq` /
-`neq`, and `wait_any` with named signals) and `wait_power` cost 0 steps. `wait_empty` and
+Choosing a wait: while waiting, the single-signal waits (`wait_signal`, `wait_lt` / `gt` / `lte` /
+`gte` / `eq` / `neq`, and `wait_any` with named signals) and `wait_power` cost 0 steps. `wait_empty` and
 `wait_nonempty` cost 1 step per 16 signals on the wire. `wait_change`, `ANY_SIGNAL` and
 `EVERY_SIGNAL` read the whole wire, which costs 1 step per 4 signals a tick from that tick's budget.
 `wait_until(f)` costs all of `f()` every tick, and a `while` loop with `wait()` costs its whole
@@ -448,7 +449,7 @@ on_change(input.red, print)         # log every change on the red wire
 |---|---|---|
 | `on_change(f)` | any signal on the wire changes | `f(changes)`, a sorted list of `(sig, v)` |
 | `on_signal(sig, f)` | that signal's value changes | `f(sig, v)` |
-| `on_lt(sig, x, f)` / `on_gt` / `on_eq` / `on_neq` | the value becomes `<` / `>` / `==` / `!=` x | `f(sig, v)` |
+| `on_lt(sig, x, f)` / `on_gt` / `on_lte` / `on_gte` / `on_eq` / `on_neq` | the value becomes `<` / `>` / `<=` / `>=` / `==` / `!=` x | `f(sig, v)` |
 | `on_any(sig, ..., f)` | one of them becomes non-zero (none was) | `f(sig, v)` of the first non-zero one |
 | `on_power(f)` | full power returns after a brownout or a blackout, or the processor thaws with full power (not at install) | `f()` |
 | `on_empty(f)` | the wire becomes empty | `f()` |
@@ -483,7 +484,7 @@ on_change(input.red, print)         # log every change on the red wire
       unhook(h)
   on_gt("A", 25, once)
   ```
-- **Edge-triggered.** A condition handler (`on_lt`/`gt`/`eq`/`neq`, `on_any`, `on_power`,
+- **Edge-triggered.** A condition handler (`on_lt`/`gt`/`lte`/`gte`/`eq`/`neq`, `on_any`, `on_power`,
   `on_empty`, `on_nonempty`) fires when its condition becomes true, once, and not again until the
   condition has been false at a check. If the condition already holds when the handler is installed,
   it fires at the first check, except `on_power`, which only fires when power comes back. `on_change` and `on_signal` fire on every change, compared with the
@@ -534,11 +535,13 @@ on_change(input.red, print)         # log every change on the red wire
 - **The console** can't install handlers (`on_*()` there is an error), since the console's line ends
   right away. `unhook(h)` and `unhook()` typed in the console remove the running program's
   handlers. If the program had reached its end, it then finishes.
-- **Names.** A program can still use `unhook` and the `on_*` names for its own variables, functions
-  and parameters (programs written before handlers existed keep working). Its own name then hides
-  the builtin: a `def`, a parameter or a local hides it everywhere it is visible. A global variable
+- **Names.** A program can still use `unhook`, `wait_lte`, `wait_gte` and the `on_*` names for its own
+  variables, functions and parameters (programs written before these existed keep working). Its own
+  name then hides the builtin: a `def`, a parameter or a local hides it everywhere it is visible. A global variable
   called `unhook` hides it only once it has been assigned, but one called `on_gt` (say) hides
-  `on_gt()` in the whole program, since the `on_*` calls are compiled specially.
+  `on_gt()` in the whole program, since the wait and `on_*` calls are compiled specially. A library
+  program called `wait_lte`, `wait_gte`, `on_lte` or `on_gte` can still be imported, and hides the
+  builtin in the program that imports it.
 
 ### 6.3 Circuit control
 

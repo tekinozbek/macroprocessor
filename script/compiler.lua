@@ -30,7 +30,8 @@ local SPECIAL = { wait = true, halt = true, help = true, clear = true }
 -- Event waits: the engine checks them each tick without spending steps.
 local WAIT_EVENTS = {
   wait_change = "change", wait_signal = "signal", wait_lt = "lt", wait_gt = "gt", wait_eq = "eq",
-  wait_neq = "neq", wait_any = "any", wait_power = "power", wait_empty = "empty", wait_nonempty = "nonempty",
+  wait_neq = "neq", wait_lte = "lte", wait_gte = "gte", wait_any = "any", wait_power = "power",
+  wait_empty = "empty", wait_nonempty = "nonempty",
 }
 for name in pairs(WAIT_EVENTS) do SPECIAL[name] = true end
 SPECIAL.wait_until = true
@@ -43,8 +44,10 @@ for name, kind in pairs(WAIT_EVENTS) do
 end
 -- Names added after 1.1.0: a program may still use them for its own variables, functions and
 -- parameters, which then hide the builtin (so older programs keep compiling).
-local SOFT = { unhook = true, quality_of = true }
+local SOFT = { unhook = true, quality_of = true, wait_lte = true, wait_gte = true }
 for name in pairs(ON_EVENTS) do SOFT[name] = true end
+-- Names added after 1.3.2: an import may use them too, so a program called on_lte can still be imported.
+local IMPORTABLE = { wait_lte = true, wait_gte = true, on_lte = true, on_gte = true }
 
 local RESERVED = { input = true, output = true, math = true }
 -- Calls the compiler handles itself that are neither SPECIAL nor builtins.FUNCS (a
@@ -508,7 +511,8 @@ local function compile_ast(ast, resolve_signal, opts)
           pos[#pos] = nil
         end
         local as_value -- a signal is given by an expression, which can be a reference
-        local want = ({ change = 0, power = 0, empty = 0, nonempty = 0, signal = 1, lt = 2, gt = 2, eq = 2, neq = 2 })[kind]
+        local want = ({ change = 0, power = 0, empty = 0, nonempty = 0, signal = 1, lt = 2, gt = 2, lte = 2, gte = 2,
+          eq = 2, neq = 2 })[kind]
         -- a trailing input / input.red / input.green is the wire, and so is one argument
         -- more than the call takes (a wire reference, checked when it runs)
         local last = pos[#pos]
@@ -1327,7 +1331,9 @@ local function link(main_ast, main_source, opts, info)
     end
     local bound = {} -- alias -> what it was bound to, to refuse two meanings
     local function bind(alias, what, n)
-      if is_global_builtin(alias) then err_at(n, "can't import as '" .. alias .. "', it is a built-in name") end
+      if is_global_builtin(alias) and not IMPORTABLE[alias] then
+        err_at(n, "can't import as '" .. alias .. "', it is a built-in name")
+      end
       if u.own[alias] or u.funcs[alias] then
         err_at(n, "'" .. alias .. "' is imported and also assigned or defined in this program")
       end

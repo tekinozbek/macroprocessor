@@ -24,6 +24,16 @@ eq(caller(4), 8, "a parameter called unhook")
 unhook = "mine"
 eq(unhook, "mine", "a global called unhook")
 
+# the waits and handlers with "or equal"
+def wait_gte(a, b):
+    return a >= b
+eq(wait_gte(3, 3), True, "a def called wait_gte")
+wait_lte = 4
+eq(wait_lte + 1, 5, "a variable called wait_lte")
+def limits(on_lte, on_gte):
+    return on_lte - on_gte
+eq(limits(5, 3), 2, "parameters called on_lte and on_gte")
+
 # quality_of
 def quality_of(sig):
     return "my " + sig
