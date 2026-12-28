@@ -737,7 +737,7 @@ local function on_player_removed(event)
     if proc.import_owner == i then proc.import_owner = nil end
     if proc.lib_private and proc.lib_owner == i then proc.lib_name, proc.lib_private, proc.lib_owner = nil, nil, nil end
   end
-  for _, key in ipairs({ "editor_prev", "editor_shown", "console_follow", "pending_scroll", "pending_editor_scroll" }) do
+  for _, key in ipairs({ "editor_prev", "editor_shown", "editor_undo", "console_follow", "pending_scroll", "pending_editor_scroll" }) do
     if storage[key] then storage[key][i] = nil end
   end
 end
@@ -773,15 +773,17 @@ end
 
 -- After another program was pasted onto a processor. shown, editors, before: from shown_text().
 local function after_paste(proc, shown, editors, before)
-  if shown ~= proc.source then proc.breakpoints = nil end -- another program: its lines differ
+  local points = proc.breakpoints
   if shown ~= before and shown ~= proc.source and shown:find("%S") then
     vm_mod.append(gui.console_lines(proc), vm_mod.stamp(game.tick)
       .. " a program was pasted here: it replaced text in the editor that was never run")
   end
   for _, player in ipairs(editors) do -- open editors show the new program
+    proc.breakpoints = points -- each editor's Undo remembers them
     show_text(player, proc.source)
     show_link(player, proc)
   end
+  if shown ~= proc.source then proc.breakpoints = nil end -- another program: its lines differ
 end
 
 local function on_settings_pasted(event)
@@ -1463,6 +1465,12 @@ local function on_gui_selection_state_changed(event)
   if proc then lib_load(player, proc, e.name == "mp_lib_shared_list") end
 end
 
+local function undo_edit(player, proc, redo)
+  gui.disarm_library(player)
+  gui.undo(player, redo, set_current)
+  gui.refresh(player, proc)
+end
+
 local function on_gui_closed(event)
   local el = event.element
   if el and el.valid and el.name == gui.FRAME then
@@ -1496,6 +1504,7 @@ local function on_gui_click(event)
     vm_mod.clear_log(gui.console_lines(proc))
     return gui.refresh(player, proc)
   end
+  if action == "undo" or action == "redo" then return undo_edit(player, proc, action == "redo") end
   if action == "lib_save" then return lib_save_button(player, false) end
   if action == "lib_deploy" then return lib_save_button(player, true) end
   if action == "lib_delete" then return lib_delete(player, false) end

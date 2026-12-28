@@ -11,6 +11,12 @@ spaces. A level is 4 spaces, or what the Editor indent width per-player setting 
 editor does this by rewriting its text, so in multiplayer with lag, keys typed in the meantime can
 be lost. The Editor auto-indent per-player setting turns it off.
 
+The Undo and Redo buttons, to the left of Save, take back your last edits and bring them back. Typing
+is undone word by word, and a pause of 2 seconds also starts a new step. Undo also takes back loading
+a library program, or pasting another program onto the processor while the editor is open. This
+changes only the text in the editor: the program that runs doesn't change until you press Run. Each
+player has their own undo steps, at most 500. They are gone when you close the editor.
+
 The console under the editor runs one line at a time against the live inputs, for example `help()`,
 `input.red.A * 2` or `sorted(input)`. A bare expression shows its `repr`, like the Python REPL. Each
 line runs on its own. It can't see the program's variables, it doesn't keep its own, and it doesn't
@@ -577,7 +583,8 @@ program, or edited code, starts paused at its first line.
 Clicking a line number sets a breakpoint (a red dot), and clicking it again clears it. The program
 pauses just before it runs a line with a breakpoint, and the console says so. `breakpoint()` in the
 code pauses there too (it does nothing in the console). Breakpoints belong to the processor and are
-kept in the save. They move with their lines as you edit, a line you delete loses its breakpoint,
+kept in the save. They move with their lines as you edit, a line you delete loses its breakpoint
+(Undo brings it back),
 and loading other text into the editor or pasting another program onto the processor clears them. A breakpoint is checked when the program moves
 onto its line, so a loop that stays on one line (`while x < 10: x += 1`) stops there only once.
 
@@ -617,7 +624,7 @@ save. It has two sections:
 Click a name in either list to load that program into the editor. It stays highlighted, and its
 name shows in the "Program: name" line above the code, as "name (shared)" for a shared one, with a
 dot after the name while the editor text differs from the saved copy. The running program doesn't
-change until you press Run. Short notes (saved, loaded, deleted, ...) show to the left of Save and
+change until you press Run. Short notes (saved, loaded, deleted, ...) show to the left of Undo and
 fade after a few seconds.
 
 - Save (to the right of that line) writes the editor text back to the loaded program, mine or

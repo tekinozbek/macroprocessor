@@ -6,6 +6,9 @@
     - output.set() also takes one (name, value) pair, such as the result of a wait or of min() and
       max() on a wire: output.set(max(input.red, key=lambda p: p[1])). The same goes for
       output.red.set(), output.green.set() and set() on a ref() to an output wire.
+    - Undo and Redo buttons in the editor. Typing is undone word by word. They also take back a paste
+      or loading another program, and breakpoints on deleted lines come back too. Closing the editor
+      forgets the edits.
   Changes:
     - The help for the on_*() handlers, such as help(on_nonempty), now explains wire=. The help for the
       waits now says that they look at both wires added together if you don't give a wire.

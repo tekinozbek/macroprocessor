@@ -8,6 +8,7 @@ Outputs:
   icons/signal-{run,stop,pause,reset}.png  control signal icons (120x64 with mipmaps)
   icons/tool-{add,rename,delete,share}.png  32x32 light glyphs for the editor's Library buttons
   icons/tool-{follow,clear}.png      32x32 light glyphs for the console's buttons
+  icons/tool-{undo,redo}.png         32x32 light glyphs for the editor's Undo and Redo buttons
   icons/media-{run,pause,stop,reset}.png  32x32 light glyphs for the Run / Pause / Stop / Reset
                                      buttons: the control signals' glyphs without the tile
   icons/media-step.png               the Step button: a play triangle against a bar
@@ -128,6 +129,14 @@ def tool_icon(kind):
         w = 3 * S
         d.line([(20 * S, 17 * S), (28 * S, 27 * S)], fill=ink, width=w)
         d.line([(28 * S, 17 * S), (20 * S, 27 * S)], fill=ink, width=w)
+    elif kind in ("undo", "redo"):
+        # an arrow that turns back to the left; redo is its mirror image
+        d.polygon([(3 * S, 11 * S), (12 * S, 3 * S), (12 * S, 19 * S)], fill=ink)      # head
+        d.rectangle([11 * S, 9 * S, 19 * S, 13 * S - 1], fill=ink)                     # top
+        d.arc([10 * S, 9 * S, 28 * S, 27 * S], -90, 90, fill=ink, width=4 * S)         # bend
+        d.rectangle([9 * S, 23 * S, 19 * S, 27 * S - 1], fill=ink)                     # tail
+        if kind == "redo":
+            img = img.transpose(Image.FLIP_LEFT_RIGHT)
     return img.resize((32, 32), Image.LANCZOS)
 
 
@@ -184,7 +193,7 @@ def main():
         signal_icon(kind).save(os.path.join(HERE, "icons", "signal-" + kind + ".png"), optimize=True)
     for kind in ("run", "pause", "stop", "reset", "step"):
         media_icon(kind).save(os.path.join(HERE, "icons", "media-" + kind + ".png"), optimize=True)
-    for kind in ("add", "rename", "delete", "share", "follow", "clear"):
+    for kind in ("add", "rename", "delete", "share", "follow", "clear", "undo", "redo"):
         tool_icon(kind).save(os.path.join(HERE, "icons", "tool-" + kind + ".png"), optimize=True)
     save_thumbnail()
 

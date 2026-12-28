@@ -589,6 +589,178 @@ test("library: save under a new name, load, rename, share and delete", function(
   eq(p.source, "a = 1\n", "the processors keep their program")
 end)
 
+test("editor: undo and redo take typing word by word", function()
+  local w, _, player = editor("")
+  local function text() return w.element(player, "mp_code").text end
+  local function keys(s) for i = 1, #s do w.type(player, text() .. s:sub(i, i)) w.tick(5) end end
+  eq(w.press(player, "undo"), false, "nothing to undo")
+  keys("while True:\n")
+  eq(text(), "while True:\n    ", "auto-indent")
+  keys("x = 1")
+  for _, want in ipairs({ "while True:\n    x = ", "while True:\n    x ", "while True:\n    ", "while True:", "while ", "" }) do
+    eq(w.press(player, "undo"), true)
+    eq(text(), want)
+  end
+  eq(w.press(player, "undo"), false)
+  for _ = 1, 6 do w.press(player, "redo") end
+  eq(text(), "while True:\n    x = 1")
+  eq(w.press(player, "redo"), false)
+  -- Backspace, and a break in typing
+  w.type(player, "while True:\n    x = ")
+  w.type(player, "while True:\n    x =")
+  w.tick(200)
+  w.type(player, "while True:\n    x ")
+  w.press(player, "undo")
+  eq(text(), "while True:\n    x =")
+  w.press(player, "undo")
+  eq(text(), "while True:\n    x = 1")
+  -- typing after an undo: nothing to redo any more
+  keys("2")
+  eq(w.press(player, "redo"), false)
+  -- closed: the history is gone
+  w.press(player, "close")
+  eq(next(w.storage.editor_undo), nil)
+end)
+
+-- The lines of a processor that have a breakpoint.
+local function points_of(p)
+  local list = {}
+  for l in pairs(p.breakpoints or {}) do list[#list + 1] = l end
+  table.sort(list)
+  return table.concat(list, " ")
+end
+
+test("editor: undo brings back deleted lines with their breakpoints", function()
+  local w, p, player = editor("a = 1\nb = 2\nc = 3\nd = 4\n")
+  local function points() return points_of(p) end
+  w.press(player, "breakpoint", 2)
+  w.press(player, "breakpoint", 4)
+  w.type(player, "a = 1\nd = 4\n")
+  eq(points(), "2")
+  w.press(player, "undo")
+  eq(points(), "2 4")
+  w.press(player, "redo")
+  eq(points(), "2")
+  w.press(player, "undo")
+  eq(points(), "2 4")
+  eq(w.element(player, "mp_code").text, "a = 1\nb = 2\nc = 3\nd = 4\n")
+end)
+
+test("editor: breakpoints stay on their lines when Enter with auto-indent is undone", function()
+  local w, p, player = editor("if a:\n    b = 1\n    c = 2\nd = 3\n")
+  local function state() return w.element(player, "mp_code").text .. "| " .. points_of(p) end
+  for _, l in ipairs({ 1, 2, 3, 4 }) do w.press(player, "breakpoint", l) end
+  local before = state()
+  for _, typed in ipairs({ "if a:\n\n    b = 1\n    c = 2\nd = 3\n", "if a:\n    b = 1\n\n    c = 2\nd = 3\n",
+      "if a:\n    b = 1\n    c = 2\n\nd = 3\n", "if a:\n    b = 1\n    c = \n2\nd = 3\n" }) do
+    w.type(player, typed)
+    local after = state()
+    assert(after:find("\n    \n", 1, true) or after:find("\n    2", 1, true), "auto-indent")
+    for _ = 1, 2 do
+      w.press(player, "undo")
+      eq(state(), before, typed)
+      w.press(player, "redo")
+      eq(state(), after, typed)
+    end
+    w.press(player, "undo")
+  end
+end)
+
+test("editor: undo and redo bring back the breakpoints of the text they show", function()
+  local w, p, player = editor("a = 1\nb = 2\n")
+  w.press(player, "breakpoint", 1)
+  w.type(player, "a = 1\nx = 5\ny = 6\nb = 2\n")
+  w.press(player, "breakpoint", 3) -- on a line that undo takes away
+  w.press(player, "undo")
+  eq(points_of(p), "1")
+  w.press(player, "redo")
+  eq(points_of(p), "1 3")
+  -- the same for a program that replaced the text
+  w.library.save(w.library.private(1), "one", "x = 1\ny = 2\n", "P1", 0)
+  w.require("script.gui").refresh_library(player)
+  w.pick(player, "one")
+  w.pick(player, "one") -- (the text was never run: it asks first)
+  eq(w.element(player, "mp_code").text .. points_of(p), "x = 1\ny = 2\n")
+  w.press(player, "breakpoint", 2)
+  w.press(player, "undo")
+  eq(points_of(p), "1 3")
+  w.press(player, "redo")
+  eq(points_of(p), "2")
+end)
+
+test("editor: undoing a paste onto the processor brings back the breakpoints", function()
+  for _, way in ipairs({ "settings", "blueprint" }) do
+    local w, p, one, e = editor("a = 1\nb = 2\n")
+    local two = w.player(2)
+    w.open(two, e)
+    w.press(one, "breakpoint", 2)
+    if way == "settings" then
+      local _, other = w.build({ source = "x = 1\n", player = 1 })
+      w.raise("on_entity_settings_pasted", { player_index = 1, source = other, destination = e })
+    else
+      w.raise("on_blueprint_settings_pasted", { player_index = 1, entity = e, tags = { macroprocessor_source = "x = 1\n" } })
+    end
+    eq(points_of(p), "", way)
+    for _, player in ipairs({ one, two }) do
+      eq(w.element(player, "mp_code").text, "x = 1\n", way)
+      w.press(player, "undo")
+      eq(w.element(player, "mp_code").text, "a = 1\nb = 2\n", way)
+      eq(points_of(p), "2", way)
+    end
+    -- nobody has it open: the breakpoints of the old program are gone
+    w.press(one, "close")
+    w.press(two, "close")
+    w.raise("on_blueprint_settings_pasted", { player_index = 1, entity = e, tags = { macroprocessor_source = "y = 1\n" } })
+    eq(points_of(p), "", way)
+  end
+end)
+
+test("editor: undoing a load goes back to the program that was loaded before", function()
+  local w, p, player = editor("a = 1\n")
+  local lib = w.library
+  lib.save(lib.private(1), "one", "x = 1\n", "P1", 0)
+  lib.save(lib.shared(1), "two", "x = 2\n", "P1", 0)
+  w.require("script.gui").refresh_library(player)
+  local function shown()
+    local name, shared = w.require("script.gui").library_current(player)
+    return w.element(player, "mp_code").text .. tostring(name) .. (shared and " shared" or "") .. " " .. tostring(p.lib_name)
+  end
+  w.press(player, "breakpoint", 1)
+  w.pick(player, "one")
+  w.pick(player, "two", true)
+  eq(shown(), "x = 2\ntwo shared two")
+  w.press(player, "undo")
+  eq(shown(), "x = 1\none one")
+  eq(p.lib_private, true)
+  w.press(player, "undo")
+  eq(shown(), "a = 1\nnil nil", "Save can't write this over a library program")
+  eq(p.breakpoints[1], true)
+  w.press(player, "redo")
+  eq(shown(), "x = 1\none one")
+  eq(p.breakpoints, nil)
+  -- a program that is gone by now isn't linked again
+  w.press(player, "redo")
+  lib.delete(lib.private(1), "one")
+  w.press(player, "undo")
+  eq(shown(), "x = 1\nnil nil")
+end)
+
+test("editor: undo works on the player's own editor, also after another player ran new code", function()
+  local w, p, one, e = editor("a = 1\n")
+  local two = w.player(2)
+  w.open(two, e)
+  local function text(player) return w.element(player, "mp_code").text end
+  w.type(one, "a = 2\n")
+  eq(w.press(two, "undo"), false)
+  w.press(one, "run")
+  eq(text(two), "a = 2\n")
+  w.press(two, "undo")
+  eq(text(two) .. text(one) .. p.source, "a = 1\na = 2\na = 2\n")
+  -- the text that undo brought back is kept when the editor closes
+  w.press(two, "close")
+  eq(p.draft, "a = 1\n")
+end)
+
 test("editor: two players in the same processor", function()
   local w, p, one, e = editor("a = 1\n")
   local two = w.player(2)

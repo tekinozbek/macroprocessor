@@ -9,13 +9,14 @@ local library = require("script.library")
 local V = require("script.values")
 local cost = require("script.cost")
 local text_util = require("script.text")
+local undo = require("script.undo")
 local M = {}
 
 local FRAME = "macroprocessor_editor"
 local GUTTER_WIDTH, GUTTER_TOP = 52, 4
 local DEBUG_WIDTH = 200 -- as wide as the Library sidebar (SIDEBAR_WIDTH)
 local LINE_HEIGHT, CHAR_WIDTH -- set below
-local icon_button, el_ -- defined below
+local icon_button, el_, record_undo -- defined below
 
 -- Found elements are remembered per player, so the refresh every few ticks doesn't
 -- walk the whole tree again. Only a lookup cache: not saved, and an invalid or
@@ -53,6 +54,7 @@ function M.close(player)
   storage.open_guis[player.index] = nil
   if storage.editor_prev then storage.editor_prev[player.index] = nil end
   if storage.editor_shown then storage.editor_shown[player.index] = nil end
+  if storage.editor_undo then storage.editor_undo[player.index] = nil end
   if storage.console_follow then storage.console_follow[player.index] = nil end
   if storage.pending_editor_scroll then storage.pending_editor_scroll[player.index] = nil end
 end
@@ -92,10 +94,17 @@ function M.open(player, unit, proc)
   pgap.style.horizontally_stretchable = true
   -- short notes from the Library (saved, loaded, ...) that fade after a few seconds
   local note = phead.add({ type = "label", name = "mp_note", caption = "" })
-  note.style.maximal_width = 440
+  note.style.maximal_width = 372
   note.style.minimal_width = 0
   note.style.horizontally_squashable = true
   note.style.right_margin = 8
+  for _, b in ipairs({ "undo", "redo" }) do
+    local btn = phead.add({ type = "sprite-button", name = "mp_" .. b, sprite = "macroprocessor-tool-" .. b,
+      style = "tool_button", tags = { mp_action = b }, tooltip = { "macroprocessor." .. b .. "-tooltip" } })
+    btn.style.size = 28
+    btn.style.padding = 2
+    btn.enabled = false
+  end
   local save = phead.add({ type = "button", name = "mp_lib_save", caption = { "macroprocessor.lib-save" },
     tags = { mp_action = "lib_save" }, tooltip = { "macroprocessor.lib-save-tooltip" } })
   save.style.minimal_width = 0
@@ -284,26 +293,42 @@ function M.toggle_breakpoint(player, line)
   M.redraw_gutter(player)
 end
 
--- Keep breakpoints on their lines through an edit that replaced `removed` with
--- `inserted` after byte `pre` of `old`: lines below move, deleted lines lose theirs.
-function M.shift_breakpoints(proc, old, pre, removed, inserted)
-  local bps = proc.breakpoints
-  if not (bps and next(bps)) then return false end
+-- What an edit that replaced `removed` with `inserted` after byte `pre` of `old` does to the lines:
+-- the first line it moves or deletes, how many lines it deletes there and how many it adds.
+local function line_move(old, pre, removed, inserted)
   local r = select(2, removed:gsub("\n", ""))
   local a = select(2, inserted:gsub("\n", ""))
-  if r == 0 and a == 0 then return false end
+  if r == 0 and a == 0 then return 1, 0, 0 end
   local start = select(2, old:sub(1, pre):gsub("\n", "")) + 1
   -- whole lines added or removed at the start of a line move that line too
   local at_start = pre == 0 or old:byte(pre) == 10
   local function whole(x) return x == "" or x:sub(-1) == "\n" end
-  local first = (at_start and whole(removed) and whole(inserted)) and start or start + 1
-  local moved = {}
+  return (at_start and whole(removed) and whole(inserted)) and start or start + 1, r, a
+end
+
+-- Keep breakpoints on their lines when `r` lines from line `first` on are replaced with `a` others:
+-- lines below move, deleted lines lose theirs. Returns whether any could have moved, and the list of
+-- lines that lost theirs (or nil).
+local function move_breakpoints(proc, first, r, a)
+  local bps = proc.breakpoints
+  if not (bps and next(bps)) or r == 0 and a == 0 then return false end
+  local moved, lost = {}, nil
   for l in pairs(bps) do
     if l < first then moved[l] = true
-    elseif l >= first + r then moved[l + a - r] = true end
+    elseif l >= first + r then moved[l + a - r] = true
+    else
+      lost = lost or {}
+      lost[#lost + 1] = l
+    end
   end
+  if lost then table.sort(lost) end
   proc.breakpoints = moved
-  return true
+  return true, lost
+end
+
+-- The same for an edit of the text (see line_move).
+function M.shift_breakpoints(proc, old, pre, removed, inserted)
+  return move_breakpoints(proc, line_move(old, pre, removed, inserted))
 end
 
 -- Mark line `line` (or none) in the gutter: "paused" or "error".
@@ -373,6 +398,17 @@ function M.refresh_buttons(player, proc)
   }
   for k, on in pairs(enabled) do
     local b = el_(player, "mp_" .. k)
+    if b and b.enabled ~= on then b.enabled = on end
+  end
+  M.refresh_undo_buttons(player)
+end
+
+-- Grey out Undo and Redo while there is nothing to undo or redo.
+function M.refresh_undo_buttons(player)
+  local h = storage.editor_undo and storage.editor_undo[player.index]
+  for _, k in ipairs({ "undo", "redo" }) do
+    local b = el_(player, "mp_" .. k)
+    local on = h ~= nil and #h[k] > 0
     if b and b.enabled ~= on then b.enabled = on end
   end
 end
@@ -749,40 +785,16 @@ end
 
 M.DEFAULT_INDENT = 4
 
--- How many bytes a and b share at the start. Halves the range and compares pieces: going
--- byte by byte took milliseconds per key press in a long program.
-local function common_prefix(a, b)
-  local lo, hi = 0, math.min(#a, #b) -- the first lo bytes are equal; hi is the most there can be
-  while lo < hi do
-    local mid = math.floor((lo + hi + 1) / 2)
-    if a:sub(lo + 1, mid) == b:sub(lo + 1, mid) then lo = mid else hi = mid - 1 end
-  end
-  return lo
-end
-
--- The same at the end, at most `limit` bytes.
-local function common_suffix(a, b, limit)
-  local lo, hi = 0, limit
-  while lo < hi do
-    local mid = math.floor((lo + hi + 1) / 2)
-    if a:sub(#a - mid + 1, #a - lo) == b:sub(#b - mid + 1, #b - lo) then lo = mid else hi = mid - 1 end
-  end
-  return lo
-end
-
 -- Returns new_text, caret (characters before the caret) or nil if no change.
 -- width: spaces per indentation level (default 4).
 function M.edit_assist(old, new, width)
   width = width or M.DEFAULT_INDENT
   local INDENT = string.rep(" ", width)
-  local pre = common_prefix(old, new)
-  local suf = common_suffix(old, new, math.min(#old, #new) - pre)
-  local inserted = new:sub(pre + 1, #new - suf)
-  local removed = old:sub(pre + 1, #old - suf)
+  local pre, removed, inserted = text_util.diff(old, new)
 
   if inserted:find("\t", 1, true) then
     local fixed = inserted:gsub("\t", INDENT)
-    return new:sub(1, pre) .. fixed .. new:sub(#new - suf + 1), pre + #fixed
+    return new:sub(1, pre) .. fixed .. new:sub(pre + #inserted + 1), pre + #fixed
   end
 
   if inserted == "\n" and removed == "" then
@@ -813,6 +825,22 @@ function M.edit_assist(old, new, width)
   return nil
 end
 
+-- Remember an edit for Undo. fields (see script/undo.lua), what the editor keeps in a step:
+--   lost     list of the lines that lost their breakpoint when the text last changed over this step,
+--            numbered as before that. They get it back when it changes back.
+--   lines    { first, removed, added }: how the edit moved the lines (see line_move), when auto-indent
+--            changed the text too, so that old and new don't show it
+--   whole    true when another program replaced the text: it lost all its breakpoints
+--   replaced true when the mod put the text there, not the player
+--   name, shared  with replaced: the library program that was loaded on the other side of the step
+function record_undo(player, old, new, fields)
+  storage.editor_undo = storage.editor_undo or {}
+  local h = storage.editor_undo[player.index] or undo.new()
+  storage.editor_undo[player.index] = h
+  undo.record(h, old, new, game.tick, fields)
+  M.refresh_undo_buttons(player)
+end
+
 function M.on_text_changed(player, element)
   storage.editor_prev = storage.editor_prev or {}
   local old = storage.editor_prev[player.index] or ""
@@ -829,17 +857,20 @@ function M.on_text_changed(player, element)
     local w = player.mod_settings["macroprocessor-indent-width"]
     text, caret = M.edit_assist(old, new, w and w.value or M.DEFAULT_INDENT)
   end
-  local pre = common_prefix(old, new)
-  local suf = common_suffix(old, new, math.min(#old, #new) - pre)
+  local pre, removed, inserted = text_util.diff(old, new)
   if text then
     element.text = text
     element.select(caret + 1, caret)
   else
-    caret = #new - suf -- the caret is after what was typed
+    caret = pre + #inserted -- the caret is after what was typed
   end
   storage.editor_prev[player.index] = element.text
   local proc = open_proc(player)
-  local moved = proc and M.shift_breakpoints(proc, old, pre, old:sub(pre + 1, #old - suf), new:sub(pre + 1, #new - suf))
+  local first, r, a = line_move(old, pre, removed, inserted)
+  local moved, lost
+  if proc then moved, lost = move_breakpoints(proc, first, r, a) end
+  local lines = text and r + a > 0 and { first, r, a } or nil
+  record_undo(player, old, element.text, { lost = lost, lines = lines })
   local gutter = el_(player, "mp_gutter")
   if gutter then
     M.fit_code(element, gutter, proc)
@@ -1144,12 +1175,15 @@ function M.arm_library_name(player, name)
   if f then set_tag(f, "armed", name) end
 end
 
--- keep_breakpoints: the breakpoints already belong to this text (another player ran it).
-function M.set_source_text(player, text, keep_breakpoints)
-  local code = el(player, "mp_code")
-  if not code then return end
-  local proc = open_proc(player)
-  if proc and code.text ~= text and not keep_breakpoints then proc.breakpoints = nil end -- another program: its lines differ
+local function all_breakpoints(proc)
+  local list = {}
+  for l in pairs(proc.breakpoints or {}) do list[#list + 1] = l end
+  table.sort(list)
+  return list
+end
+
+-- Show this text in the editor, with its line numbers and title.
+local function put_text(player, code, text, proc)
   code.text = text
   storage.editor_prev = storage.editor_prev or {}
   storage.editor_prev[player.index] = text
@@ -1159,6 +1193,68 @@ function M.set_source_text(player, text, keep_breakpoints)
     M.redraw_gutter(player)
   end
   M.refresh_title(player)
+end
+
+-- keep_breakpoints: the breakpoints already belong to this text (another player ran it).
+function M.set_source_text(player, text, keep_breakpoints)
+  local code = el(player, "mp_code")
+  if not code then return end
+  local proc = open_proc(player)
+  local old = code.text
+  if old ~= text then
+    local name, shared = M.library_current(player)
+    local step = { replaced = true, name = name, shared = shared }
+    if not keep_breakpoints then
+      step.whole = true
+      step.lost = proc and all_breakpoints(proc)
+      if proc then proc.breakpoints = nil end -- another program: its lines differ
+    end
+    record_undo(player, old, text, step)
+  end
+  put_text(player, code, text, proc)
+end
+
+-- Undo the last edit in this player's editor, or redo the last undone one. set_current(player,
+-- name, shared) links the editor to a library program: undoing a load goes back to the program
+-- that was loaded before, so that Save can't write the old text over the wrong one.
+function M.undo(player, redo, set_current)
+  local code, proc = el(player, "mp_code"), open_proc(player)
+  if not (code and proc) then return end
+  if code.text ~= (storage.editor_prev and storage.editor_prev[player.index]) then
+    M.on_text_changed(player, code) -- typed just now, and its event is still to come
+  end
+  local h = storage.editor_undo and storage.editor_undo[player.index]
+  if not h then return end
+  local old = code.text
+  local text, caret, step = undo.step(h, old, redo)
+  if not text then return M.refresh_undo_buttons(player) end
+  local back, _ = step.lost
+  if step.whole then
+    step.lost = all_breakpoints(proc)
+    proc.breakpoints = nil
+  else
+    local lines = step.lines or { line_move(old, step.at, step.old, step.new) }
+    local first, r, a = lines[1], lines[2], lines[3]
+    if not redo then r, a = a, r end
+    _, step.lost = move_breakpoints(proc, first, r, a)
+  end
+  if back and #back > 0 then
+    proc.breakpoints = proc.breakpoints or {}
+    for _, l in ipairs(back) do proc.breakpoints[l] = true end
+  end
+  put_text(player, code, text, proc)
+  if step.replaced then
+    local name, shared = M.library_current(player)
+    if step.name ~= name or (step.shared or false) ~= shared then
+      local there = step.name and library.get(shelf_of(player, step.shared), step.name)
+      set_current(player, there and step.name or nil, there and step.shared or false)
+    end
+    step.name, step.shared = name, shared
+  end
+  M.refresh_undo_buttons(player)
+  code.focus()
+  code.select(caret + 1, caret)
+  M.scroll_editor_to(player, select(2, text:sub(1, caret):gsub("\n", "")) + 1)
 end
 
 M.FRAME = FRAME

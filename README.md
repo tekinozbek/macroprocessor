@@ -49,7 +49,8 @@ while True:
   Macroprocessor signals of the same names on the input. Pause freezes the program, its outputs and
   its timers. Run continues it.
 - The editor has line numbers, marks the line a paused or failed program is on, and has
-  auto-indent, a console, a Step button, breakpoints and a Debug pane with the signals and variables.
+  auto-indent, undo and redo, a console, a Step button, breakpoints and a Debug pane with the
+  signals and variables.
   The console shows `print()` output. Its command line runs one line of code with the current
   inputs. `help()` and `help(name)` explain every builtin.
 - Each processor runs a fixed number of steps per tick (a map setting), so one processor can't

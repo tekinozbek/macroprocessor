@@ -5606,7 +5606,7 @@ end
 
 local MOD_FILES = { "control.lua", "data.lua", "settings.lua" }
 for _, name in ipairs({ "builtins", "compiler", "cost", "gui", "help", "int32", "lexer", "library", "parser",
-    "signals", "text", "values", "vm" }) do MOD_FILES[#MOD_FILES + 1] = "script/" .. name .. ".lua" end
+    "signals", "text", "undo", "values", "vm" }) do MOD_FILES[#MOD_FILES + 1] = "script/" .. name .. ".lua" end
 for _, name in ipairs({ "entity", "graphics", "gui", "item", "model", "recipe", "signals", "technology" }) do
   MOD_FILES[#MOD_FILES + 1] = "prototypes/" .. name .. ".lua"
 end
@@ -5631,7 +5631,7 @@ test("locale: every key the mod uses exists, and none takes a parameter it isn't
   for _, b in ipairs({ "run", "pause", "step", "stop", "reset" }) do
     assert(mp[b] and mp[b .. "-tooltip"], "macroprocessor." .. b .. "(-tooltip)")
   end
-  for _, b in ipairs({ "scroll-to-end-tooltip", "clear-console-tooltip" }) do assert(mp[b], b) end
+  for _, b in ipairs({ "scroll-to-end-tooltip", "clear-console-tooltip", "undo-tooltip", "redo-tooltip" }) do assert(mp[b], b) end
   -- parameters are numbered from 1 without gaps
   for section, keys in pairs(loc) do
     for k, v in pairs(keys) do
@@ -5791,6 +5791,61 @@ test("editor: a long Library note or program name can't widen the centre column"
     eq(note.caption, "")
     eq(note.tooltip, "")
   end)
+end)
+
+test("undo: any row of edits can be taken back and redone, step by step", function()
+  local undo = require("script.undo")
+  local rng = 7
+  local function rand(n) rng = (rng * 1103515245 + 12345) % 2147483648 return math.floor(rng / 65536) % n + 1 end
+  local bits = { "a", "b", " ", "\n", "    ", "\195\169", "\195\168", "aa", "x = 1\n" }
+  for _ = 1, 200 do
+    local h, text, seen, tick = undo.new(), "a b\n", { ["a b\n"] = true }, 0
+    for _ = 1, 40 do
+      local at = rand(#text + 1) - 1
+      local cut = math.min(#text - at, rand(3) - 1)
+      local new = text:sub(1, at) .. (rand(3) > 1 and bits[rand(#bits)] or "") .. text:sub(at + cut + 1)
+      tick = tick + rand(200)
+      undo.record(h, text, new, tick)
+      text = new
+      seen[text] = true
+      if rand(6) == 1 then -- back and forth in between
+        local back = undo.step(h, text)
+        if back then eq(undo.step(h, back, true), text) end
+      end
+    end
+    local last, n = text, #h.undo
+    for _ = 1, n do
+      text = undo.step(h, text)
+      assert(seen[text], "a text that was there before")
+    end
+    eq(text, "a b\n")
+    eq(undo.step(h, text), nil)
+    for _ = 1, n do text = undo.step(h, text, true) end
+    eq(text, last)
+    eq(undo.step(h, text, true), nil)
+  end
+end)
+
+test("undo: the history has a limit, and the newest step always stays", function()
+  local undo = require("script.undo")
+  local h, text = undo.new(), ""
+  for i = 1, undo.MAX_STEPS + 50 do
+    local new = text .. i .. "\n"
+    undo.record(h, text, new, i)
+    text = new
+  end
+  eq(#h.undo, undo.MAX_STEPS)
+  local big = string.rep("x", undo.MAX_SIZE + 1)
+  undo.record(h, text, big, 0)
+  eq(#h.undo, 1)
+  eq((undo.step(h, big)), text)
+  -- a new edit drops what could be redone, and its size
+  undo.record(h, text, text .. "y", 0)
+  eq(#h.redo, 0)
+  eq(h.size, 1)
+  -- a text that changed behind its back: nothing is undone
+  eq(undo.step(h, "other"), nil)
+  eq(#h.undo, 0)
 end)
 
 test("editor: setting another text shows it and clears the breakpoints (paste)", function()
