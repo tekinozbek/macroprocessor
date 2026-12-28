@@ -19,6 +19,8 @@
     - A library program can be imported when a parameter or variable in one of its functions has the
       name of one of your program's functions. Before, this was a compile error, such as "'low' can't
       be used as a parameter name".
+    - A library program that uses unhook() or quality_of() before it sets its own variable of that name
+      now gets the builtin, as in other programs. Before, it stopped with an error.
 ---------------------------------------------------------------------------------------------------
 Version: 1.3.2
 Date: 2026-12-27

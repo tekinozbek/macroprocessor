@@ -1112,9 +1112,11 @@ run_inner = function(vm, host, budget)
       pc = pc + 1
     elseif op == "LOAD_G" then
       local v = vars[ins[2]]
-      if v == nil and M.SOFT_BUILTINS[vm.var_names[ins[2]]] then
-        -- a program's own global called unhook hides the builtin only once it is assigned
-        v = { t = "func", builtin = vm.var_names[ins[2]] }
+      if v == nil then
+        -- a program's own global called unhook hides the builtin only once it is assigned (that of a
+        -- library program m is called "m.unhook" here)
+        local name = vm.var_names[ins[2]]:match("[^.]+$")
+        if M.SOFT_BUILTINS[name] then v = { t = "func", builtin = name } end
       end
       if v == nil then
         err_out("name '" .. vm.var_names[ins[2]] .. "' is not defined yet")

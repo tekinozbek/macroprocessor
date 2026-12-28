@@ -36,6 +36,14 @@ return {
           .. " on_empty on_nonempty unhook quality_of ref breakpoint random ANY_SIGNAL EVERY_SIGNAL")
       end,
     },
+    {
+      changelog = "uses unhook() or quality_of() before it sets its own variable of that name",
+      -- stopped at a library's own unhook or quality_of that had no value yet, and now it doesn't
+      programs = function(kind, _, before, now)
+        return kind == RESULT and before:find("^error\n") and now:find("^halted\n")
+          and (before:find("\n[%w_.]+%.unhook=%-") or before:find("\n[%w_.]+%.quality_of=%-"))
+      end,
+    },
   },
   ["v1.3.1"] = {
     {

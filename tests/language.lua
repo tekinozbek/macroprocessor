@@ -1730,6 +1730,28 @@ test("results: a library's parameters and local variables can be called like the
   end
 end)
 
+-- (up to 1.3.2 a library stopped with "name 'm.unhook' is not defined yet", see tests/approved.lua)
+test("results: unhook and quality_of are the builtins until they are assigned, in a library too", function()
+  local lib = "a = [unhook(), quality_of('A'), unhook, [quality_of][0]('B')]\ndef f(): return [unhook, quality_of]\nb = f()\n"
+    .. "unhook = 5\nquality_of = lambda s: 'mine'\nc = [unhook, quality_of('A'), f()[0]]\n"
+  local before = "[None, 'normal', <built-in function unhook>, 'normal'] [<built-in function unhook>, <built-in function quality_of>]"
+  local want = "[0] " .. before .. " [5, 'mine', 5]\n"
+  local modules = { m = lib, ["shared.m"] = lib, mid = "import m\nfrom m import a, b, c\n" }
+  local function said(src) return play(src, nil, function(name) return modules[name] end) end
+  eq(said(lib .. "print(a, b, c)\n"), want, "one program:")
+  for _, src in ipairs({ "import m\nprint(m.a, m.b, m.c)\n", "import m as z\nprint(z.a, z.b, z.c)\n",
+      "from m import a, b, c\nprint(a, b, c)\n", "import shared.m\nprint(shared.m.a, shared.m.b, shared.m.c)\n",
+      "from shared import m\nprint(m.a, m.b, m.c)\n", "import mid\nprint(mid.a, mid.b, mid.c)\n",
+      "import m\ndef unhook(): return 1\nquality_of = 2\nprint(m.a, m.b, m.c)\n" }) do
+    eq(said(src), want, src)
+  end
+  -- the variable is the library's own
+  eq(said("from m import unhook as u\nimport m\nprint(u, m.unhook, unhook())\n"), "[0] 5 5 None\n")
+  -- other names are still an error
+  modules.k = "print(k)\nk = 1\n"
+  eq(said("import k\n"), "[0] error: line 1 of k: name 'k.k' is not defined yet\n")
+end)
+
 test("errors: a parameter or variable called like a function, and the names in errors", function()
   -- within one program it is still an error, in the same place
   for src, want in pairs({

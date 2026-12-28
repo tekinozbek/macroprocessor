@@ -541,7 +541,7 @@ on_change(input.red, print)         # log every change on the red wire
 - **Names.** A program can still use `unhook`, `wait_lte`, `wait_gte` and the `on_*` names for its own
   variables, functions and parameters (programs written before these existed keep working). Its own
   name then hides the builtin: a `def`, a parameter or a local hides it everywhere it is visible. A global variable
-  called `unhook` hides it only once it has been assigned, but one called `on_gt` (say) hides
+  called `unhook` hides it only once it has been assigned (in a library program too), but one called `on_gt` (say) hides
   `on_gt()` in the whole program, since the wait and `on_*` calls are compiled specially. A library
   program called `wait_lte`, `wait_gte`, `on_lte` or `on_gte` can still be imported, and hides the
   builtin in the program that imports it. A program's own name never hides the builtin in the library
