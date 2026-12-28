@@ -1,4 +1,6 @@
 ---------------------------------------------------------------------------------------------------
+Version: 1.3.3
+Date: 2026-12-28
   Features:
     - New waits and event handlers for "or equal": wait_lte(sig, x) and on_lte(sig, x, f) for <=, and
       wait_gte(sig, x) and on_gte(sig, x, f) for >=. They work like wait_lt, wait_gt, on_lt and on_gt.
