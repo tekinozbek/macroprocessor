@@ -170,6 +170,8 @@ once a tick, before the program runs. See Cost below.
   timeout=n      give up after n ticks and return None (0: check once)
   wire=input     or input.red / input.green; a last argument works too:
                  wait_gt("A", 5, input.red)
+                 Without it, a wait sees both wires added together.
+                 wait_power and wait_until take no wire.
   ref()s         a ref(input.red.A) is a signal, a ref(input.red) a wire:
                  wait_gt(s, 5), wait_change(w), see help(ref)
 
@@ -246,6 +248,16 @@ program keeps doing its own work:
   on_empty(f)              the wire empties        f()
   on_nonempty(f)           a signal arrives        f([(sig, v), ...])
   unhook(h)                remove one handler (unhook() removes all)
+
+## Options
+  wire=input     or input.red / input.green. Without it, a handler sees both
+                 wires added together. These two do the same:
+                 on_nonempty(f, wire=input.red)
+                 on_nonempty(input.red, f)
+                 With a signal and a value: on_gt("A", 25, input.red, f)
+  ref()s         a ref(input.red.A) is a signal, a ref(input.red) a wire:
+                 on_gt(s, 25, f), on_change(w, f), see help(ref)
+on_power takes no wire. A signal like input.red.A picks its wire itself.
 
 A handler without parameters is called with none. With one extra
 parameter it also gets its own handle, so it can remove itself:

@@ -1390,6 +1390,33 @@ test("help: the or-equal waits and handlers have the topics of the others", func
   end
 end)
 
+test("help: every on_* handler's help explains wire=, and what it says is true", function()
+  local help = require("script.help")
+  for _, name in ipairs({ "on_change", "on_signal", "on_lt", "on_gt", "on_lte", "on_gte", "on_eq", "on_neq", "on_any",
+      "on_power", "on_empty", "on_nonempty" }) do
+    assert(help.get(name):find("wire=input", 1, true), name)
+  end
+  -- the same handler, with the wire written in each way (A is 20 on red and 10 on green)
+  local inputs = { red = { ["virtual:signal-A"] = 20 }, green = { ["virtual:signal-A"] = 10 } }
+  local function said(call)
+    return lines(run("s = ref(input.red.A)\nw = ref(input.red)\n" .. call .. "\nwait(3)\nhalt()", { inputs = inputs }))
+  end
+  for _, call in ipairs({ "on_nonempty(print, wire=input.red)", "on_nonempty(input.red, print)", "on_nonempty(w, print)" }) do
+    eq(said(call), "[('signal-A', 20)]", call)
+  end
+  eq(said("on_nonempty(print)"), "[('signal-A', 30)]")
+  for _, call in ipairs({ "on_gt('A', 15, input.red, print)", "on_gt('A', 15, print, wire=input.red)",
+      "on_gt(input.red.A, 15, print)", "on_gt(s, 15, print)" }) do
+    eq(said(call), "signal-A 20", call)
+  end
+  eq(said("on_gt('A', 25, print)"), "signal-A 30")
+  eq(said("on_gt('A', 25, input.red, print)"), "")
+  assert(compile_err("on_power(input.red, print)"):find("takes no"))
+  assert(compile_err("on_power(print, wire=input.red)"):find("takes no wire"))
+  assert(compile_err("wait_power(input.red)"):find("takes no"))
+  assert(compile_err("wait_until(print, wire=input.red)"):find("unexpected keyword"))
+end)
+
 test("waits: an error while checking a wait stops the program", function()
   -- an error raised while checking a wait stops the program with its message
   local prog = assert(compiler.compile("x = 1\nwait_change()", resolve))

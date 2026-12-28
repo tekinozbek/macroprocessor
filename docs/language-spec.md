@@ -472,6 +472,7 @@ on_change(input.red, print)         # log every change on the red wire
   `"signal-A"` both work, but to compare `sig` with a name, use the long one: `sig == "signal-A"`.
 - **The wire** is picked as in the waits: `wire=`, a signal such as `input.red.A` or a `ref()`, or
   `input`, `input.red` or `input.green` just before the handler (`on_change(input.red, f)`).
+  The default is `input` (red + green). `on_power` takes no wire, and neither does `wait_power`.
   `ANY_SIGNAL` and `EVERY_SIGNAL` work as in the waits. `on_gt(EVERY_SIGNAL, 0, f)` calls
   `f(signals)` with the whole wire, like `wait_gt(EVERY_SIGNAL, 0)` returns it.
 - **The handle.** `on_*()` returns a handle (an int). `unhook(h)` removes that handler and returns

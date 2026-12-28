@@ -303,6 +303,18 @@ def press():
 on_neq("A", 0, press)
 ```
 
+### Watch one wire
+
+Handlers look at red + green, like the waits. To watch one wire, use `wire=`, or put the wire just
+before the function. These two lines do the same:
+
+```python
+on_nonempty(print, wire=input.red)
+on_nonempty(input.red, print)
+```
+
+For one signal, you can also write `on_gt(input.red.A, 90, print)`. Only `on_power` takes no wire.
+
 ### When a handler is called
 
 A handler for a condition is called once, when the condition becomes true. It is called again only
