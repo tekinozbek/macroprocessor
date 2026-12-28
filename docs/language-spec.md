@@ -29,10 +29,11 @@ mod setting says so. The program's own lines say when it started, paused, resume
 (ran off the end or called `halt()`) or failed. Help text fits in 80 columns, and the editor is wide
 enough to show 80 columns of code. The console is as tall as the program editor.
 
-The console follows new lines while the follow button (the arrow at the right end of the command
-line, below the console) shows pressed, which it does when the editor opens. Click it to stop
-following so you can scroll back, and click it again to follow. Factorio doesn't report the scroll
-position or scroll events, so following can't turn itself off when you scroll.
+The console scrolls to the end when something new is printed. If you scroll up, it stays there until
+then. This is on while the follow button (the arrow at the right end of the command line, below the
+console) shows pressed, which it does when the editor opens. If the program prints often, click the
+button to turn it off, so you can read older lines. Click it again to go back to the end and follow
+new lines. Factorio doesn't tell the mod when you scroll, so this can't turn itself off.
 
 ## 1. Values
 

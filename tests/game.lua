@@ -523,6 +523,144 @@ test("editor: the console works on the live inputs, and never on the program", f
   eq(var(p, "x"), 1)
 end)
 
+-- An open editor that notes the ticks in which its console scrolls to the end. quiet() lets the
+-- waiting scrolls run and forgets them; scrolls(n) runs n ticks and gives the ticks, counted from now.
+local function console(src)
+  local w, p, player, e = editor(src)
+  local at = {}
+  local c = { w = w, p = p, player = player, e = e, storage = w.storage }
+  function c.watch()
+    rawset(w.element(player, "mp_log"), "scroll_to_bottom", function() at[#at + 1] = w.game.tick end)
+  end
+  function c.scrolls(n, each)
+    local from = w.game.tick
+    for i = #at, 1, -1 do at[i] = nil end
+    w.tick(n, each)
+    local out = {}
+    for i, tick in ipairs(at) do out[i] = tick - from end
+    return table.concat(out, " ")
+  end
+  function c.quiet() -- ends just after a redraw (every 10 ticks)
+    w.tick(20 - w.game.tick % 10)
+  end
+  function c.refresh() w.require("script.gui").refresh(player, p) end
+  c.watch()
+  return c
+end
+local IDLE = "while True:\n    wait()\n"
+
+test("console: scrolls when something new is printed, and not on other redraws", function()
+  local c = console("while True:\n    wait_gt('A', 0)\n    print('hi')\n    wait_lt('A', 1)\n")
+  local a = c.w.constant()
+  c.w.wire(a, "red", c.e, "input_red")
+  c.quiet()
+  eq(c.scrolls(100), "", "nothing new")
+  eq(c.storage.pending_scroll[1], nil)
+  eq(c.storage.pending_scroll_again[1], nil)
+  c.w.set(a, { { "virtual", "signal-A", 1 } })
+  eq(c.scrolls(60), "11 16", "the redraw in tick 10 finds the new line: one scroll and one more")
+  has(c.w.log(c.p), "hi")
+  -- a line typed in the console redraws at once
+  c.quiet()
+  c.w.enter(c.player, "mp_console_input", "1 + 1")
+  eq(c.scrolls(60), "1 6")
+end)
+
+test("console: a program that prints all the time doesn't hold up the scroll", function()
+  local c = console("while True:\n    print('x')\n    wait()\n")
+  c.quiet()
+  eq(c.scrolls(30), "1 6 11 16 21 26")
+  -- even if new lines are drawn in every tick, just before the scrolls run
+  eq(c.scrolls(9, c.refresh), "1 3 5 7 9")
+end)
+
+test("console: opening the editor scrolls to the end", function()
+  local c = console(IDLE)
+  c.quiet()
+  c.w.open(c.player, c.e)
+  c.watch()
+  eq(c.scrolls(60), "1 6")
+  -- closing it drops a scroll that is waiting
+  c.w.open(c.player, c.e)
+  c.w.press(c.player, "close")
+  eq(c.storage.pending_scroll[1], nil)
+  eq(c.storage.pending_scroll_again[1], nil)
+end)
+
+test("console: the follow button", function()
+  local c = console(IDLE)
+  c.quiet()
+  c.w.press(c.player, "scroll_end")
+  eq(c.w.element(c.player, "mp_scroll_end").toggled, false)
+  c.w.enter(c.player, "mp_console_input", "1")
+  eq(c.scrolls(60), "", "off: new lines don't scroll")
+  c.w.press(c.player, "scroll_end")
+  eq(c.w.element(c.player, "mp_scroll_end").toggled, true)
+  eq(c.scrolls(60), "1 6", "on: to the end")
+  -- turning it off drops both the first and the second scroll
+  c.w.enter(c.player, "mp_console_input", "2")
+  c.w.press(c.player, "scroll_end")
+  eq(c.scrolls(60), "")
+  c.w.press(c.player, "scroll_end")
+  eq(c.scrolls(3), "1")
+  c.w.press(c.player, "scroll_end")
+  eq(c.scrolls(60), "")
+end)
+
+test("console: a new line scrolls when the log is full", function()
+  local c = console("for i in range(300): print(i)\n" .. IDLE)
+  c.w.tick(100)
+  c.quiet()
+  local n = #c.p.vm.log
+  eq(n, c.w.require("script.vm").LOG_LINES)
+  eq(c.scrolls(40), "")
+  c.w.enter(c.player, "mp_console_input", "print('new')")
+  eq(#c.p.vm.log, n)
+  eq(c.scrolls(60), "1 6")
+end)
+
+test("console: text added to the last line scrolls, an empty print doesn't", function()
+  local c = console("print('a', end='')\nwait_gt('A', 0)\nprint('b', end='')\nwait_gt('A', 1)\nprint('', end='')\n" .. IDLE)
+  local a = c.w.constant()
+  c.w.wire(a, "red", c.e, "input_red")
+  c.quiet()
+  local n = #c.p.vm.log
+  c.w.set(a, { { "virtual", "signal-A", 1 } })
+  eq(c.scrolls(60), "11 16")
+  has(c.w.log(c.p), "ab")
+  eq(#c.p.vm.log, n)
+  local edits = c.p.vm.log.edits
+  c.w.set(a, { { "virtual", "signal-A", 2 } })
+  eq(c.scrolls(60), "")
+  assert(c.p.vm.log.edits > edits)
+end)
+
+test("console: a clear scrolls to the end, other time stamps don't", function()
+  local c = console("print('a')\n" .. IDLE)
+  c.quiet()
+  local box = c.w.element(c.player, "mp_log_text")
+  local text, height = box.text, box.style.height
+  c.player.mod_settings["macroprocessor-console-time"] = { value = "ticks" }
+  eq(c.scrolls(60), "")
+  assert(box.text ~= text, "the time stamps changed")
+  eq(box.style.height, height, "as tall as before, so the view stays in place")
+  c.w.press(c.player, "clear_console")
+  eq(box.text, "")
+  eq(c.scrolls(60), "1 6")
+end)
+
+test("console: a scroll waiting in a save from 1.3.2 or older still runs", function()
+  local c = console(IDLE)
+  c.quiet()
+  c.storage.pending_scroll = { [1] = c.w.game.tick + 1 } -- (all that those versions keep)
+  c.storage.pending_scroll_again = nil
+  eq(c.scrolls(60), "1")
+  c.storage.pending_scroll = { [1] = c.w.game.tick + 1 }
+  c.storage.pending_scroll_again = nil
+  c.w.enter(c.player, "mp_console_input", "1")
+  eq(c.scrolls(60), "1 6", "with a new line on top")
+end)
+
 -- The library, in the editor -----------------------------------------------------------------------------
 
 test("library: save under a new name, load, rename, share and delete", function()

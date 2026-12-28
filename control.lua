@@ -737,7 +737,8 @@ local function on_player_removed(event)
     if proc.import_owner == i then proc.import_owner = nil end
     if proc.lib_private and proc.lib_owner == i then proc.lib_name, proc.lib_private, proc.lib_owner = nil, nil, nil end
   end
-  for _, key in ipairs({ "editor_prev", "editor_shown", "editor_undo", "console_follow", "pending_scroll", "pending_editor_scroll" }) do
+  for _, key in ipairs({ "editor_prev", "editor_shown", "editor_undo", "console_follow", "pending_scroll",
+      "pending_scroll_again", "pending_editor_scroll" }) do
     if storage[key] then storage[key][i] = nil end
   end
 end

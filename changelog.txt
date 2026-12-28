@@ -13,6 +13,8 @@
     - The help for the on_*() handlers, such as help(on_nonempty), now explains wire=. The help for the
       waits now says that they look at both wires added together if you don't give a wire.
     - help(min) and help(max) now show how to find the signal with the smallest or largest value.
+    - The console now scrolls to the end only when something new is printed. If you scroll up, it stays
+      there until then. Before, it went back to the end all the time while the follow button was on.
   Bugfixes:
     - A program's own function or variable called on_gt, ref, unhook, quality_of, random or another
       name that programs may use for their own things no longer replaces the builtin in the library

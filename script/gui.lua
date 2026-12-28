@@ -57,6 +57,7 @@ function M.close(player)
   if storage.editor_undo then storage.editor_undo[player.index] = nil end
   if storage.console_follow then storage.console_follow[player.index] = nil end
   if storage.pending_editor_scroll then storage.pending_editor_scroll[player.index] = nil end
+  M.drop_scroll(player)
 end
 
 function M.open(player, unit, proc)
@@ -493,9 +494,6 @@ function M.refresh(player, proc)
   M.render_debug(player, find(frame, "mp_debug"), proc)
   local btn = find(frame, "mp_scroll_end")
   if btn then btn.toggled = M.following(player) end
-  -- while following, keep pinning the view to the bottom; a single scroll can
-  -- land short if the pane hadn't finished laying out new rows
-  if M.following(player) then M.request_scroll(player) end
 end
 
 ---------------------------------------------------------------------------
@@ -681,6 +679,8 @@ end
 
 -- Shows the log in the console's text box. The box is sized to its text, so setting the text
 -- doesn't move the pane's scroll position. Selected text is lost when new lines arrive.
+-- While following, it scrolls to the end only when there is something new, so a player who has
+-- scrolled up stays there until then.
 local LOG_INNER_W, LOG_INNER_H = VIEW_W - 8 - SCROLLBAR, VIEW_H - 8 - SCROLLBAR -- macroprocessor_log_pane
 function M.render_console(player, pane, lines)
   local box = pane.mp_log_text
@@ -690,7 +690,6 @@ function M.render_console(player, pane, lines)
   local mode = M.time_mode(player)
   if t.seq == seq and t.clears == clears and t.n == #lines and (t.edits or 0) == edits
     and t.time == mode then return end
-  local grew = t.seq == nil or t.clears ~= clears or seq ~= t.seq
   local out, longest = {}, 0
   for i = 1, #lines do
     local text = vm_mod.show_line(lines[i], mode)
@@ -698,11 +697,16 @@ function M.render_console(player, pane, lines)
     out[i] = text
     if #text > longest then longest = #text end
   end
-  box.text = table.concat(out, "\n")
+  local text = table.concat(out, "\n")
+  -- New: lines were added (seq also counts when the log is full and old lines drop off), the console
+  -- was cleared, or print(end="") added text to the last line. Not new: the same lines with other
+  -- time stamps. They are as tall as before, so the view stays where it is.
+  local new = t.seq ~= seq or t.clears ~= clears or ((t.edits or 0) ~= edits and box.text ~= text)
+  box.text = text
   box.style.width = math.max(LOG_INNER_W, math.ceil(longest * CHAR_WIDTH) + PAD_H)
   box.style.height = math.max(LOG_INNER_H, #lines * LINE_HEIGHT + PAD_V)
   box.tags = { seq = seq, clears = clears, n = #lines, edits = edits, time = mode }
-  if grew and #lines > 0 and M.following(player) then M.request_scroll(player) end
+  if new and M.following(player) then M.request_scroll(player) end
 end
 
 -- How this player's console shows time stamps (the console-time setting).
@@ -711,9 +715,9 @@ function M.time_mode(player)
   return s and s.value or "game-time"
 end
 
--- Following = keep jumping to the newest line. On when the editor opens; the
--- Scroll to end button toggles it. (Factorio can't report scrolling, so the mod
--- can't switch it off by itself when you scroll up.)
+-- Following = scroll to the end when something new is printed. On when the editor
+-- opens; the follow button toggles it. (Factorio can't report scrolling, so the
+-- mod can't switch it off by itself when you scroll up.)
 function M.following(player)
   return storage.console_follow and storage.console_follow[player.index] or false
 end
@@ -724,14 +728,39 @@ function M.set_following(player, on)
   local frame = M.get_frame(player)
   local btn = frame and find(frame, "mp_scroll_end")
   if btn then btn.toggled = on and true or false end
-  if on then M.request_scroll(player) end
+  if on then M.request_scroll(player) else M.drop_scroll(player) end
 end
 
--- "Scroll to end": scroll_to_bottom() right after the text changes uses the old
--- layout and lands short, so it runs on the next tick instead (see run_pending_scrolls).
+-- Scroll the console to the end. scroll_to_bottom() right after the text changes uses the
+-- old layout and lands short, so it runs on the next tick (see run_pending_scrolls). The new
+-- lines may not be laid out by then either, so it runs once more SCROLL_AGAIN ticks later.
+-- A new request never delays a scroll that is already waiting, only the second one.
+-- pending_scroll holds the tick of the first scroll and pending_scroll_again of the second.
+-- Saves from 1.3.2 and older only have pending_scroll.
+local SCROLL_AGAIN = 5
 function M.request_scroll(player)
+  local i, at = player.index, game.tick + 1
   storage.pending_scroll = storage.pending_scroll or {}
-  storage.pending_scroll[player.index] = game.tick + 1
+  storage.pending_scroll[i] = math.min(storage.pending_scroll[i] or at, at)
+  storage.pending_scroll_again = storage.pending_scroll_again or {}
+  storage.pending_scroll_again[i] = at + SCROLL_AGAIN
+end
+
+function M.drop_scroll(player)
+  if storage.pending_scroll then storage.pending_scroll[player.index] = nil end
+  if storage.pending_scroll_again then storage.pending_scroll_again[player.index] = nil end
+end
+
+local function scroll_consoles(pending, tick)
+  for index, at in pairs(pending or {}) do
+    if tick >= at then
+      pending[index] = nil
+      local player = game.get_player(index)
+      local frame = player and M.get_frame(player)
+      local log = frame and find(frame, "mp_log")
+      if log then log.scroll_to_bottom() end
+    end
+  end
 end
 
 function M.run_pending_scrolls(tick)
@@ -748,17 +777,8 @@ function M.run_pending_scrolls(tick)
       end
     end
   end
-  local pending = storage.pending_scroll
-  if not (pending and next(pending)) then return end
-  for index, at in pairs(pending) do
-    if tick >= at then
-      pending[index] = nil
-      local player = game.get_player(index)
-      local frame = player and M.get_frame(player)
-      local log = frame and find(frame, "mp_log")
-      if log then log.scroll_to_bottom() end
-    end
-  end
+  scroll_consoles(storage.pending_scroll, tick)
+  scroll_consoles(storage.pending_scroll_again, tick)
 end
 
 function M.source_text(player)
