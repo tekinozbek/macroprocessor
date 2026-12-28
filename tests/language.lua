@@ -1693,6 +1693,74 @@ test("results: a library keeps its own names, and the builtins, when the program
   check("import dels\nunhook = 7\ndels.f()\n", "compile error: 1:1: in dels, line 2:9: name 'unhook' is never assigned\n")
 end)
 
+-- What a library calls the parameters and variables in its functions has nothing to do with the program's
+-- functions. Up to 1.3.2, such a library didn't compile.
+test("results: a library's parameters and local variables can be called like the program's functions", function()
+  -- each prints or returns something that shows which low it used (the program's low() gives 'program')
+  local libs = {
+    { "def f(low): return low\n", "f(4)", "4" },
+    { "def f(low): return low\n", "f(low=4)", "4" },
+    { "def f(a, low=3): return a + low\n", "[f(1), f(1, 1), f(1, low=2), [g(5) for g in [f]]]", "[4, 2, 3, [8]]" },
+    { "def f(low): return low(4)\n", "f(lambda x: x * 2)", "8" },
+    { "def f(xs): return sorted(xs, key=lambda low: -low)\n", "f([1, 3, 2])", "[3, 2, 1]" },
+    { "g = lambda low: low + 1\ndef f(a, g=lambda low: low * 2): return [g(a), (lambda: a)()]\n", "[f(3), m.g(1)]", "[[6, 3], 2]" },
+    { "def f():\n    low = 1\n    low += 2\n    return [low, (lambda: low)(), (lambda x: low + x)(1)]\n", "f()", "[3, 3, 4]" },
+    { "def f():\n    low = lambda: 5\n    return low()\n", "f()", "5" },
+    { "def f():\n    t = 0\n    for low in range(4): t += low\n    return [t, low]\n", "f()", "[6, 3]" },
+    { "def f(): return [[low for low in 'ab'], {low: 1 for low in 'c'}, {low for low in [2]}, low]\n", "f()", "[['a', 'b'], {'c': 1}, {2}, 2]" },
+    { "def f():\n    a, low = 1, 2\n    [low, (b, c)] = [low + 1, (4, 5)]\n    for i, low in [(low, 9)]: pass\n    return [a, i, low, b, c]\n", "f()", "[1, 3, 9, 4, 5]" },
+    { "def f():\n    low = [1, 2]\n    low[0] = 7\n    del low[1]\n    x = low\n    del low\n    low = 'new'\n    return [x, low]\n", "f()", "[[7], 'new']" },
+    { "x = (lambda low: [low for low in low])('ab')\ndef f(a=[low for low in 'cd']): return a + x\n", "f()", "['c', 'd', 'a', 'b']" },
+    { "def low(): return 'library'\ndef f(low): return low\ndef g(): return low()\n", "[f(1), m.g(), m.low()]", "[1, 'library', 'library']" },
+    { "low = 6\ndef f():\n    global low\n    low += 1\n    return low\n", "[f(), m.low]", "[7, 7]" },
+  }
+  local mains = { "import m\nDEF", "DEFimport m\n", "import m as z\nimport m\nDEF", "import mid\nDEFimport m\n",
+    "from shared import m\nDEF", "import m\nimport other\nDEF" }
+  for _, c in ipairs(libs) do
+    local src, call, want = c[1], c[2], c[3]
+    for _, main in ipairs(mains) do
+      for _, def in ipairs({ "def low(a=0): return 'program'\n", "low = 'program'\n", "from other import v as low\n" }) do
+        local modules = { m = src, ["shared.m"] = src, mid = "from m import f\nimport other\ndef low(): return 0\ndef h(low): return low\n",
+          other = "v = 'program'\ndef low(): return 'other'\ndef k(low): return low\n" }
+        local program = main:gsub("DEF", def) .. "from " .. (main:find("shared") and "shared.m" or "m") .. " import f\n"
+          .. "print(" .. call .. ")\nprint(low" .. (def:find("^def") and "()" or "") .. ")\n"
+        eq(play(program, nil, function(name) return modules[name] end), "[0] " .. want .. "\n[0] program\n", program .. "with m:\n" .. src)
+      end
+    end
+  end
+end)
+
+test("errors: a parameter or variable called like a function, and the names in errors", function()
+  -- within one program it is still an error, in the same place
+  for src, want in pairs({
+    ["def low(): pass\n\ndef f(a, low): pass\n"] = "3:10: 'low' can't be used as a parameter name",
+    ["def low(): pass\nx = lambda low: 1\n"] = "2:12: 'low' can't be used as a parameter name",
+    ["def low(): pass\ndef f():\n    low = 1\n"] = "3:5: 'low' is a function; call it with low(...)",
+    ["def low(): pass\ndef f():\n    for low in 'a': pass\n"] = "3:9: 'low' is a function; call it with low(...)",
+    ["def low(): pass\ndef f(): return [low for low in 'a']\n"] = "2:26: 'low' is a function; call it with low(...)",
+    ["import m\ndef low(): pass\ndef f(low): pass\n"] = "3:7: 'low' can't be used as a parameter name",
+  }) do
+    local prog, e = compiler.compile(src, T.resolve, { modules = function() return "x = 1\n" end })
+    eq(prog, nil, src)
+    eq(e, want, src)
+  end
+  local function said(lib, call)
+    return play("import m\ndef low(): return 1\n" .. call .. "\n", nil, function() return lib end)
+  end
+  -- a builtin's name is still not free, and errors have the name as it was written
+  eq(said("def f(max): return max\n", "m.f(1)"), "compile error: 1:1: in m, line 1:7: 'max' can't be used as a parameter name\n")
+  eq(said("def f(): return low\n", "m.f()"), "compile error: 1:1: in m, line 1:17: name 'low' is never assigned\n")
+  eq(said("def f(low): return low\n", "m.f(lo=1)"), "compile error: 3:5: m.f() got an unexpected keyword argument 'lo'\n")
+  eq(said("def f(low): return low\n", "m.f()"), "compile error: 3:3: m.f() missing argument 'low'\n")
+  eq(said("def f(a):\n    if a: low = 1\n    return low\n", "m.f(0)"),
+    "[0] error: line 3 of m in m.f(): local variable 'low' used before it was assigned\n")
+  local prog = assert(compiler.compile("import m\ndef low(): return 1\nm.f(2)\n", T.resolve,
+    { modules = function() return "def f(low):\n    k = low\n    return k\n" end }))
+  for _, f in ipairs(prog.functions) do -- (the Debug pane shows these)
+    if f.name == "m.f" then eq(table.concat(f.local_names, " "), "low k") end
+  end
+end)
+
 test("results: names passed on by one module to another", function()
   local lib = {
     base = "count = 0\ndef bump(n=1):\n    global count\n    count += n\n    return count\nLIMIT = 7\ndouble = lambda x: x * 2\n",

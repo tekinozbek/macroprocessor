@@ -131,7 +131,8 @@ These work as in Python:
 - Unlike in Python, builtin names such as `sum`, `max`, `list` or `tick` can't be used for your own
   variables, functions or parameters. Names that were added later still can: `ref`, `breakpoint`,
   `random`, `quality_of`, `unhook`, `wait_lte`, `wait_gte` and the `on_*` names. Two functions
-  can't have the same name.
+  can't have the same name, and a parameter or variable can't have the name of one of the program's
+  functions.
 
 ## 4. Builtins
 
@@ -682,7 +683,8 @@ from shared.hysteresis import (low,  # parentheses let the list run over several
   `hysteresis.name` to the importer, and they never clash with the importer's names or other
   modules' names. Code in a module sees its own names, its own imports and the builtins, never the
   importer's variables or functions. That includes builtins whose names a program may use for its own
-  things: if the importer has its own `on_gt`, a module that calls `on_gt(...)` still gets the builtin. `input` and `output` are the processor's wires in every module.
+  things: if the importer has its own `on_gt`, a module that calls `on_gt(...)` still gets the builtin.
+  And the parameters and variables in a module's functions can have the names of the importer's functions. `input` and `output` are the processor's wires in every module.
 - A module's top-level code runs once, at the place where the program first imports it, directly
   or through another module. Later imports of the same module only bind names.
 - `from m import f` makes `f` another name for `m`'s function `f` (keyword arguments and defaults

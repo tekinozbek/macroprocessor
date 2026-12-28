@@ -243,26 +243,28 @@ local function compile_ast(ast, resolve_signal, opts)
   local scope = nil
   local uses_refs = false -- the program calls ref()
 
+  -- n.in_module: a name in an imported module that is a local variable there or a builtin (see link). It
+  -- is never the program's own function or variable of that name.
   local function check_name_usable(name, n)
     if RESERVED[name] then err_at(n, "'" .. name .. "' is a reserved name") end
-    if func_index[name] then err_at(n, "'" .. name .. "' is a function; call it with " .. name .. "(...)") end
+    if func_index[name] and not n.in_module then
+      err_at(n, "'" .. name .. "' is a function; call it with " .. name .. "(...)")
+    end
     if is_builtin(name) then err_at(n, "'" .. name .. "' is a built-in function; call it with " .. name .. "(...)") end
   end
 
-  -- (n.builtin: a module's name for a builtin, never the program's own function or variable of that
-  -- name, see link)
   local function load_name(n)
     local name = n.name
     if scope and scope.locals[name] and not scope.globals[name] then
       emit("LOAD_L", scope.locals[name])
       return
     end
-    if assigned_global[name] and not n.builtin then
+    if assigned_global[name] and not n.in_module then
       emit("LOAD_G", gslot(name))
       return
     end
     -- functions as values
-    if func_index[name] and not n.builtin then
+    if func_index[name] and not n.in_module then
       emit("MKFUNC", func_index[name], 0)
       return
     end
@@ -361,7 +363,7 @@ local function compile_ast(ast, resolve_signal, opts)
     if f.k == "name" then
       local name = f.name
       -- user function
-      local fi = not f.builtin and func_index[name]
+      local fi = not f.in_module and func_index[name]
       if fi then
         local fn = funcs[fi].node
         local params = fn.params
@@ -400,7 +402,7 @@ local function compile_ast(ast, resolve_signal, opts)
         emit("CALLF", fi, #params)
         return
       end
-      if (scope and scope.locals[name] and not scope.globals[name]) or (assigned_global[name] and not f.builtin) then
+      if (scope and scope.locals[name] and not scope.globals[name]) or (assigned_global[name] and not f.in_module) then
         callv(n)
         return
       end
@@ -639,7 +641,7 @@ local function compile_ast(ast, resolve_signal, opts)
     if f.k == "attr" then
       -- random.x(...): the random module, unless the program has its own variable called random
       if f.obj.k == "name" and f.obj.name == "random" and not (scope and scope.locals.random)
-          and (f.obj.builtin or not assigned_global.random) then
+          and (f.obj.in_module or not assigned_global.random) then
         local fname = "random." .. f.name
         if not builtins.FUNCS[fname] then err_at(f, "random has no function '" .. f.name .. "'") end
         if #kwargs > 0 then err_at(n, "random functions take no keyword arguments") end
@@ -867,7 +869,7 @@ local function compile_ast(ast, resolve_signal, opts)
         end
         emit("PUSH", { t = "float", v = v })
       elseif n.obj.k == "name" and n.obj.name == "random" and not (scope and scope.locals.random)
-          and (n.obj.builtin or not assigned_global.random) then
+          and (n.obj.in_module or not assigned_global.random) then
         err_at(n, "random." .. n.name .. " is a function; call it, e.g. random.random()")
       else
         -- w.A / w.red on a wire reference (spec 5.3); other values have no attributes
@@ -1028,7 +1030,7 @@ local function compile_ast(ast, resolve_signal, opts)
         if t.k == "name" then
           if scope and scope.locals[t.name] and not scope.globals[t.name] then
             emit("DEL_L", scope.locals[t.name])
-          elseif assigned_global[t.name] and not t.builtin then
+          elseif assigned_global[t.name] and not t.in_module then
             emit("DEL_G", gslot(t.name))
           else
             err_at(t, "name '" .. t.name .. "' is never assigned")
@@ -1136,7 +1138,7 @@ local function compile_ast(ast, resolve_signal, opts)
       end
     end
     for _, prm in ipairs(fn.params) do
-      if RESERVED[prm.name] or is_builtin(prm.name) or func_index[prm.name] then
+      if RESERVED[prm.name] or is_builtin(prm.name) or (func_index[prm.name] and not prm.in_module) then
         err_at(prm, "'" .. prm.name .. "' can't be used as a parameter name")
       end
       if f.global_decl[prm.name] then err_at(prm, "'" .. prm.name .. "' is a parameter and global") end
@@ -1189,7 +1191,7 @@ local function compile_ast(ast, resolve_signal, opts)
     in_lambda = lam
     local locals, names = {}, {}
     for _, prm in ipairs(n.params) do
-      if RESERVED[prm.name] or is_builtin(prm.name) or func_index[prm.name] then
+      if RESERVED[prm.name] or is_builtin(prm.name) or (func_index[prm.name] and not prm.in_module) then
         err_at(prm, "'" .. prm.name .. "' can't be used as a parameter name")
       end
       if locals[prm.name] then err_at(prm, "duplicate parameter '" .. prm.name .. "'") end
@@ -1251,8 +1253,9 @@ end
 --   * a module's own names get its name in front: setup in hysteresis becomes
 --     "hysteresis.setup", which no program can write, so modules can't clash;
 --     h.setup in the importer becomes that same name;
---   * a builtin a module uses is marked (node.builtin), so it stays the builtin
---     when the program has a function or variable of its own with that name;
+--   * the names in a module that don't get its name in front, which are its functions' parameters and
+--     local variables and the builtins, are marked (node.in_module), so they are never mixed up with
+--     the program's own functions and variables;
 --   * from h import f makes f another name for h's function f; for a variable,
 --     f = h.f is assigned at the import, like Python;
 --   * a module's line numbers become i * LINE_BASE + line (module i), so
@@ -1556,8 +1559,8 @@ local function link(main_ast, main_source, opts, info)
       end
       if v then
         node.name = v
-      elseif u.prefix and not (locals and locals[node.name]) then
-        node.builtin = true -- all its other names have got its prefix
+      else
+        node.in_module = u.prefix ~= nil
       end
       return
     elseif k == "attr" then
@@ -1580,7 +1583,7 @@ local function link(main_ast, main_source, opts, info)
       end
     elseif k == "lambda" then
       local inner = copy_set(locals)
-      for _, prm in ipairs(node.params) do inner[prm.name] = true end
+      for _, prm in ipairs(node.params) do inner[prm.name], prm.in_module = true, u.prefix ~= nil end
       collect(node.body, inner)
       walk(u, node.body, inner)
       return
@@ -1588,7 +1591,7 @@ local function link(main_ast, main_source, opts, info)
       for _, prm in ipairs(node.params) do walk(u, prm.default, nil) end
       local decl, inner = {}, {}
       collect(node.body, inner, decl)
-      for _, prm in ipairs(node.params) do inner[prm.name] = true end
+      for _, prm in ipairs(node.params) do inner[prm.name], prm.in_module = true, u.prefix ~= nil end
       for name in pairs(decl) do inner[name] = nil end
       node.name = in_name(node.name, u)
       walk(u, node.body, inner)
