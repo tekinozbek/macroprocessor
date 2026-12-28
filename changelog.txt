@@ -3,9 +3,13 @@
     - New waits and event handlers for "or equal": wait_lte(sig, x) and on_lte(sig, x, f) for <=, and
       wait_gte(sig, x) and on_gte(sig, x, f) for >=. They work like wait_lt, wait_gt, on_lt and on_gt.
       Programs that already use one of these names for something of their own keep working.
+    - output.set() also takes one (name, value) pair, such as the result of a wait or of min() and
+      max() on a wire: output.set(max(input.red, key=lambda p: p[1])). The same goes for
+      output.red.set(), output.green.set() and set() on a ref() to an output wire.
   Changes:
     - The help for the on_*() handlers, such as help(on_nonempty), now explains wire=. The help for the
       waits now says that they look at both wires added together if you don't give a wire.
+    - help(min) and help(max) now show how to find the signal with the smallest or largest value.
 ---------------------------------------------------------------------------------------------------
 Version: 1.3.2
 Date: 2026-12-27

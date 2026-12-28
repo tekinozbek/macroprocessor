@@ -288,9 +288,10 @@ the numbers would be too high.) Connect a power switch to the output, and set it
 
 The program reaches its end, but it keeps running because it has handlers.
 
-A `lambda` can't use `=`, so it writes with `output.set("E", 1)`. In a `def` you can write
-`output.E = 1` as usual. To change a variable of the main program in a `def`, name it with `global`
-first:
+A `lambda` can't use `=`, so it writes with `output.set("E", 1)`. `output.set()` also takes one
+(name, value) pair, such as the result of a wait: `output.set(wait_any("A", "B"))`. In a `def` you
+can write `output.E = 1` as usual. To change a variable of the main program in a `def`, name it with
+`global` first:
 
 ```python
 count = 0

@@ -332,17 +332,27 @@ local function clear_out(vm, chan)
   rebuild_out_signals(vm)
 end
 
--- Methods of references: w.set(name, v), w.clear(), s.set(v); the rest act on the value.
+-- Methods of references: w.set(name, v), w.set((name, v)), w.clear(), s.set(v); the rest act on the value.
 local function ref_method(ctx, obj, name, args, nargs, kw)
   local vm = ctx.vm
   if name == "set" then
     if kw and next(kw) then return nil, "set() takes no keyword arguments" end
     if obj.side ~= "output" then return nil, read_only(obj) end
-    local r, value = obj, args[2]
+    local r, sig, value = obj, args[1], args[2]
     if obj.t == "wireref" then
-      if nargs ~= 2 then return nil, "set() takes a signal name and a value, e.g. w.set(\"E\", 1)" end
+      if nargs == 1 then
+        -- one (name, value) pair, as the waits and min(wire) give
+        local t = typename(sig)
+        if (t ~= "tuple" and t ~= "list") or sig.n ~= 2 then
+          return nil, "set() takes a signal name and a value, or one (name, value) pair, got "
+            .. ((t == "tuple" or t == "list") and ("a " .. t .. " of " .. sig.n) or t)
+        end
+        sig, value = sig[1], sig[2]
+      elseif nargs ~= 2 then
+        return nil, "set() takes a signal name and a value, e.g. w.set(\"E\", 1)"
+      end
       local e
-      r, e = sig_ref(ctx, obj.side, obj.chan, args[1])
+      r, e = sig_ref(ctx, obj.side, obj.chan, sig)
       if not r then return nil, e end
     else
       if nargs ~= 1 then return nil, "set() takes a value, e.g. s.set(1)" end

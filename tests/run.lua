@@ -2035,6 +2035,43 @@ test("output.set writes outputs as an expression", function()
   eq(run("output.set(5, 1)").status, "error")
 end)
 
+test("output.set takes one (name, value) pair", function()
+  local function wires(h)
+    h.red["virtual:signal-A"] = 9; h.red["virtual:signal-B"] = 2; h.red["virtual:signal-C"] = 5
+  end
+  local vm = run("wait(1)\noutput.set(max(input.red, key=lambda p: p[1]))\n"
+    .. "output.red.set(min(input.red, key=lambda p: p[1]))\nw = ref(output.green)\n"
+    .. "w.set(wait_gt('C', 1, input.red))\nx = [output.set(['D', 1.9])]\n"
+    .. "f = lambda p: output.set(p)\nprint(f(('E', 3)), x)", { on_tick = function(_, h) wires(h) end })
+  eq(vm.status, "halted", vm.error)
+  eq(vm.log[1], "\2[1] None [None]")
+  local red, green = vm.outputs.red, vm.outputs.green
+  eq(red["virtual:signal-A@normal"], 9); eq(green["virtual:signal-A@normal"], 9)
+  eq(red["virtual:signal-B@normal"], 2); eq(green["virtual:signal-B@normal"], nil)
+  eq(red["virtual:signal-C@normal"], nil); eq(green["virtual:signal-C@normal"], 5)
+  eq(red["virtual:signal-D@normal"], 1); eq(green["virtual:signal-E@normal"], 3)
+  -- anything that is not a pair
+  local function err(src, want)
+    local p = run(src)
+    eq(p.status, "error", src)
+    assert(p.error:find(want, 1, true), src .. ": " .. p.error)
+  end
+  for _, set in ipairs({ "output.set", "output.red.set", "ref(output).set" }) do
+    err(set .. "(wait_gt('A', 1, timeout=1))", "one (name, value) pair, got NoneType")
+    err(set .. "(('A', 1, 2))", "got a tuple of 3")
+    err(set .. "([])", "got a list of 0")
+    err(set .. "((1, 'A'))", "signal names are strings")
+    err(set .. "(('bogus', 1))", "bogus")
+    err(set .. "(('A', 'x'))", "")
+  end
+  err("s = 'A'\noutput.set(s)", "got str")
+  err("ref(output.A).set(('A', 1))", "")
+  assert(compile_err("output.set(5)"):find("takes a signal name and a value"))
+  assert(compile_err("output.set()"):find("takes a signal name and a value"))
+  assert(compile_err("input.set(('A', 1))"):find("can't be written"))
+  err("ref(input).set(('A', 1))", "read-only")
+end)
+
 test("signals: a name that exists is looked up in the prototypes once", function()
   local saved, saved_module = prototypes, package.loaded["script.signals"]
   local reads = 0

@@ -193,6 +193,7 @@ use `random` as its own variable name, but that hides the module.
 | `output["iron-plate"] = 5` | set an output signal on both output wires (`= 0` removes it) |
 | `output.red.A = 5`, `output.green.A = 5` | set it on one output wire only |
 | `output.set("E", 1)`, `output.red.set(name, v)` | the same write as an expression that returns `None`, for use in a lambda: `on_lt("A", 25, lambda: output.set("E", 1))` |
+| `output.set(pair)`, `output.red.set(pair)` | the same with one `(name, value)` pair (a tuple or list), as from a wait or `min`/`max` of a wire: `output.set(max(input, key=lambda p: p[1]))`. Anything else, such as the `None` of a wait that timed out, stops the program with an error |
 | `output["iron-plate"]` | read back the current output value (`output.X` reads the red side) |
 | `input.A`, `output.red.X`, `input.0` ... | shorthand for virtual `signal-A`, `signal-X`, `signal-0`, etc. |
 | `input[name]`, `output[name] = v` | `name` can be any string expression (checked at runtime) |
@@ -285,7 +286,7 @@ drive(ref(input.red), ref(output.green))
 - A wire reference acts as the whole wire where a `signals` value is used: `for sig, v in w`,
   `len(w)`, `"A" in w`, `dict(w)`, `w.items()`, `w * 2`, `print(w)`, `output = w`.
 - Writes work through output references only: `w.A = 1`, `w["A"] = 1`, `w.A += 1`,
-  `w.set("A", 1)`, `w.red = {...}` (on `ref(output)`), `clear(w)`, and `s.set(1)` on a signal
+  `w.set("A", 1)`, `w.set(pair)`, `w.red = {...}` (on `ref(output)`), `clear(w)`, and `s.set(1)` on a signal
   reference. On an input reference they stop the program with an error.
 - The waits and handlers take signal references as signals and wire references as the wire:
   `on_lt(s, 10, f)`, `wait_change(w)`, `wait_gt("A", 5, w)`, `wait_any(w.A, w.B)`,

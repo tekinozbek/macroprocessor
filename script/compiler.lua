@@ -659,8 +659,18 @@ local function compile_ast(ast, resolve_signal, opts)
         -- output.set(sig, v): output[sig] = v as an expression (for lambdas), returns None
         local label = f.obj.label
         if f.obj.side ~= "output" then err_at(f, label .. " can't be written; use output.set(sig, v)") end
-        if #args ~= 2 or #kwargs > 0 then
+        local one = #args == 1 and args[1].k
+        if (#args ~= 2 and (not one or one == "str" or one == "int" or one == "float")) or #kwargs > 0 then
           err_at(n, label .. ".set() takes a signal name and a value, e.g. " .. label .. ".set(\"E\", 1)")
+        end
+        if one then
+          -- output.set(pair): the pair is only known when it runs, so this is ref(output).set(pair)
+          uses_refs = true
+          emit("PUSH", { t = "wireref", side = "output", chan = f.obj.chan })
+          expr(args[1])
+          cur_line = n.line
+          emit("CALLM", "set", 1)
+          return
         end
         local sig = args[1]
         expr(args[2])

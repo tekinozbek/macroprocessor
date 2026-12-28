@@ -97,7 +97,10 @@ change them.
   clear(output)               also clear(output.red), clear(output.green)
   output.set("E", 1)          output.E = 1 as an expression, for lambdas:
                               on_lt("A", 25, lambda: output.set("E", 1))
-  output.red.set(name, v)     one wire (or output.green.set)]],
+  output.red.set(name, v)     one wire (or output.green.set)
+  output.set(pair)            pair is (name, value), as from a wait:
+                              output.set(wait_any("A", "B"))
+                              For the largest signal, see help(max)]],
   ref = [[
 ## ref(x)
 A live reference to a wire or one signal. input.red.A passes its value
@@ -318,8 +321,26 @@ the same line.
 The console keeps the last 200 lines. cls() clears it.]],
   tick = "tick(): the current game tick (60 per second), wrapped to 32 bits.",
   abs = "abs(x): absolute value.",
-  min = "min(a, b, ..., key=f) or min(iterable, key=f, default=...): smallest value.",
-  max = "max(a, b, ..., key=f) or max(iterable, key=f, default=...): largest value.",
+  min = [[
+## min(a, b, ..., key=f), min(iterable, key=f, default=...)
+The smallest value. key=f compares f(x) instead of x. An empty iterable
+is an error, unless you give default=.
+
+A wire gives (name, value) pairs, and pairs compare by name first. To get
+the signal with the smallest value, compare the values with key=:
+
+  sig, v = min(input.red, key=lambda p: p[1])
+  output.set(min(input.red, key=lambda p: p[1]))]],
+  max = [[
+## max(a, b, ..., key=f), max(iterable, key=f, default=...)
+The largest value. key=f compares f(x) instead of x. An empty iterable
+is an error, unless you give default=.
+
+A wire gives (name, value) pairs, and pairs compare by name first. To get
+the signal with the largest value, compare the values with key=:
+
+  sig, v = max(input.red, key=lambda p: p[1])
+  output.set(max(input.red, key=lambda p: p[1]))]],
   sum = "sum(iterable[, start]): the total of all the items, plus start.",
   len = "len(x): length of a str, list, tuple, dict, set or range, or the\n"
     .. "number of signals on a wire.",

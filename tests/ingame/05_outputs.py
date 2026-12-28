@@ -31,6 +31,9 @@ output.green.set("H", 9)
 r = output.set("signal-1", 1)
 eq(r, None, "output.set gives None")
 eq(seen(), {"iron-plate": 7, "water": 8, "signal-1": 1, "signal-H": 9}, "items, fluids and set()")
+output.green.set(("H", 4))
+output.set(max({"I": 6, "J": 5}.items(), key=lambda p: p[1]))
+eq((output.green.H, output.red.H, output.I, output.J), (4, 0, 6, 0), "set() with a pair")
 clear(output)
 
 # values are converted when written
