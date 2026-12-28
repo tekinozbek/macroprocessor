@@ -1,6 +1,6 @@
 -- Promises that must not change: names, limits, and what saves, blueprints and other mods refer to.
 -- A failure here means players' programs or saves break. Don't change the lists to make a test pass:
--- ask first (CLAUDE.md, rule 8). Run by tests/run.lua.
+-- ask first (AGENTS.md, rule 8). Run by tests/run.lua.
 local T = ...
 local test, eq, run, gshow = T.test, T.eq, T.run, T.gshow
 local compiler = require("script.compiler")

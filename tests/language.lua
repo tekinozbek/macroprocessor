@@ -1,7 +1,7 @@
 -- What programs get: the results of expressions, of programs that print, waits and handlers, and the
 -- line an error is reported at. The expected values are the ones of 1.3.1. Those marked "as in Python"
 -- were also checked with Python 3. A failure here means some player's program now does something else. Don't
--- change an expected value to make a test pass: ask first (CLAUDE.md, rule 8). Run by tests/run.lua.
+-- change an expected value to make a test pass: ask first (AGENTS.md, rule 8). Run by tests/run.lua.
 local T = ...
 local test, eq = T.test, T.eq
 local compiler = require("script.compiler")

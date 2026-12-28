@@ -1,6 +1,6 @@
 -- Plain-Lua tests. Run from the mod root:  lua tests/run.lua
 -- This file has the unit tests of the lexer, parser, compiler, VM, library and editor text, and runs the
--- other test files at the end (see "Testing" in CLAUDE.md).
+-- other test files at the end (see "Testing" in AGENTS.md).
 package.path = "./?.lua;" .. package.path
 
 if not bit32 then
