@@ -1,7 +1,7 @@
 -- Differences from the last release that are wanted. tests/releases.lua fails on any other one.
 --
 -- A difference here means some player's program does something else after the update, or restarts. Ask
--- first (AGENTS.md, rule 8) and write it in the changelog. Each entry is under the release it differs
+-- first (AGENTS.md, Golden Rule) and write it in the changelog. Each entry is under the release it differs
 -- from, so after the next release it no longer applies and can go.
 --
 --   changelog   the words of changelog.txt that tell players about it
