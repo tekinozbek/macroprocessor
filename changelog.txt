@@ -1,4 +1,32 @@
 ---------------------------------------------------------------------------------------------------
+Version: 1.4.0
+Date: 2026-12-30
+  Features:
+    - Take your programs to other saves. The book button in the Library puts a blueprint book with
+      your own programs in your hand. Drop it into My blueprints, and the Library lists the programs
+      in every save. It shows which ones are new, newer, older or different. Click one to copy it.
+    - display(text) shows a text above the processor in Alt-mode. With tag=True it is also a tag on
+      the map, and world=False hides the one above the processor. Names in brackets, such as
+      [iron-plate], become icons. Programs that already use the name display for something of their
+      own keep working.
+    - assert condition, "message" pauses the program on that line when the condition is false. The
+      editor shows the message and the line.
+    - Your force gets an alert with a sound when a program stops on an error or a failed assert.
+      Each player can turn off the alerts, or only the sound, in the mod settings.
+    - The Library shows how many of your force's Macroprocessors run each program. Programs that
+      import it count too.
+    - A copy button next to Shared library copies a shared program to your own programs. Shift-click
+      copies all of them.
+  Changes:
+    - The + button in the Library now starts a new, empty program. Before, it saved the text in the
+      editor under a new name. The new copy button next to it does that now.
+    - The editor asks if you want to save unsaved code when you close it, press + or load another
+      program. It can't ask when you open another building. Your code then stays in the processor.
+    - The Library now tells you when programs can't import a program because its name is reserved,
+      such as assert or class.
+  Graphics:
+    - New icon that shows only the terminal, so the screen is easier to see.
+---------------------------------------------------------------------------------------------------
 Version: 1.3.3
 Date: 2026-12-28
   Features:
