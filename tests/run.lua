@@ -1453,6 +1453,7 @@ test("help: every on_* handler's help explains wire=, and what it says is true",
       "on_gt(input.red.A, 15, print)", "on_gt(s, 15, print)" }) do
     eq(said(call), "signal-A 20", call)
   end
+  assert(help.get("on_timer"):find("on_timer(n, f)", 1, true))
   eq(said("on_gt('A', 25, print)"), "signal-A 30")
   eq(said("on_gt('A', 25, input.red, print)"), "")
   assert(compile_err("on_power(input.red, print)"):find("takes no"))
@@ -2269,6 +2270,77 @@ test("event handlers: on_power fires again after a blackout", function()
     end
   end
   eq(plain(vm), "power 6") -- not at install, only when power comes back
+end)
+
+test("event handlers: on_timer calls its function every n ticks", function()
+  local function said(src, opts)
+    local vm = run(src, opts)
+    assert(vm.status ~= "error", vm.error)
+    return (plain(vm):gsub("|", "\n"))
+  end
+  eq(said("on_timer(5, lambda: print(tick()))\nwait(17)\nhalt()"), "5\n10\n15")
+  eq(said("on_timer(2.9, lambda: print(tick()))\nwait(5)\nhalt()"), "2\n4") -- rounded down, like wait(n)
+  eq(said("on_timer(1, lambda: print(tick()))\nwait(3)\nhalt()"):sub(1, 3), "1\n2")
+  -- the handle: as the last argument, and from on_timer
+  eq(said("def f(h):\n    print(tick())\n    unhook(h)\non_timer(3, f)\nwait(20)\nhalt()"), "3")
+  eq(said("h = on_timer(3, lambda: print(tick()))\nwait(7)\nprint(unhook(h))\nwait(9)\nhalt()"), "3\n6\nTrue")
+  -- two timers in one tick run in the order they were installed
+  eq(said("on_timer(2, lambda: print('a', tick()))\non_timer(4, lambda: print('b', tick()))\nwait(5)\nhalt()"),
+    "a 2\na 4\nb 4")
+  -- a signal as the number of ticks is read once
+  eq(said("on_timer(input.A, lambda: print(tick()))\nwait(7)\nhalt()", { inputs = { red = { ["virtual:signal-A"] = 3 } } }), "3\n6")
+end)
+
+test("event handlers: on_timer's errors", function()
+  assert(compile_err("on_timer(print)"):find("on_timer() takes a number of ticks, then a handler function", 1, true))
+  assert(compile_err("on_timer(1, 2, print)"):find("takes a number of ticks", 1, true))
+  assert(compile_err("on_timer(5, input.red, print)"):find("takes no wire", 1, true))
+  assert(compile_err("on_timer(5, print, wire=input.red)"):find("takes no wire", 1, true))
+  assert(compile_err("on_timer()"):find("needs a handler function", 1, true))
+  for value, msg in pairs({ ["0"] = "needs 1 tick or more, got 0", ["-5"] = "needs 1 tick or more, got -5", ["0.5"] = "needs 1 tick or more, got 0.5",
+      ["'a'"] = "needs a number of ticks, got str", ["None"] = "needs a number of ticks, got NoneType",
+      ["math.nan"] = "needs a number of ticks, got nan", ["math.inf"] = "needs a number of ticks, got inf" }) do
+    local vm = run("on_timer(" .. value .. ", print)")
+    eq(vm.status, "error", value)
+    assert(vm.error:find(msg, 1, true), value .. ": " .. vm.error)
+  end
+  local vm = run("on_timer(2, lambda: wait(1))\nwait(9)")
+  eq(vm.status, "error")
+  assert(vm.error:find("handler", 1, true), vm.error)
+end)
+
+test("event handlers: on_timer keeps its beat when it is late, and stops while paused", function()
+  local function play(src, budget, each)
+    local vm = vm_mod.new(assert(compiler.compile(src, resolve)))
+    local h = make_host()
+    for t = 0, 40 do
+      h.now = t
+      if not (each and each(vm, t)) then
+        vm_mod.wake(vm, t, h, budget)
+        if vm.status == "running" and not vm.paused then vm_mod.run(vm, h, budget) end
+      end
+    end
+    assert(vm.status ~= "error", vm.error)
+    return (plain(vm):gsub("^end of program, waiting for events|", ""):gsub("|", "\n"))
+  end
+  local src = "on_timer(10, lambda: print(tick()))\n"
+  eq(play(src, 32), "10\n20\n30\n40")
+  -- no power from 15 to 33: one late call, then on time again
+  eq(play(src, 32, function(vm, t) if t >= 15 and t <= 33 then vm_mod.unpowered(vm) return true end end), "10\n34\n40")
+  -- paused from 15 to 20: everything moves by 5 ticks
+  eq(play(src, 32, function(vm, t)
+    if t == 15 then vm_mod.pause(vm, t) elseif t == 20 then vm_mod.resume(vm, t) end
+    return vm.paused
+  end), "10\n25\n35")
+  -- a slow handler never runs twice at once, and the calls it misses are not made up for
+  local slow = play("n = [0]\ndef f():\n    n[0] += 1\n    a = tick()\n    for i in range(100): pass\n    print(n[0], a)\non_timer(3, f)\n", 32)
+  local last = 0
+  for n, at in slow:gmatch("(%d+) (%d+)") do
+    eq(tonumber(n), last + 1)
+    last = tonumber(n)
+    assert(tonumber(at) >= 3 * last, slow)
+  end
+  assert(last >= 2 and last < 12, slow)
 end)
 
 test("event handlers: builtins without parameters work as handlers", function()

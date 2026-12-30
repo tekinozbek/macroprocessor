@@ -1598,7 +1598,7 @@ end)
 test("results: modules, functions and variables called like the or-equal waits and handlers", function()
   local own = "v = 3\ndef f(x=1):\n    return x + v\n"
   local uses = "import NAME\nfrom NAME import f as g\nNAME.v += 1\ndef both(): return NAME.f() + g(2) + NAME.v\n"
-  for _, name in ipairs({ "wait_lte", "wait_gte", "on_lte", "on_gte" }) do
+  for _, name in ipairs({ "wait_lte", "wait_gte", "on_lte", "on_gte", "on_timer" }) do
     local function check(src, want, lib)
       lib = lib or { [name] = own, uses = uses:gsub("NAME", name), ["shared." .. name] = own,
         fn = "def " .. name .. "(a, b):\n    return a * b\n", var = name .. " = 8\n" }
@@ -1631,7 +1631,7 @@ test("results: a program's own names don't replace the builtins in its libraries
   local uses = { wait_lte = "NAME('A', 9)", wait_gte = "NAME('A', 0)", unhook = "[NAME(), NAME]", quality_of = "[NAME('A'), NAME]",
     ref = "NAME(input.red.A) + 1", breakpoint = "NAME()", random = "NAME.randint(1, 5)", ANY_SIGNAL = "wait_neq(NAME, 0)",
     EVERY_SIGNAL = "wait_neq(NAME, 0)", on_change = "NAME(print)", on_signal = "NAME('A', print)", on_any = "NAME('A', print)",
-    on_power = "NAME(cls)", on_empty = "NAME(cls)", on_nonempty = "NAME(print)" }
+    on_power = "NAME(cls)", on_empty = "NAME(cls)", on_nonempty = "NAME(print)", on_timer = "NAME(1, cls)" }
   for _, k in ipairs({ "lt", "gt", "lte", "gte", "eq", "neq" }) do uses["on_" .. k] = "NAME('A', 1, print)" end
   local mains = {
     ["a def"] = "def NAME(a=1, b=2, c=3):\n    return 7\nprint(NAME(2), NAME)\n",

@@ -304,6 +304,18 @@ def press():
 on_neq("A", 0, press)
 ```
 
+### Do something every few seconds
+
+`on_timer` calls your function again and again. The first number is the time between two calls, in
+ticks. 60 ticks are one second:
+
+```python
+on_timer(60, lambda: print("Iron:", input["iron-plate"]))
+```
+
+The first call comes after 60 ticks. The timer runs next to your other handlers and your main
+program, so you don't need a loop with `wait()` for it.
+
 ### Watch one wire
 
 Handlers look at red + green, like the waits. To watch one wire, use `wire=`, or put the wire just
@@ -314,7 +326,7 @@ on_nonempty(print, wire=input.red)
 on_nonempty(input.red, print)
 ```
 
-For one signal, you can also write `on_gt(input.red.A, 90, print)`. Only `on_power` takes no wire.
+For one signal, you can also write `on_gt(input.red.A, 90, print)`. Only `on_power` and `on_timer` take no wire.
 
 ### When a handler is called
 
@@ -335,7 +347,7 @@ What your function gets depends on the handler:
 |---|---|
 | `on_lt`, `on_gt`, `on_lte`, `on_gte`, `on_eq`, `on_neq`, `on_any`, `on_signal` | the name and the value |
 | `on_change`, `on_nonempty`, or any handler with `EVERY_SIGNAL` | one list of (name, value) pairs |
-| `on_empty`, `on_power` | nothing |
+| `on_empty`, `on_power`, `on_timer` | nothing |
 
 A function without parameters works with all of them. This one takes the name and the value:
 

@@ -59,7 +59,7 @@ end)
 
 -- Names that became builtins after 1.0.0, and names with a meaning only in some places.
 local SOFT = [[ ref breakpoint random shared quality_of unhook on_change on_signal on_lt on_gt on_eq on_neq on_any
-  on_power on_empty on_nonempty wait_lte wait_gte on_lte on_gte display red green output ANY_SIGNAL EVERY_SIGNAL match case self timeout wire key ]]
+  on_power on_empty on_nonempty wait_lte wait_gte on_lte on_gte display on_timer red green output ANY_SIGNAL EVERY_SIGNAL match case self timeout wire key ]]
 
 test("names: later builtins can still be a program's own names, everywhere", function()
   for _, name in ipairs(words(SOFT)) do
@@ -126,7 +126,8 @@ test("names: every builtin, constant and method there was still exists", functio
     wait_gt("A",5,wire=input.green,timeout=1) wait_until(lambda:1) on_change(print) on_signal("A",print) on_lt("A",5,print)
     on_gt("A",5,print) on_eq("A",5,print) on_neq("A",5,print) on_any("A","B",print) on_power(cls) on_empty(cls) on_nonempty(print)
     on_gt("A",5,print,wire=input.red) wait_lte("A",5,timeout=1) wait_gte("A",5,input.red,timeout=1)
-    on_lte("A",5,print) on_gte("A",5,print,wire=input.red) display(1,"a",sep="-",world=False,tag=True) display() ]==]
+    on_lte("A",5,print) on_gte("A",5,print,wire=input.red) display(1,"a",sep="-",world=False,tag=True) display()
+    on_timer(5,print) ]==]
   local n = 0
   for _, call in ipairs(words(ok)) do
     local vm = run("x = " .. call .. "\nunhook()\n", { ticks = 20 })

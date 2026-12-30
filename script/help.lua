@@ -42,7 +42,8 @@ help(list), help(f), help(for) ...
 
 ## Event handlers
   on_change  on_signal  on_lt  on_gt  on_lte  on_gte  on_eq  on_neq
-  on_any  on_power  on_empty  on_nonempty  unhook   see help(handlers)
+  on_any  on_power  on_empty  on_nonempty  on_timer  unhook
+                                     see help(handlers)
 
 ## Strings
   f"x = {x}  {y:.2f}"   "{} {}".format(a, b)   see help(f), help(str)
@@ -254,6 +255,7 @@ program keeps doing its own work:
                            or after it was frozen)
   on_empty(f)              the wire empties        f()
   on_nonempty(f)           a signal arrives        f([(sig, v), ...])
+  on_timer(n, f)           every n ticks           f()
   unhook(h)                remove one handler (unhook() removes all)
 
 ## Options
@@ -264,7 +266,8 @@ program keeps doing its own work:
                  With a signal and a value: on_gt("A", 25, input.red, f)
   ref()s         a ref(input.red.A) is a signal, a ref(input.red) a wire:
                  on_gt(s, 25, f), on_change(w, f), see help(ref)
-on_power takes no wire. A signal like input.red.A picks its wire itself.
+on_power and on_timer take no wire.
+A signal like input.red.A picks its wire itself.
 
 A handler without parameters is called with none. With one extra
 parameter it also gets its own handle, so it can remove itself:
@@ -272,6 +275,12 @@ parameter it also gets its own handle, so it can remove itself:
 sig arrives as the long name ("signal-A"), but "A" and "signal-A" both
 work wherever a signal name is taken. A lambda can't assign, so write
 outputs with output.set("E", 1) (see help(output)).
+
+## Timers
+  on_timer(60, lambda: print(input.A))      once a second
+The first call comes after n ticks. If the program is busy or has no power,
+the late calls become one call, and the next ones are on time again.
+Pausing the processor also pauses its timers.
 
 ## How they run
 - They fire once when the condition becomes true (at the next check if it

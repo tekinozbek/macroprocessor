@@ -493,6 +493,7 @@ on_change(input.red, print)         # log every change on the red wire
 | `on_power(f)` | full power returns after a brownout or a blackout, or the processor thaws with full power (not at install) | `f()` |
 | `on_empty(f)` | the wire becomes empty | `f()` |
 | `on_nonempty(f)` | the wire gets its first signal | `f(signals)`, a sorted list of `(sig, v)` |
+| `on_timer(n, f)` | every `n` ticks, the first time `n` ticks after the call | `f()` |
 
 - **The handler** is a `def`, a `lambda` or a builtin (`on_change(print)`), but not `halt` or the
   others listed in section 3, which need a lambda: `on_gt("A", 25, lambda: halt())`. A handler that
@@ -501,7 +502,7 @@ on_change(input.red, print)         # log every change on the red wire
   program stops with an error when the handler is first called.
 - **The handler's own handle.** A handler with one parameter more than its event passes gets its
   handle (see below) as the last argument: `f(sig, v, h)`, `f(signals, h)` for `on_change`,
-  `on_nonempty` and `EVERY_SIGNAL`, and `f(h)` for `on_power` and `on_empty`. This also applies to
+  `on_nonempty` and `EVERY_SIGNAL`, and `f(h)` for `on_power`, `on_empty` and `on_timer`. This also applies to
   a `def` whose extra parameter has a default. Builtin handlers never get it.
 - **Writing outputs from a lambda.** A lambda holds an expression, not an assignment, so use
   `output.set(sig, v)` (or `output.red.set` / `output.green.set`, see 5.1):
@@ -511,7 +512,7 @@ on_change(input.red, print)         # log every change on the red wire
   `"signal-A"` both work, but to compare `sig` with a name, use the long one: `sig == "signal-A"`.
 - **The wire** is picked as in the waits: `wire=`, a signal such as `input.red.A` or a `ref()`, or
   `input`, `input.red` or `input.green` just before the handler (`on_change(input.red, f)`).
-  The default is `input` (red + green). `on_power` takes no wire, and neither does `wait_power`.
+  The default is `input` (red + green). `on_power` and `on_timer` take no wire, and neither does `wait_power`.
   `ANY_SIGNAL` and `EVERY_SIGNAL` work as in the waits. `on_gt(EVERY_SIGNAL, 0, f)` calls
   `f(signals)` with the whole wire, like `wait_gt(EVERY_SIGNAL, 0)` returns it.
 - **The handle.** `on_*()` returns a handle (an int). `unhook(h)` removes that handler and returns
@@ -529,6 +530,11 @@ on_change(input.red, print)         # log every change on the red wire
   condition has been false at a check. If the condition already holds when the handler is installed,
   it fires at the first check, except `on_power`, which only fires when power comes back. `on_change` and `on_signal` fire on every change, compared with the
   values when they last fired (or were installed).
+- **Timers.** `on_timer(n, f)` needs `n >= 1` and rounds it down, like `wait(n)`. It keeps its beat:
+  the time `f` takes doesn't move the next call. When calls are late, because the program is busy
+  or has no power, they become one call, and the next one is on time again. Pausing the processor
+  pauses its timers too. `on_timer` came after 1.4.0, so a program may still use the name for its
+  own things.
 - **When handlers run.** The engine checks every handler once per tick, at the start of the
   processor's turn, before the main program. Handlers that fire in the same tick are queued in the
   order they were installed, and the queue is run in order. Handler calls only run while the main
@@ -551,7 +557,7 @@ on_change(input.red, print)         # log every change on the red wire
 - **Cost.** Handler code spends the processor's steps per tick, like any other code. A handler that
   runs out of steps continues on the next tick, and the main program waits for it. The checks cost what
   the matching waits cost while waiting (see "Choosing a wait" in 6.1): 0 steps for one named
-  signal and `on_power`, 1 step per 16 signals for `on_empty` and `on_nonempty`, and 1 step per 4
+  signal, `on_power` and `on_timer`, 1 step per 16 signals for `on_empty` and `on_nonempty`, and 1 step per 4
   signals for `on_change`, `ANY_SIGNAL` and `EVERY_SIGNAL`. In game time, a one-signal handler costs
   one circuit read per tick. A processor with an input wire already makes four (for the run, pause,
   stop and reset signals). A processor can have up to 100 handlers.
@@ -580,7 +586,7 @@ on_change(input.red, print)         # log every change on the red wire
   name then hides the builtin: a `def`, a parameter or a local hides it everywhere it is visible. A global variable
   called `unhook` hides it only once it has been assigned (in a library program too), but one called `on_gt` (say) hides
   `on_gt()` in the whole program, since the wait and `on_*` calls are compiled specially. A library
-  program called `wait_lte`, `wait_gte`, `on_lte` or `on_gte` can still be imported, and hides the
+  program called `wait_lte`, `wait_gte`, `on_lte`, `on_gte` or `on_timer` can still be imported, and hides the
   builtin in the program that imports it. A program's own name never hides the builtin in the library
   programs it imports (6.5).
 

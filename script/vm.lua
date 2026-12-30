@@ -682,6 +682,18 @@ local CMP = {
 -- Signal references among the names pick the wire too (spec 5.3).
 -- whole: both wires were given as `input` (see whole_waits in script/compiler.lua).
 local function read_event(ctx, stack, last, kind, chan, count, prefix, whole)
+  if kind == "timer" then -- on_timer(ticks, f)
+    local n = stack[last]
+    if V.is_ref(n) then n = ctx.deref(n) end
+    if not (V.intlike(n) or V.is_float(n)) then
+      return nil, "on_timer() needs a number of ticks, got " .. typename(n)
+    end
+    local shown = V.str(n)
+    n = V.num(n)
+    if n ~= n or n == math.huge then return nil, "on_timer() needs a number of ticks, got " .. shown end
+    if n < 1 then return nil, "on_timer() needs 1 tick or more, got " .. shown end
+    return { kind = kind, every_ticks = floor(n) }, last - 1
+  end
   local nnames = (kind == "any" and count) or ((kind == "change" or kind == "power" or kind == "empty" or kind == "nonempty") and 0) or 1
   local nvals = CMP[kind] and 1 or 0 -- the value to compare with
   local fixed = whole or chan ~= "both" -- the wire was given, so signal references must be on it
@@ -777,6 +789,8 @@ local function snapshot(vm, host, w)
     w.snap, w.snap_s = now.v, now.s
   elseif w.kind == "signal" then
     w.snap = host.read(w.chan, w.sigs[1].sig) or 0
+  elseif w.kind == "timer" then
+    w.next = host.tick() + w.every_ticks
   end
 end
 
@@ -804,7 +818,7 @@ M.find_handler = find_handler
 local function handler_args(h, r)
   local kind = h.kind
   if h.every or kind == "change" or kind == "nonempty" then return { r }, 1 end
-  if kind == "empty" or kind == "power" then return {}, 0 end
+  if kind == "empty" or kind == "power" or kind == "timer" then return {}, 0 end
   return { r[1], r[2] }, 2
 end
 
@@ -817,7 +831,7 @@ local function check_handlers(vm, host)
     if h and not h.pending then
       local r = M.check_wait(vm, host, h, false)
       local hit
-      if h.kind == "change" or h.kind == "signal" then
+      if h.kind == "change" or h.kind == "signal" or h.kind == "timer" then
         hit = r ~= nil
       else
         hit = r ~= nil and not h.prev
@@ -2061,7 +2075,13 @@ function M.check_wait(vm, host, w, first)
     if #keys == 0 then return nil end -- red and green cancel out
     return V.list(out, #keys)
   end
-  if kind == "power" then
+  if kind == "timer" then
+    -- keeps its beat: a late call (busy program, no power) is made once, and the ones after it are on time
+    local late = host.tick() - w.next
+    if late < 0 then return nil end
+    w.next = w.next + (floor(late / w.every_ticks) + 1) * w.every_ticks
+    return true
+  elseif kind == "power" then
     if host.full_power == nil or host.full_power() then return true end
     return nil
   elseif kind == "change" then
@@ -2155,7 +2175,7 @@ end
 
 -- Pause / resume. A paused VM keeps its place, variables and outputs; the
 -- host just doesn't step it (see M.wake / M.run). Every tick deadline it
--- holds (wait(n), timeout= of the event waits and of wait_until) is moved
+-- holds (wait(n), on_timer, timeout= of the event waits and of wait_until) is moved
 -- later by the paused time on resume, so a pause doesn't eat into them.
 function M.pause(vm, now)
   if vm.paused or (vm.status ~= "running" and vm.status ~= "waiting") then return false end
@@ -2184,6 +2204,9 @@ function M.resume(vm, now)
     if vm.wake_tick then vm.wake_tick = vm.wake_tick + d end
     if vm.wait and vm.wait.deadline then vm.wait.deadline = vm.wait.deadline + d end
     for _, u in ipairs(vm.untils or {}) do u.deadline = u.deadline + d end
+    for _, h in ipairs(vm.handlers or {}) do
+      if h.next then h.next = h.next + d end -- on_timer
+    end
     local m = vm.hmain -- a handler call was running: the main program's wait moves too
     if m then
       if m.wake_tick then m.wake_tick = m.wake_tick + d end

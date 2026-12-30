@@ -349,8 +349,9 @@ end
 
 -- Programs of the test board and the examples that use something newer than a release, by that release.
 -- They aren't compared with it, so new things go in a file of their own.
-local NEWER = { ["v1.3.3"] = { ["tests/ingame/15_assert_display.py"] = true, ["tests/ingame/16_library_mods.py"] = true },
-  ["v1.4.0"] = { ["tests/ingame/16_library_mods.py"] = true } }
+local NEWER = { ["v1.3.3"] = { ["tests/ingame/15_assert_display.py"] = true, ["tests/ingame/16_library_mods.py"] = true,
+  ["tests/ingame/17_timer.py"] = true },
+  ["v1.4.0"] = { ["tests/ingame/16_library_mods.py"] = true, ["tests/ingame/17_timer.py"] = true } }
 
 test("releases: every program the last release compiles does the same here", function()
   local old, new = engine(last_release), engine()

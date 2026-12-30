@@ -42,12 +42,14 @@ for name, kind in pairs(WAIT_EVENTS) do
   ON_EVENTS[on] = kind
   SPECIAL[on] = true
 end
+ON_EVENTS.on_timer = "timer" -- on_timer(ticks, f): no wait does this, wait(n) is close
+SPECIAL.on_timer = true
 -- Names added after 1.1.0: a program may still use them for its own variables, functions and
 -- parameters, which then hide the builtin (so older programs keep compiling).
 local SOFT = { unhook = true, quality_of = true, wait_lte = true, wait_gte = true, display = true }
 for name in pairs(ON_EVENTS) do SOFT[name] = true end
 -- Names added after 1.3.2: an import may use them too, so a program called on_lte can still be imported.
-local IMPORTABLE = { wait_lte = true, wait_gte = true, on_lte = true, on_gte = true, display = true }
+local IMPORTABLE = { wait_lte = true, wait_gte = true, on_lte = true, on_gte = true, display = true, on_timer = true }
 
 local RESERVED = { input = true, output = true, math = true }
 -- Calls the compiler handles itself that are neither SPECIAL nor builtins.FUNCS (a
@@ -516,14 +518,15 @@ local function compile_ast(ast, resolve_signal, opts)
         end
         local as_value -- a signal is given by an expression, which can be a reference
         local want = ({ change = 0, power = 0, empty = 0, nonempty = 0, signal = 1, lt = 2, gt = 2, lte = 2, gte = 2,
-          eq = 2, neq = 2 })[kind]
+          eq = 2, neq = 2, timer = 1 })[kind]
+        local no_wire = kind == "power" or kind == "timer"
         -- a trailing input / input.red / input.green is the wire, and so is one argument
         -- more than the call takes (a wire reference, checked when it runs)
         local last = pos[#pos]
         if last and last.k == "port" then
           set_chan(wire_of(last), last)
           pos[#pos] = nil
-        elseif last and want and #pos == want + 1 and kind ~= "power" then
+        elseif last and want and #pos == want + 1 and not no_wire then
           wire_arg(last)
           pos[#pos] = nil
         end
@@ -559,16 +562,17 @@ local function compile_ast(ast, resolve_signal, opts)
         else
           if #pos ~= want then
             local hint = ({ [0] = "no signal arguments", "a signal name", "a signal name and a value" })[want]
+            if kind == "timer" then hint = "a number of ticks" end
             if is_on then
-              err_at(n, name .. "() takes " .. hint .. (kind == "power" and "" or " (plus optional wire)")
+              err_at(n, name .. "() takes " .. hint .. (no_wire and "" or " (plus optional wire)")
                 .. ", then a handler function")
             end
-            err_at(n, name .. "() takes " .. hint .. (kind == "power" and "" or " (plus optional wire, timeout=)"))
+            err_at(n, name .. "() takes " .. hint .. (no_wire and "" or " (plus optional wire, timeout=)"))
           end
-          if want >= 1 then signal_arg(pos[1]) end
+          if kind == "timer" then expr(pos[1]) elseif want >= 1 then signal_arg(pos[1]) end
           if want == 2 then expr(pos[2]) end
         end
-        if kind == "power" and (chan or dyn) then err_at(n, name .. "() takes no wire") end
+        if no_wire and (chan or dyn) then err_at(n, name .. "() takes no wire") end
         if dyn then
           uses_refs = true
           expr(dyn)
