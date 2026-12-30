@@ -3839,7 +3839,7 @@ end)
 -- control.lua with stand-ins for the game, for the library and processor paths.
 local function with_control(fn)
   local saved = {}
-  for _, k in ipairs({ "defines", "script", "remote", "commands", "storage", "game", "prototypes", "settings", "log", "helpers" }) do
+  for _, k in ipairs({ "defines", "script", "remote", "commands", "storage", "game", "prototypes", "settings", "log", "helpers", "rendering" }) do
     saved[k] = _G[k]
   end
   local saved_gui = package.loaded["script.gui"]
@@ -3860,6 +3860,7 @@ local function with_control(fn)
   _G.commands = { add_command = function() end }
   _G.storage = {}
   local players = {}
+  _G.rendering = { clear = function() end }
   _G.game = { tick = 0, get_player = function(i) return players[i] end, players = players }
   _G.prototypes = anything()
   _G.settings = { global = { ["macroprocessor-instructions-per-tick"] = { value = 1000 } } }
@@ -5704,7 +5705,7 @@ end
 
 local MOD_FILES = { "control.lua", "data.lua", "settings.lua" }
 for _, name in ipairs({ "builtins", "compiler", "cost", "gui", "help", "int32", "lexer", "library", "parser",
-    "signals", "text", "undo", "usage", "values", "vm" }) do MOD_FILES[#MOD_FILES + 1] = "script/" .. name .. ".lua" end
+    "display", "signals", "text", "undo", "usage", "values", "vm" }) do MOD_FILES[#MOD_FILES + 1] = "script/" .. name .. ".lua" end
 for _, name in ipairs({ "entity", "graphics", "gui", "item", "model", "recipe", "signals", "technology" }) do
   MOD_FILES[#MOD_FILES + 1] = "prototypes/" .. name .. ".lua"
 end

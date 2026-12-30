@@ -39,6 +39,13 @@ def quality_of(sig):
     return "my " + sig
 eq(quality_of("x"), "my x", "a def called quality_of")
 
+# display
+def show(display):
+    return display + 1
+eq(show(2), 3, "a parameter called display")
+display = [1, 2]
+eq(display[1], 2, "a variable called display")
+
 # ref
 def make(ref):
     return ref + 1

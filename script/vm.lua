@@ -11,6 +11,7 @@
 -- }
 --
 -- Values: see script/values.lua. Outputs: vm.outputs.red / .green = {signal key -> int}.
+-- vm.display, vm.display_map: the text that display() shows above the processor and on the map (nil: none).
 
 local int32 = require("script.int32")
 local V = require("script.values")
@@ -24,7 +25,7 @@ M.MAX_DEPTH = 200
 M.MAX_HANDLERS = 100 -- event handlers per processor (spec 6.2)
 -- Builtins added after 1.1.0 that a program may also use as its own global name
 -- (see compiler SOFT): until the program assigns it, the name is still the builtin.
-M.SOFT_BUILTINS = { unhook = true, quality_of = true }
+M.SOFT_BUILTINS = { unhook = true, quality_of = true, display = true }
 
 local floor = math.floor
 local typename = V.typename

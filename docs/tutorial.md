@@ -399,6 +399,31 @@ while True:
 Handlers are called only while the main program waits, so they never change your variables in the
 middle of a calculation. It also means that a main program that never waits never lets them run.
 
+### Show something above the processor
+
+`display()` shows a text above the Macroprocessor while Alt-mode is on, so you can see how things are
+without opening it. Each call replaces the last text:
+
+```python
+while True:
+    display(f"Accumulator: {input.A}%")
+    wait(60)
+```
+
+A signal name in brackets is drawn as its icon:
+
+```python
+display(f"[iron-plate]: {input['iron-plate']}")
+```
+
+With `tag=True` the text is also a tag on the map. Add `world=False` to show it only there:
+
+```python
+display("Low power", tag=True, world=False)
+```
+
+The Tags button in the map view turns the tags off or on.
+
 ## 6. References
 
 `input.red.A` gives you a number: the value of the signal now. Often that is what you want. But if

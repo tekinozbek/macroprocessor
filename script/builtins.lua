@@ -181,6 +181,27 @@ FUNCS.print = function(ctx, args, nargs, kw)
   return V.none()
 end
 
+-- display(x, ...) sets the text shown above the processor and on the map (script/display.lua draws it).
+-- Without a text it is taken away. world=False: not above the processor. tag=True: on the map too.
+local cut = require("script.text").cut
+M.MAX_DISPLAY = 200 -- bytes, a longer text is cut
+FUNCS.display = function(ctx, args, nargs, kw)
+  local e = kw_only("display", kw, { sep = true, world = true, tag = true })
+  if e then return nil, e end
+  local sep = kw and kw.sep
+  if V.is_none(sep) then sep = nil end
+  if sep ~= nil and type(sep) ~= "string" then return nil, "display() sep must be a string" end
+  local parts = {}
+  for i = 1, nargs do parts[i] = V.str(args[i]) end
+  local text = table.concat(parts, sep or " ")
+  text = cut(text, M.MAX_DISPLAY)
+  local vm = ctx.vm.program_vm or ctx.vm -- in the console: the running program
+  text = text:find("[^\n]") and text or nil
+  vm.display = (not kw or kw.world == nil or V.truthy(kw.world)) and text or nil
+  vm.display_map = kw and kw.tag ~= nil and V.truthy(kw.tag) and text or nil
+  return V.none()
+end
+
 -- unhook(h) removes the event handler an on_*() call returned; unhook() removes them all (spec 6.2)
 FUNCS.unhook = function(ctx, args, nargs, kw)
   local e = argn("unhook", nargs, 0, 1) or no_kw("unhook", kw)

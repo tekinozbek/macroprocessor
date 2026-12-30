@@ -1,4 +1,4 @@
-# Test 15: assert.
+# Test 15: assert and display().
 failed = []
 
 def eq(got, want, what):
@@ -14,6 +14,12 @@ def checked(x):
     assert x > 0, f"{x} is too low"
     return x
 eq(checked(3), 3, "assert in a function")
+
+# display() shows a text above the processor in Alt-mode and leaves the outputs alone
+eq(display("Test", 5, sep=" = ", world=True, tag=False), None, "display gives None")
+wait(2)
+eq(len(output), 0, "display() writes no output")
+display()
 
 if failed:
     output["signal-red"] = 1

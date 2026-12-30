@@ -28,7 +28,7 @@ help(list), help(f), help(for) ...
 ## Builtins
   print len range abs min max sum sorted reversed enumerate zip any all
   list tuple dict set str int float bool round divmod pow type repr
-  format tick halt breakpoint clear cls help quality_of
+  format tick halt breakpoint clear cls help quality_of display
 
 ## Waiting
   wait(n)                            see help(wait)
@@ -319,6 +319,25 @@ the same line.
   print(f"{input['iron-plate']:>6}")      formatting: see help(f)
 
 The console keeps the last 200 lines. cls() clears it.]],
+  display = [[
+## display(x, ..., sep=" ", world=True, tag=False)
+Show a text above the processor in the game while Alt-mode is on. Each call
+replaces the text before it. display() takes the text away.
+
+  display(f"Accumulator: {input.A}%")
+  display("Iron:", input["iron-plate"])
+
+It can be up to 200 characters, on one line. The text stays when the program
+ends or pauses. Stop, Reset and running new code take it away.
+
+A name in brackets is drawn as an icon: display(f"[iron-plate]: {n}")
+
+tag=True also shows it on the map, as a map tag. world=False leaves out the
+text above the processor:
+
+  display("Low power", tag=True, world=False)    on the map only
+
+The Tags button in the map view turns the tags off or on.]],
   tick = "tick(): the current game tick (60 per second), wrapped to 32 bits.",
   abs = "abs(x): absolute value.",
   min = [[

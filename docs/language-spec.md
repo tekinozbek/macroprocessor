@@ -142,7 +142,7 @@ These work as in Python:
 - Reading a variable before anything was assigned to it is a runtime error.
 - Unlike in Python, builtin names such as `sum`, `max`, `list` or `tick` can't be used for your own
   variables, functions or parameters. Names that were added later still can: `ref`, `breakpoint`,
-  `random`, `quality_of`, `unhook`, `wait_lte`, `wait_gte` and the `on_*` names. Two functions
+  `random`, `quality_of`, `unhook`, `display`, `wait_lte`, `wait_gte` and the `on_*` names. Two functions
   can't have the same name, and a parameter or variable can't have the name of one of the program's
   functions.
 
@@ -155,7 +155,32 @@ These work as in Python:
 `format(x[, spec])`, `tick()`, `wait([n])` (n is 1 or more, and 1 if left out), the `random` module
 (`random.randint` and friends, see below), the event waits in 6.1, the event handlers in 6.2
 (`on_gt(...)`, `unhook(h)` and friends), `halt()`, `clear(x)`, `cls()` (clears the console),
-`help([name])`, `quality_of(sig)` (see 5.2), `ref(x)` (see 5.3) and `breakpoint()` (see 6.3).
+`help([name])`, `quality_of(sig)` (see 5.2), `ref(x)` (see 5.3), `breakpoint()` (see 6.3) and
+`display(*args, sep=" ", world=True, tag=False)`.
+
+`display(...)` shows a text above the processor in the game while Alt-mode is on, for example
+`display(f"Accumulator: {input.A}%")`. It joins its arguments like `print`. Each call replaces the
+text before it, and `display()` or an empty text takes it away. The text is always one line: a `\n` in
+it shows as ` | `. It is cut to 200 characters (letters outside ASCII count as 2 or more, and the
+brackets of icons count too). Like the outputs, the text stays when the program ends, pauses or fails,
+and is kept in the save. Stop, Reset and running other code take it away. Every player who can see the
+processor sees the text. In the console, `display()` changes the text too, also when the processor has
+no program. A program can still use `display` as its own name, and a library program called `display`
+can still be imported.
+
+A signal name in brackets is drawn as its icon: `display(f"[iron-plate]: {input['iron-plate']}")`. It
+takes the names of 5.1, such as `[water]`, `[signal-A]` or `[recipe:iron-gear-wheel]`, but not the
+short names of one letter or digit, so that `display([5])` shows `[5]`. The game's own rich text tags,
+such as `[item=iron-plate]` and `[color=red]`, work as well. Other text in brackets shows as typed.
+
+The text has the same size on the screen at every zoom and grows with your interface scale, like the
+game's own floating texts.
+
+`tag=True` also shows the text on the map, as a map tag that your force sees. The Tags button of the map
+view turns all map tags off or on. `world=False` leaves out the text above the processor, so
+`display("Low power", tag=True, world=False)` shows it on the map only. Each call sets both: after a
+`display("OK")` the tag is gone. If you edit or delete the tag, the next new text puts it back. Where the
+map isn't charted yet, the tag comes when it is.
 
 Format specs (f-strings, `format`, `str.format`) follow Python's mini-language:
 `[[fill]align][sign][#][0][width][,|_][.precision][type]`, align `< > ^ =`, sign `+ - space`,

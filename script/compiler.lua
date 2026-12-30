@@ -44,10 +44,10 @@ for name, kind in pairs(WAIT_EVENTS) do
 end
 -- Names added after 1.1.0: a program may still use them for its own variables, functions and
 -- parameters, which then hide the builtin (so older programs keep compiling).
-local SOFT = { unhook = true, quality_of = true, wait_lte = true, wait_gte = true }
+local SOFT = { unhook = true, quality_of = true, wait_lte = true, wait_gte = true, display = true }
 for name in pairs(ON_EVENTS) do SOFT[name] = true end
 -- Names added after 1.3.2: an import may use them too, so a program called on_lte can still be imported.
-local IMPORTABLE = { wait_lte = true, wait_gte = true, on_lte = true, on_gte = true }
+local IMPORTABLE = { wait_lte = true, wait_gte = true, on_lte = true, on_gte = true, display = true }
 
 local RESERVED = { input = true, output = true, math = true }
 -- Calls the compiler handles itself that are neither SPECIAL nor builtins.FUNCS (a

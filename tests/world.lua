@@ -25,7 +25,8 @@ local EVENTS = { "on_tick", "on_built_entity", "on_robot_built_entity", "on_spac
   "on_player_mined_entity", "on_robot_mined_entity", "on_space_platform_mined_entity", "on_player_removed",
   "on_player_left_game", "on_undo_applied", "on_object_destroyed", "on_entity_settings_pasted",
   "on_blueprint_settings_pasted", "on_player_setup_blueprint", "on_gui_opened", "on_gui_closed", "on_gui_click",
-  "on_gui_confirmed", "on_gui_text_changed", "on_gui_selection_state_changed", "on_forces_merging" }
+  "on_gui_confirmed", "on_gui_text_changed", "on_gui_selection_state_changed", "on_forces_merging", "on_forces_merged",
+  "on_player_created", "on_player_display_scale_changed" }
 
 -- The game's numbers: an input connector has the same number as a plain circuit connector.
 local CONNECTORS = { circuit_red = 1, circuit_green = 2, combinator_input_red = 1, combinator_input_green = 2,
@@ -107,7 +108,7 @@ function M.serialize(value, unit_of)
     uses[v] = (uses[v] or 0) + 1
     if uses[v] == 2 then order[#order + 1] = v shared[v] = #order end
     if uses[v] > 1 then return end
-    if getmetatable(v) ~= nil then error("a table with a metatable can't be saved") end
+    if getmetatable(v) ~= nil and not rawget(v, "_tag") then error("a table with a metatable can't be saved") end
     for _, k in ipairs(sorted_keys(v)) do count(v[k]) end
   end
   count(value)
@@ -515,13 +516,120 @@ function M.new(opts)
     get_player = function(i) return w.players[i] end, get_surface = function() return surface end })
   w.game = game
   env.log = function(m) w.logged[#w.logged + 1] = tostring(m) end
-  env.helpers = strict("LuaHelpers", { is_valid_sprite_path = function() return true end, create_profiler = function()
+  env.helpers = strict("LuaHelpers", { is_valid_sprite_path = function(path) return not (w.no_sprite and w.no_sprite[path]) end, create_profiler = function()
     return { reset = function() end, stop = function() end, add = function() end, divide = function() end }
   end })
   env.commands = { add_command = function(name, _, f) w.commands = w.commands or {} w.commands[name] = f end }
   env.remote = { add_interface = function(name, t) w.remotes = w.remotes or {} w.remotes[name] = t end }
+  -- drawn texts: drawn[id] = { unit, y, text, mode, ... }. They go with their entity.
+  local drawn, next_drawn = from and from.drawn or {}, from and from.next_drawn or 0
+  local DRAWN_KEYS = { text = "string", use_rich_text = "boolean", visible = "boolean", players = "table", forces = "table" }
+  local function indices(list) -- (an empty list means everyone, like nil)
+    local t = {}
+    for _, one in ipairs(list or {}) do t[type(one) == "table" and one.index or one] = true end
+    return next(t) and t or nil
+  end
+  local function set_drawn(o, k, v)
+    if (k == "players" or k == "forces") then v = indices(v) end
+    o[k] = v
+  end
+  local function render_object(id)
+    local o = drawn[id]
+    if not (o and w.entities[o.unit] and w.entities[o.unit].valid) then return nil end
+    return setmetatable({}, {
+      __index = function(_, k)
+        assert(drawn[id], "LuaRenderObject was removed")
+        if k == "id" then return id end
+        if k == "destroy" then return function() drawn[id] = nil end end
+        error("LuaRenderObject doesn't contain key " .. tostring(k), 2)
+      end,
+      __newindex = function(_, k, v)
+        local ok = DRAWN_KEYS[k] == type(v) or v == nil and DRAWN_KEYS[k] == "table"
+        assert(drawn[id] and ok, "LuaRenderObject key " .. tostring(k) .. " can't be written")
+        set_drawn(o, k, v)
+      end,
+    })
+  end
+  env.rendering = strict("LuaRendering", {
+    draw_text = function(spec)
+      local e = spec.target.entity
+      assert(type(spec.text) == "string" and spec.color and spec.surface == surface and e.valid, "draw_text")
+      next_drawn = next_drawn + 1
+      w.draws = (w.draws or 0) + 1
+      local o = { text = spec.text, use_rich_text = spec.use_rich_text or false, unit = e.unit_number, y = spec.target.offset[2], alt = spec.only_in_alt_mode or false,
+        mode = spec.render_mode or "game", scale = spec.scale or 1, zoom = spec.scale_with_zoom or false,
+        visible = spec.visible ~= false }
+      set_drawn(o, "players", spec.players)
+      set_drawn(o, "forces", spec.forces)
+      drawn[next_drawn] = o
+      return render_object(next_drawn)
+    end,
+    get_object_by_id = render_object,
+    clear = function(mod) assert(mod == "macroprocessor") for id in pairs(drawn) do drawn[id] = nil end end,
+  })
+  w.drawn = drawn
+  -- What a player sees above an entity in Alt-mode (no player: player 1, or everyone). nil: nothing.
+  function w.display(e, player)
+    local index, text = player and player.index or next(w.players) and 1, nil
+    for _, id in ipairs(sorted_keys(drawn)) do
+      local o = drawn[id]
+      if o.unit == e.unit_number and (not o.players or o.players[index]) then
+        assert(not text, "two texts at once")
+        assert(o.alt and o.visible and not o.forces and o.mode == "game", "every force sees it, in Alt-mode only")
+        assert(o.use_rich_text == (o.text:find("%[[%a%-]+=") ~= nil), "rich text only where it is needed")
+        assert(o.zoom and o.scale == (w.players[index] and w.players[index].display_scale or 1),
+          "the same size at every zoom, and it grows with the player's interface scale")
+        text = o.text
+      end
+    end
+    return text
+  end
+
+  -- map tags: map_tags[id] = { force, position, text }. In a save, a tag is a table with only its id.
+  local map_tags, next_tag = from and from.map_tags or {}, from and from.next_tag or 0
+  local TAG = {}
+  TAG.__index = function(t, k)
+    local tag = map_tags[rawget(t, "_tag")]
+    if k == "valid" then return tag ~= nil end
+    assert(tag, "LuaCustomChartTag was removed")
+    if k == "text" then return tag.text end
+    if k == "force" then return forces[tag.force] end
+    if k == "destroy" then return function() map_tags[rawget(t, "_tag")] = nil end end
+    error("LuaCustomChartTag doesn't contain key " .. tostring(k), 2)
+  end
+  TAG.__newindex = function(t, k, v)
+    assert(map_tags[rawget(t, "_tag")] and k == "text" and type(v) == "string", "LuaCustomChartTag key " .. tostring(k))
+    map_tags[rawget(t, "_tag")].text = v
+    w.tag_writes = (w.tag_writes or 0) + 1
+  end
+  local function add_tag(force, on, spec)
+    assert(on == surface and type(spec.text) == "string" and spec.position.x, "add_chart_tag")
+    if w.uncharted then return nil end
+    next_tag = next_tag + 1
+    map_tags[next_tag] = { force = force, position = { x = spec.position.x, y = spec.position.y }, text = spec.text }
+    return setmetatable({ _tag = next_tag }, TAG)
+  end
   for i, force in ipairs(forces) do
     rawset(force, "connected_players", {})
+    rawset(force, "add_chart_tag", function(on, spec) return add_tag(i, on, spec) end)
+  end
+  local function load_tags(t, seen)
+    if seen[t] or state[t] then return end
+    seen[t] = true
+    if rawget(t, "_tag") then setmetatable(t, TAG) return end
+    for _, v in pairs(t) do if type(v) == "table" then load_tags(v, seen) end end
+  end
+  w.map_tags = map_tags
+  -- The text a player sees on the map at an entity, with the game's Tags option on. nil: nothing.
+  function w.map_text(e, player)
+    local text
+    for _, tag in pairs(map_tags) do
+      if tag.force == player.force.index and tag.position.x == e.position.x and tag.position.y == e.position.y then
+        assert(not text, "two tags at once")
+        text = tag.text
+      end
+    end
+    return text
   end
   env.script = strict("LuaBootstrap", {
     on_event = function(id, f, filter)
@@ -591,6 +699,7 @@ function M.new(opts)
       p.sounds[#p.sounds + 1] = spec.path
     end
     table.insert(p.force.connected_players, p)
+    p.display_scale = o.display_scale or 1
     p.undo_redo_stack = { get_undo_item_count = function() return 0 end }
     -- opened: writing it closes what is open, also when it is the same again. The mod hears of the
     -- close first; what it opens then is closed without notice when something else was to open.
@@ -759,9 +868,9 @@ function M.new(opts)
     local players = {}
     for _, i in ipairs(sorted_keys(w.players)) do
       local p = w.players[i]
-      players[#players + 1] = { index = i, name = p.name, force = p.force.index, admin = p.admin }
+      players[#players + 1] = { index = i, name = p.name, force = p.force.index, admin = p.admin, display_scale = p.display_scale }
     end
-    return M.serialize({ tick = game.tick, next_unit = next_unit, next_reg = next_reg, entities = list, players = players,
+    return M.serialize({ tick = game.tick, next_unit = next_unit, next_reg = next_reg, drawn = drawn, next_drawn = next_drawn, map_tags = map_tags, next_tag = next_tag, entities = list, players = players,
       storage = env.storage }, function(t) return state[t] and state[t].unit_number end)
   end
 
@@ -770,6 +879,7 @@ function M.new(opts)
     for _, p in ipairs(from.players) do w.player(p.index, p) end
     for _, s in ipairs(from.entities) do new_entity(s) end
     w.storage = M.deserialize(opts.save, function(unit) return w.entities[unit] or gone end).storage
+    load_tags(w.storage, {})
   else
     w.storage = {}
   end

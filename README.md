@@ -40,6 +40,8 @@ while True:
 - Event handlers such as `on_lt("iron-plate", 100, refill)` and `on_change(input.red, print)` call
   a function when something happens on the input, while the program does its own work.
   `unhook(h)` removes one, and `output.set("E", 1)` writes an output from inside a lambda.
+- `display(f"Accumulator: {input.A}%")` shows a text above the processor while Alt-mode is on.
+  `tag=True` also shows it as a tag on the map. `[iron-plate]` in the text becomes an icon.
 - A Library sidebar in the editor works like a file list: save programs by name and click one to
   load it into any processor. The top list is your own programs, and the Shared library is shared by
   your force. Both are saved with the map. Each row shows how many processors are running the
@@ -121,7 +123,8 @@ graphics/     sprites and icons: the entity and item icon are rendered from blen
 blender/      the 3D model and its render scripts (see blender/README.md)
 docs/         language spec, tutorial
 script/       lexer, parser, compiler, VM (pure Lua), builtins, values, 32-bit ints, text, step costs,
-              signal names, the program Library and how many run each program, editor GUI, help text
+              signal names, the program Library and how many run each program, display() texts, editor GUI,
+              help text
 tests/        the tests: lua tests/run.lua (Lua 5.2+, needs git with the version tags)
 tests/ingame/ the in-game test board: a blueprint of test programs to run in a real game
 ```

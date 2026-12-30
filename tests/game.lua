@@ -1952,6 +1952,335 @@ test("assert: in a handler, with circuit signals and in a copy", function()
   eq(p.vm.status, "waiting")
 end)
 
+-- display() ---------------------------------------------------------------------------------------------------
+
+test("display: shows a text above the processor in Alt-mode, and each call replaces it", function()
+  local w = World.new()
+  local p, e = w.build({ player = 1, source = "for p in range(3):\n    display(f'Accumulator: {p}%')\n    wait()\n"
+    .. "display('a', 1, 2.5, None)\nwait()\ndisplay('a', 'b', sep='')\nwait()\ndisplay('top\\n\\nbottom')\nwait()\n"
+    .. "display('one')\nwait()\ndisplay()\nwait()\ndisplay('')\nwait()\ndisplay('end')\n" })
+  eq(w.display(e), nil)
+  for _, want in ipairs({ "Accumulator: 0%", "Accumulator: 1%", "Accumulator: 2%", "a 1 2.5 None", "ab", "top |  | bottom",
+      "one", "nothing", "nothing", "end" }) do
+    w.tick(1)
+    eq(w.display(e) or "nothing", want, tostring(p.vm.error))
+  end
+  w.tick(5)
+  eq(p.vm.status, "halted")
+  eq(w.display(e), "end", "it stays when the program has ended")
+  eq(w.draws, 2, "a changed text is written to the same object")
+  local other = w.build({ player = 1, source = "display('other')\n" })
+  w.tick(1)
+  eq(w.display(e) .. w.display(other.entity), "endother")
+end)
+
+test("display: Stop, new code and an error in the code take it away, a pause and a failure don't", function()
+  local SHOW = "display('on')\nwait(1000)\n"
+  local w, p, player, e = editor(SHOW)
+  w.tick(1)
+  eq(w.display(e), "on")
+  w.press(player, "pause")
+  w.tick(1)
+  eq(w.display(e), "on")
+  w.press(player, "stop")
+  w.tick(1)
+  eq(w.display(e), nil)
+  w.press(player, "run")
+  w.tick(1)
+  eq(w.display(e), "on")
+  w.type(player, "wait(1000)\n")
+  w.press(player, "run")
+  w.tick(1)
+  eq(w.display(e), nil)
+  w.type(player, "display('last')\nx = 1 // 0\n")
+  w.press(player, "run")
+  w.tick(1)
+  eq(p.vm.status, "error")
+  eq(w.display(e), "last")
+  w.type(player, "x = \n")
+  w.press(player, "run")
+  w.tick(1)
+  eq(w.display(e), nil)
+  -- typed in the console, it acts on the running program
+  w.type(player, SHOW)
+  w.press(player, "run")
+  w.tick(1)
+  w.enter(player, "mp_console_input", "display('console')")
+  w.tick(1)
+  eq(w.display(e), "console")
+end)
+
+test("display: from the console, without a program or with one that never calls it", function()
+  for _, src in ipairs({ "", "x = (\n", "x = 1\n", "wait(1000)\n", "x = 1 // 0\n" }) do
+    local w, _, player, e = editor(src)
+    w.tick(2)
+    w.enter(player, "mp_console_input", "display('hello', tag=True)")
+    w.tick(3)
+    eq(w.display(e), "hello", src)
+    eq(w.map_text(e, player), "hello", src)
+    w.enter(player, "mp_console_input", "1 + 1")
+    w.tick(1)
+    eq(w.display(e), "hello", "another line leaves it")
+    local l = World.load(w.save())
+    l.tick(1)
+    eq(l.display(l.entities[e.unit_number]), "hello", "it is saved")
+    w.enter(player, "mp_console_input", "display()")
+    w.tick(1)
+    eq(w.display(e), nil, src)
+    w.enter(player, "mp_console_input", "display('again')")
+    w.type(player, "wait(999)\n")
+    assert(w.press(player, "run") ~= false, "Run isn't grey")
+    w.tick(1)
+    eq(w.display(e), nil, "running code takes it away")
+  end
+end)
+
+test("display: on the map it is a map tag of the force", function()
+  local w = World.new()
+  local p, e = w.build({ player = 1, source = "display('a\\nb', tag=True)\nwait(5)\ndisplay('c', tag=True)\nwait(5)\n"
+    .. "display()\nwait(5)\ndisplay('d', tag=True)\n" })
+  local one, two, enemy = w.players[1], w.player(2), w.player(3, { force = 2 })
+  w.tick(1)
+  eq(w.map_text(e, one), "a | b", "the game can't break lines there")
+  eq(w.map_text(e, two), "a | b")
+  eq(w.map_text(e, enemy), nil)
+  w.tick(5)
+  eq(w.map_text(e, one), "c")
+  eq(w.tag_writes, 1, "the same tag")
+  w.tick(5)
+  eq(w.map_text(e, one), nil)
+  eq(next(w.map_tags), nil)
+  w.tick(5)
+  eq(w.map_text(e, one), "d")
+  -- a player can delete it
+  p.display_tag.destroy()
+  w.tick(120)
+  eq(w.map_text(e, one), nil, "it stays away until there is a new text")
+  w.raise("on_player_display_scale_changed", { player_index = 1, old_scale = 1 })
+  w.raise("on_player_created", { player_index = 2 })
+  w.tick(1)
+  eq(w.map_text(e, one), nil, "also when the players change")
+  w.open(one, e)
+  w.enter(one, "mp_console_input", "display('new', tag=True)")
+  w.tick(1)
+  eq(w.map_text(e, one), "new")
+  -- it goes with the processor
+  w.raise("on_player_mined_entity", { entity = e, player_index = 1 })
+  e.destroy()
+  local reg = next(w.storage.by_registration)
+  w.raise("on_object_destroyed", { registration_number = reg })
+  eq(next(w.map_tags), nil)
+end)
+
+test("display: world= and tag= choose where it shows", function()
+  local function shown(args)
+    local w = World.new()
+    local p, e = w.build({ player = 1, source = "display(" .. args .. ")\n" })
+    w.tick(1)
+    eq(p.vm.error, nil, args)
+    return (w.display(e) or "-") .. "/" .. (w.map_text(e, w.players[1]) or "-")
+  end
+  eq(shown("'a'"), "a/-", "above the processor only")
+  eq(shown("'a', tag=True"), "a/a")
+  eq(shown("'a', tag=True, world=False"), "-/a")
+  eq(shown("'a', world=False"), "-/-")
+  eq(shown("'a', world=1, tag=0"), "a/-", "like Python: 0 is False")
+  eq(shown("tag=True"), "-/-")
+  -- each call replaces both, and only the one that changed is written
+  local w = World.new()
+  local _, e = w.build({ player = 1, source = "display('a', tag=True)\nwait()\ndisplay('b', world=False, tag=True)\nwait()\n"
+    .. "display('c')\nwait()\ndisplay('d', tag=True)\nwait()\ndisplay()\n" })
+  for _, want in ipairs({ "a/a", "-/b", "c/-", "d/d", "-/-" }) do
+    w.tick(1)
+    eq((w.display(e) or "-") .. "/" .. (w.map_text(e, w.players[1]) or "-"), want)
+  end
+end)
+
+test("display: the map tag waits until the map is charted", function()
+  local w = World.new()
+  w.uncharted = true
+  local _, e = w.build({ player = 1, source = "display('[coal]\\nb', tag=True)\nwait(1000)\n" })
+  w.tick(70)
+  eq(w.map_text(e, w.players[1]), nil)
+  eq(w.display(e), "[img=item/coal] | b")
+  w.uncharted = nil
+  w.tick(60)
+  eq(w.map_text(e, w.players[1]), "[img=item/coal] | b")
+end)
+
+test("display: as big as the floating texts, which grow with each player's interface scale", function()
+  local w = World.new()
+  local one, two = w.player(1, { display_scale = 1.75 }), w.player(2, { display_scale = 1.75 })
+  local _, e = w.build({ player = 1, source = "display('a')\nwait(5)\ndisplay('b')\nwait(1000)\n" })
+  w.tick(1)
+  eq(w.display(e, one) .. w.display(e, two), "aa") -- (w.display checks the scale)
+  eq(w.draws, 1, "the same scale: the same object")
+  two.display_scale = 1
+  w.raise("on_player_display_scale_changed", { player_index = 2, old_scale = 1.75 })
+  eq(w.display(e, one) .. w.display(e, two), "aa")
+  local draws = w.draws
+  w.tick(5)
+  eq(w.display(e, one) .. w.display(e, two), "bb")
+  eq(w.draws, draws, "a changed text is written to the same objects")
+  local three = w.player(3, { display_scale = 2 })
+  w.raise("on_player_created", { player_index = 3 })
+  eq(w.display(e, three), "b")
+end)
+
+test("display: names in brackets are icons", function()
+  local function shown(text)
+    local w = World.new()
+    local p, e = w.build({ player = 1, source = "display(" .. text .. ", tag=True)\n" })
+    w.tick(1)
+    eq(w.map_text(e, w.players[1]), w.display(e))
+    return w.display(e), p.vm.error
+  end
+  eq(shown("f'[iron-plate]: {5 * 2}'"), "[img=item/iron-plate]: 10")
+  eq(shown("'[water] [signal-red][recipe:iron-gear-wheel]'"), "[img=fluid/water] [img=virtual-signal/signal-red][img=recipe/iron-gear-wheel]")
+  eq(shown("'[iron-plate@uncommon]'"), "[img=item/iron-plate]", "an icon has no quality")
+  eq(shown("'[item=iron-plate] [color=red]x[/color]'"), "[item=iron-plate] [color=red]x[/color]", "the game's own tags")
+  eq(shown("'[virtual-signal=signal-red] Low'"), "[virtual-signal=signal-red] Low") -- (w.display checks that it is drawn as one)
+  eq(shown("'[no-such-thing] [] [[coal]] [a b]'"), "[no-such-thing] [] [[img=item/coal]] [a b]")
+  eq(shown("[5]"), "[5]", "a list, not the signal of the digit 5")
+  eq(shown("f\"[iron-plate]: {input['iron-plate']}\""), "[img=item/iron-plate]: 0", "the example in the docs")
+  -- the same objects show texts with and without icons
+  local w = World.new()
+  w.no_sprite = { ["item/coal"] = true }
+  local bare = select(2, w.build({ player = 1, source = "display('[coal]')\n" }))
+  w.tick(1)
+  eq(w.display(bare), "[coal]", "no icon in the game: as typed")
+  w = World.new()
+  local _, e = w.build({ player = 1, source = "display('a')\nwait()\ndisplay('[coal]')\nwait()\ndisplay('b')\n" })
+  for _, want in ipairs({ "a", "[img=item/coal]", "b" }) do w.tick(1) eq(w.display(e), want) end
+  eq(w.draws, 1)
+end)
+
+test("display: a merge of forces gives the processors that moved a new tag", function()
+  local w = World.new()
+  local SHOW = "display('a', tag=True)\nwait(1000)\n"
+  local _, e = w.build({ player = 1, source = SHOW })
+  local _, f = w.build({ player = 2, force = 2, source = SHOW })
+  w.tick(1)
+  eq(w.map_text(f, w.players[1]), nil)
+  local kept = w.storage.processors[e.unit_number].display_tag
+  w.raise("on_forces_merging", { source = f.force, destination = e.force })
+  w.state(f).force = 1
+  w.raise("on_forces_merged", { source_index = 2, source_name = "enemy", destination = e.force })
+  eq(w.map_text(e, w.players[1]) .. w.map_text(f, w.players[1]), "aa")
+  eq(w.storage.processors[e.unit_number].display_tag, kept, "the other one keeps its tag")
+  local n = 0
+  for _ in pairs(w.map_tags) do n = n + 1 end
+  eq(n, 2, "none is left behind")
+end)
+
+test("display: a removed player's text goes, and the players are looked up once per tick", function()
+  local w = World.new()
+  local one = w.player(1)
+  w.player(2, { display_scale = 2 })
+  for _ = 1, 3 do w.build({ player = 1, source = "display('a')\nwait(5)\ndisplay('b')\nwait(1000)\n" }) end
+  w.tick(1)
+  local function drawn()
+    local n = 0
+    for _ in pairs(w.drawn) do n = n + 1 end
+    return n
+  end
+  eq(drawn(), 6)
+  w.players[2] = nil
+  w.raise("on_player_removed", { player_index = 2 })
+  eq(drawn(), 3)
+  local reads, mt = 0, getmetatable(one)
+  local before = mt.__index
+  one.display_scale = nil
+  mt.__index = function(t, k)
+    if k == "display_scale" then reads = reads + 1 return 1 end
+    return before(t, k)
+  end
+  w.tick(5)
+  eq(reads, 1)
+end)
+
+test("display: Stop and new code take away a text from the console without a program", function()
+  for _, src in ipairs({ "", "x = (\n" }) do
+    local w, _, player, e = editor(src)
+    local function show()
+      w.enter(player, "mp_console_input", "display('hello', tag=True)")
+      w.tick(1)
+      eq(w.display(e), "hello")
+    end
+    show()
+    w.remotes.macroprocessor.stop(e.unit_number)
+    w.tick(1)
+    eq(w.display(e), nil, "Stop")
+    eq(w.map_text(e, player), nil, "Stop")
+    show()
+    w.type(player, "y = (\n") -- (it doesn't compile either)
+    w.press(player, "run")
+    w.tick(1)
+    eq(w.display(e), nil, "new code")
+    eq(w.map_text(e, player), nil, "new code")
+    -- an upgrade keeps it
+    show()
+    w.raise("on_robot_mined_entity", { entity = e })
+    local at = e.position
+    e.destroy()
+    local _, f = w.build({ event = "on_robot_built_entity", position = at })
+    w.tick(1)
+    eq(w.display(f), "hello", "upgrade")
+    eq(w.map_text(f, player), "hello", "upgrade")
+  end
+end)
+
+test("display: it can be used before the program gives the name another meaning", function()
+  local w = World.new()
+  local p, e = w.build({ player = 1, source = "display('x')\nif input.A:\n    display = 3\nwait(5)\n" })
+  w.tick(1)
+  eq(p.vm.error, nil)
+  eq(w.display(e), "x")
+end)
+
+test("display: a save and an upgrade keep it", function()
+  local w = World.new()
+  local _, e = w.build({ player = 1, source = "display('a\\nb', tag=True)\nwait(5)\ndisplay('c', tag=True)\nwait(1000)\n" })
+  w.tick(2)
+  local l = World.load(w.save())
+  l.configuration_changed()
+  local f = l.entities[e.unit_number]
+  eq(l.display(f), "a | b")
+  l.tick(5)
+  eq(l.display(f), "c")
+  eq(l.draws, nil, "the text of the save is used again")
+  eq(l.map_text(f, l.players[1]), "c", "and its map tag")
+  l.raise("on_robot_mined_entity", { entity = f })
+  local at = f.position
+  f.destroy()
+  local _, g = l.build({ event = "on_robot_built_entity", position = at })
+  l.tick(1)
+  eq(l.display(g), "c")
+  l.raise("on_object_destroyed", { registration_number = next(l.storage.by_registration) })
+end)
+
+test("display: limits, arguments and handlers", function()
+  local function shown(src)
+    local w, p, e, red = with_inputs(src, {}, {})
+    w.tick(2)
+    w.set(red, { { "virtual", "signal-A", 7 } })
+    w.tick(3)
+    return w.display(e), p.vm.error
+  end
+  eq(shown("display('x' * 200)\n"), ("x"):rep(200))
+  eq(shown("display('x' * 201)\n"), ("x"):rep(200) .. "...")
+  eq(shown("display('x' + '\195\169' * 150)\n"), "x" .. ("\195\169"):rep(99) .. "...", "no half characters")
+  eq(shown("display('1\\n2\\n3\\n4\\n5\\n6\\n7')\n"), "1 | 2 | 3 | 4 | 5 | 6 | 7")
+  eq(shown("display('a\\n\\n')\n"), "a")
+  eq(shown("display('\\n')\n"), nil)
+  eq(shown("display('[item=iron-plate]')\n"), "[item=iron-plate]")
+  eq(shown("on_gt('A', 5, display)\n"), "signal-A 7")
+  local _, e = shown("display('a', end='')\n")
+  has(e, "display() got an unexpected keyword argument 'end'")
+  _, e = shown("display('a', sep=1)\n")
+  has(e, "display() sep must be a string")
+end)
+
 -- Other mods ----------------------------------------------------------------------------------------------
 
 test("game: the remote interface does what its functions say", function()

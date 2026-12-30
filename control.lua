@@ -18,6 +18,11 @@
 --   written = { red = {key -> value}|nil, green = ... }|nil, -- what out_red / out_green hold (see write_wire)
 --   lib_unrun = true|nil,       -- the program it is linked to was only loaded, not run (script/usage.lua)
 --   deleted = { by = player_index, source = string }|nil, -- the program that was open here when it was deleted
+--   display, display_map = string|nil, -- the display() texts from the console, while there is no vm
+--   display_drawn = string|nil, -- the display() text that is drawn above it now, and the ids of its
+--   display_ids = { id, ... }|nil, -- render objects (see script/display.lua)
+--   display_tagged = string|nil, -- the display() text that is on the map now, and its map tag
+--   display_tag = LuaCustomChartTag|nil,
 --   no_power = bool, frozen = bool, -- why it doesn't run (see read_power)
 -- }
 -- storage.open_guis[player_index] = unit_number
@@ -30,6 +35,7 @@ local int32 = require("script.int32")
 local library = require("script.library")
 local cost = require("script.cost")
 local usage = require("script.usage")
+local display = require("script.display")
 local cut = require("script.text").cut
 
 local MAIN = "macroprocessor"
@@ -262,6 +268,7 @@ local function start_program(proc, source, run, owner, modules, owner_name)
   proc.draft = nil
   proc.compile_error = nil
   proc.import_error = nil
+  proc.display, proc.display_map = nil, nil
   local lines = gui.console_lines(proc)
   local prog, err = compile(source, { modules = modules or from_library(force_of(proc), owner),
     owner_name = owner_name })
@@ -428,6 +435,7 @@ local function stop_program(proc, why)
     rewind(proc)
   else
     clear_outputs(proc)
+    proc.display, proc.display_map = nil, nil -- (from the console)
   end
 end
 
@@ -581,7 +589,8 @@ local function remember_mined(entity)
 end
 
 local KEPT = { "source", "draft", "compile_error", "import_error", "import_ids", "import_owner", "lib_name",
-  "lib_private", "lib_owner", "lib_unrun", "breakpoints", "vm", "console" }
+  "lib_private", "lib_owner", "lib_unrun", "breakpoints", "vm", "console", "display",
+  "display_map" }
 
 -- Moves the program of the processor that an upgrade replaced to the new one, where it carries on
 -- with its variables, outputs and console. Returns whether there was one.
@@ -673,6 +682,7 @@ local function on_destroyed(event)
       local e = proc[field]
       if e and e.valid then e.destroy() end
     end
+    display.remove_tag(proc)
   end
   for player_index, u in pairs(storage.open_guis) do
     if u == unit then
@@ -749,6 +759,7 @@ local function on_player_removed(event)
       "pending_scroll_again", "pending_editor_scroll" }) do
     if storage[key] then storage[key][i] = nil end
   end
+  display.refresh()
 end
 
 -- The library program a processor is linked to, in a player's editor: header and highlight. The
@@ -1113,6 +1124,7 @@ local function on_tick(event)
   local now = event.tick
   if now % SWEEP_TICKS == 0 then sweep_import_texts() end
   local watched, sampling = cost.watched(now)
+  local groups -- the players by interface scale, for the texts drawn in this tick
   for unit, proc in pairs(storage.processors) do
     local entity = proc.entity
     if entity.valid then
@@ -1125,6 +1137,7 @@ local function on_tick(event)
         circuit_control(proc, entity)
         step_safely(proc, unit, entity, now, budget)
       end
+      if display.changed(proc) then groups = display.update(proc, groups) end
     end
   end
   if watched then
@@ -1135,6 +1148,7 @@ local function on_tick(event)
   gui.run_pending_scrolls(now)
   if now % GUI_REFRESH_TICKS == 0 then
     local recount = now % COUNT_REFRESH_TICKS == 0
+    if recount then display.retry_tags() end
     for player_index, unit in pairs(storage.open_guis) do
       local player = game.get_player(player_index)
       local proc = storage.processors[unit]
@@ -1208,7 +1222,10 @@ local function run_console(proc, line, owner)
   scratch.no_handlers = true -- on_*() is an error in the console
   scratch.program_vm = proc.vm -- unhook() acts on the running program's handlers
   scratch.log = gui.console_lines(proc) -- prints and cls() act on the real console
+  -- without a program, the processor itself keeps the display() texts
+  scratch.display, scratch.display_map = proc.display, proc.display_map
   vm_mod.run(scratch, get_host(proc.entity.unit_number, proc.entity), CONSOLE_BUDGET)
+  if not proc.vm then proc.display, proc.display_map = scratch.display, scratch.display_map end
   if scratch.status == "running" then
     console_log(proc, "(stopped after " .. CONSOLE_BUDGET .. " instructions)")
   elseif scratch.status == "waiting" then
@@ -1829,6 +1846,9 @@ script.on_event(defines.events.on_gui_closed, on_gui_closed)
 script.on_event(defines.events.on_gui_click, on_gui_click)
 script.on_event(defines.events.on_gui_confirmed, on_gui_confirmed)
 script.on_event(defines.events.on_gui_text_changed, on_gui_text_changed)
+script.on_event(defines.events.on_player_created, display.refresh)
+script.on_event(defines.events.on_player_display_scale_changed, display.refresh)
+script.on_event(defines.events.on_forces_merged, display.forces_merged)
 script.on_event(defines.events.on_forces_merging, function(event)
   -- runs before the entities change force: clashing names that merge renamed are followed
   -- (each processor once: "a" can become "a (2)" while the old "a (2)" is renamed too)
