@@ -650,7 +650,7 @@ was run (text still being edited is kept as a draft), while the buttons use the 
 ### 6.4 Program library
 
 The Library sidebar, always shown on the left of the editor, keeps named programs in the map's
-save. It has two sections:
+save. It has these sections:
 
 - **Your own programs** (top, the untitled list under the +, copy, rename, delete and share buttons).
   Only you see them, on any force.
@@ -658,12 +658,15 @@ save. It has two sections:
   can change them, and other forces don't see them. The map setting "Only admins change the Shared
   library" (off by default) lets only admins save, deploy, share or delete programs there. Everyone
   can still load and import them.
+- **Library mods**: the programs of all your library mods, by the name that imports them, such as
+  `std.network`. They come with the mods, so they are the same in every save, and nobody can change them.
+  Without such a mod there is no section.
 - **My blueprints** (bottom): your programs in the game's blueprint library, which you have in every save
   (see below).
 
-Click a name in the first two lists to load that program into the editor. It stays highlighted, and its
-name shows in the "Program: name" line above the code, as "name (shared)" for a shared one, with a
-dot after the name while the editor text differs from the saved copy. The running program doesn't
+Click a name in any list but My blueprints to load that program into the editor. It stays highlighted, and its
+name shows in the "Program: name" line above the code, as "name (shared)" for a shared one and "name (std)"
+for one of the library mod `std`, with a dot after the name while the editor text differs from the saved copy. The running program doesn't
 change until you press Run. Short notes (saved, loaded, deleted, ...) show to the left of Undo and
 fade after a few seconds.
 
@@ -680,6 +683,8 @@ fade after a few seconds.
   refuses if the Shared library already has a program with that name.
 - The copy button of the Shared library copies the highlighted program to your own list. Shift-click
   copies all of them. The shared ones stay as they are.
+- The copy button of a library mod does the same with its programs. To change one, copy it first, or
+  change it in the editor and press Save, which asks for a name.
 - The first two sections have their own delete button.
 
 The number at the right of each row is how many processors on your force are running that program now,
@@ -751,6 +756,8 @@ import hysteresis                  # one of your programs: hysteresis.setup(10, 
 import shared.hysteresis           # the Shared library: shared.hysteresis.setup(10, 20)
 import shared.hysteresis as h      # h.setup(10, 20)
 from shared import hysteresis      # hysteresis.setup(10, 20)
+import std.network                  # a library mod called std: std.network.send(...)
+from std import network             # network.send(...)
 from hysteresis import setup, update as upd
 from shared.hysteresis import (low,  # parentheses let the list run over several lines
                                high)
@@ -769,7 +776,16 @@ from shared.hysteresis import (low,  # parentheses let the list run over several
   processor has no owner and keeps running the copies it carries. The next player to compile it
   becomes its owner. `shared.name` is always the force's Shared library. A program of each kind with
   the same name are two different modules, and one never stands in for the other. A program in the
-  Shared library can only import shared programs, so it means the same to everyone.
+  Shared library can only import shared programs and those of library mods, so it means the same to
+  everyone.
+- `std.name` is a program of the library mod that calls itself `std`, for everyone on the map. These
+  programs can only import programs of library mods. If you have a program of your own called `std`, then
+  `import std` and `from std import x` mean that one. Use `import std.x` or `from std.x import y` for the
+  library mod. A processor that already imports from the library mod isn't affected, until you edit its
+  code.
+- When a library mod is updated, processors keep the version they carry, as with a program that was only
+  saved: a processor takes the new one when you press Run on edited text. When the mod is removed, they
+  still run, and only code that imports something they don't carry stops compiling.
 - The name must be a library program whose name is a valid identifier (`hysteresis`, `my_lib`),
   and is matched exactly, capitals included. Programs with spaces in their names can't be imported.
   Neither can ones named like a keyword (section 2), such as `assert`, or your own programs called

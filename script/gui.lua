@@ -6,6 +6,7 @@ local vm_mod = require("script.vm")
 local compiler = require("script.compiler")
 local signals = require("script.signals")
 local library = require("script.library")
+local packs = require("script.packs")
 local V = require("script.values")
 local cost = require("script.cost")
 local text_util = require("script.text")
@@ -1028,16 +1029,20 @@ end
 --   processors run it (script/usage.lua)
 --   Shared library                    [copy] [delete]
 --   list of the force's shared programs, the same
+--   Library mods                              [copy]
+--   list of the programs of all library mods, by the name that imports them (std.network), the same.
+--   They can't be changed. Only there when a library mod is (script/packs.lua)
 --   My blueprints                       [book] [copy]
 --   list of the programs in the player's blueprint library (script/blueprints.lua), hidden while there
 --   are none; click one to copy it. Right-aligned: what My programs has of it (new, same,
 --   newer, older, differs)
 --
 -- Save and Save and deploy are in the Program header, with the message line.
--- The loaded program is highlighted in one of the two lists.
+-- The loaded program is highlighted in one of the lists.
 --
 -- State in element tags: mp_lib_list.tags = { current = name loaded/saved
--- last, current_shared = true if it is in the Shared library }, mp_lib_name.tags = { mode =
+-- last, current_shared = true if it is in the Shared library, or the prefix of its library mod },
+-- mp_lib_name.tags = { mode =
 -- "new" | "rename", armed = name to overwrite, deploy = Save and deploy asked
 -- for the name }, mp_lib_delete.tags and mp_lib_shared_delete.tags = { armed =
 -- name }, mp_lib_shared_copy.tags and mp_book_list.tags = { armed = what a second click replaces,
@@ -1134,6 +1139,19 @@ function M.build_sidebar(body, player)
   delete_buttons(shead, "mp_lib_shared_delete", "lib_delete_shared", { "macroprocessor.lib-shared-delete-tooltip" })
   lib_list(side, "mp_lib_shared_list")
 
+  -- one section for all library mods, however many there are
+  if packs.prefixes()[1] then
+    local tooltip = { "macroprocessor.pack-tooltip" }
+    for _, prefix in ipairs(packs.prefixes()) do
+      local pack = packs.all()[prefix]
+      tooltip = { "", tooltip, "\n\n", { "macroprocessor.pack-tooltip-mod", pack.title, prefix, pack.tooltip } }
+    end
+    local phead = section_head(side, { "macroprocessor.pack-heading" }, tooltip)
+    phead.style.top_margin = 8
+    icon_button(phead, "mp_lib_pack_copy", "copy", "lib_copy_pack", { "macroprocessor.lib-copy-pack-tooltip" })
+    lib_list(side, "mp_lib_pack_list")
+  end
+
   local bhead = section_head(side, { "macroprocessor.book-heading" }, { "macroprocessor.book-tooltip" })
   bhead.style.top_margin = 8
   icon_button(bhead, "mp_book_save", "book", "book_save", { "macroprocessor.book-save-tooltip" })
@@ -1153,9 +1171,15 @@ local function set_tag(e, key, value)
   e.tags = t
 end
 
-local function shelf_of(player, shared)
-  if shared then return library.shared(player.force.index) end
-  return library.private(player.index)
+local shelf_of = library.shelf_of
+
+-- The lists of programs that can be loaded: { element, the shelves in it (see library.shelf_of) } each.
+local function lists(player)
+  local out = { { el(player, "mp_lib_list"), { false } }, { el(player, "mp_lib_shared_list"), { true } } }
+  if not (out[1][1] and out[2][1]) then return nil end
+  local list = el(player, "mp_lib_pack_list")
+  if list then out[#out + 1] = { list, packs.prefixes() } end
+  return out
 end
 
 local function delete_button(shared) return shared and "mp_lib_shared_delete" or "mp_lib_delete" end
@@ -1167,7 +1191,7 @@ function M.disarm_library(player)
     if del then set_tag(del, "armed", nil); del.visible = true end
     if sure then sure.visible = false end
   end
-  for _, n in ipairs({ "mp_lib_name", "mp_lib_shared_copy", "mp_book_list" }) do
+  for _, n in ipairs({ "mp_lib_name", "mp_lib_shared_copy", "mp_lib_pack_copy", "mp_book_list" }) do
     local e = el(player, n)
     if e then set_tag(e, "armed", nil) end
   end
@@ -1175,8 +1199,11 @@ function M.disarm_library(player)
 end
 
 -- Copying over a different program of the player needs a second click. what: a name, or "*" for all.
--- shared: from the Shared library, else from My blueprints.
-local function copy_tags(player, shared) return el(player, shared and "mp_lib_shared_copy" or "mp_book_list") end
+-- shared: from the Shared library or a library mod (its prefix), else from My blueprints.
+local function copy_tags(player, shared)
+  if type(shared) == "string" then return el(player, "mp_lib_pack_copy") end
+  return el(player, shared and "mp_lib_shared_copy" or "mp_book_list")
+end
 function M.copy_armed(player, shared)
   local e = copy_tags(player, shared)
   return e and e.tags.armed
@@ -1229,7 +1256,7 @@ function M.fade_note(player)
 end
 
 -- The program this editor has loaded / saved last: name, shared (true if it
--- is in the Shared library).
+-- is in the Shared library, the prefix of a library mod if it is one of its programs).
 function M.library_current(player)
   local list = el(player, "mp_lib_list")
   if not list then return nil, false end
@@ -1237,24 +1264,26 @@ function M.library_current(player)
 end
 
 -- The rows of a Library list: { button, number } each.
-local function fill_list(list, names, shared)
+local function fill_list(player, list, shelves)
   list.clear()
-  for _, name in ipairs(names) do
-    local row = list.add({ type = "flow", direction = "horizontal" })
-    row.style.horizontal_spacing = 0
-    row.style.horizontally_stretchable = true
-    row.add({ type = "button", caption = name, style = "macroprocessor_library_item",
-      tags = { mp_action = "lib_load", name = name, shared = shared } })
-    row.add({ type = "label", style = "macroprocessor_library_count", ignored_by_interaction = true })
+  for _, shared in ipairs(shelves) do
+    for _, name in ipairs(library.names(shelf_of(player, shared))) do
+      local row = list.add({ type = "flow", direction = "horizontal" })
+      row.style.horizontal_spacing = 0
+      row.style.horizontally_stretchable = true
+      row.add({ type = "button", caption = type(shared) == "string" and shared .. "." .. name or name,
+        style = "macroprocessor_library_item", tags = { mp_action = "lib_load", name = name, shared = shared } })
+      row.add({ type = "label", style = "macroprocessor_library_count", ignored_by_interaction = true })
+    end
   end
 end
 
--- Highlight the row of `name` (nil: none). The number is black on the highlight, like the name.
+-- Highlight the row of `name` of that shelf (nil: none). The number is black on the highlight, like the name.
 local COUNT_COLOR, COUNT_COLOR_ON = { 170, 170, 170 }, { 0, 0, 0 }
-local function highlight(list, name)
+local function highlight(list, name, shared)
   for _, row in ipairs(list.children) do
     local cells = row.children
-    local on = cells[1].tags.name == name
+    local on = cells[1].tags.name == name and cells[1].tags.shared == shared
     cells[1].toggled = on
     cells[2].style.font_color = on and COUNT_COLOR_ON or COUNT_COLOR
   end
@@ -1262,19 +1291,23 @@ end
 
 -- Show how many processors run each program now.
 function M.refresh_counts(player)
-  local list, slist = el(player, "mp_lib_list"), el(player, "mp_lib_shared_list")
-  if not (list and slist) then return end
-  local own, shared = usage.count(storage.processors, player.index, player.force.index)
-  for _, l in ipairs({ { list, own }, { slist, shared } }) do
+  local all = lists(player)
+  if not all then return end
+  local own, shared, by_pack = usage.count(storage.processors, player.index, player.force.index)
+  for _, l in ipairs(all) do
     for _, row in ipairs(l[1].children) do
       local cells = row.children
-      local name = cells[1].tags.name
-      local n = l[2][name] or 0
+      local name, from = cells[1].tags.name, cells[1].tags.shared
+      local pack = by_pack[from]
+      local counts = pack or from and shared or own
+      local n = counts[name] or 0
       local text = tostring(n)
       if cells[2].caption ~= text then
         cells[2].caption = text
         cells[1].style.right_padding = 12 + 8 * #text -- a long name is cut short before the number
-        cells[1].tooltip = { "macroprocessor.lib-row-tooltip", name, n }
+        local about = pack and packs.programs(from)[name].description
+        cells[1].tooltip = about and { "macroprocessor.pack-row-tooltip", cells[1].caption, n, about }
+          or { "macroprocessor.lib-row-tooltip", cells[1].caption, n }
       end
     end
   end
@@ -1313,18 +1346,17 @@ function M.refresh_blueprints(player)
 end
 
 function M.set_library_current(player, name, shared)
-  local list, slist = el(player, "mp_lib_list"), el(player, "mp_lib_shared_list")
-  if not (list and slist) then return end
+  local all = lists(player)
+  if not all then return end
   shared = name ~= nil and shared or nil
-  set_tag(list, "current", name)
-  set_tag(list, "current_shared", shared)
-  highlight(list, not shared and name or nil)
-  highlight(slist, shared and name or nil)
+  set_tag(all[1][1], "current", name)
+  set_tag(all[1][1], "current_shared", shared)
+  for _, l in ipairs(all) do highlight(l[1], name, shared or false) end
   M.refresh_title(player)
 end
 
--- "Program: name", with "(shared)" for a shared one and a dot when the editor
--- text differs from the saved copy.
+-- "Program: name", with "(shared)" for a shared one, "(std)" for one of the library mod std, and a dot
+-- when the editor text differs from the saved copy.
 function M.refresh_title(player)
   local title, list = el(player, "mp_prog_title"), el(player, "mp_lib_list")
   if not (title and list) then return end
@@ -1333,14 +1365,15 @@ function M.refresh_title(player)
   if name then
     local entry = library.get(shelf_of(player, shared), name)
     local unsaved = entry and entry.source ~= M.source_text(player)
-    local shown = shared and { "", name, " ", { "macroprocessor.shared-tag" } } or name
+    local shown = shared == true and { "", name, " ", { "macroprocessor.shared-tag" } }
+      or shared and name .. " (" .. shared .. ")" or name
     caption = { unsaved and "macroprocessor.program-named-unsaved" or "macroprocessor.program-named", shown }
     -- the whole title (it is cut short when the header is full)
     title.tooltip = unsaved and { "", caption, "\n", { "macroprocessor.program-unsaved-tooltip" } } or caption
   else
     title.tooltip = ""
   end
-  local key = caption[1] .. "\0" .. (shared and "s:" or "p:") .. (name or "")
+  local key = caption[1] .. "\0" .. (shared == true and "s:" or shared and "m:" .. shared .. ":" or "p:") .. (name or "")
   if title.tags.key ~= key then
     title.caption = caption
     title.tags = { key = key }
@@ -1350,10 +1383,9 @@ end
 -- Refill the lists (after the player, or anyone on the force for the shared
 -- one, changed them).
 function M.refresh_library(player)
-  local list, slist = el(player, "mp_lib_list"), el(player, "mp_lib_shared_list")
-  if not (list and slist) then return end
-  fill_list(list, library.names(library.private(player.index)), false)
-  fill_list(slist, library.names(library.shared(player.force.index)), true)
+  local all = lists(player)
+  if not all then return end
+  for _, l in ipairs(all) do fill_list(player, l[1], l[2]) end
   M.refresh_counts(player)
   M.refresh_blueprints(player)
   local current, shared = M.library_current(player)

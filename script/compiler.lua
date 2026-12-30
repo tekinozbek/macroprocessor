@@ -1253,7 +1253,8 @@ end
 -- import h / from h import f take other programs from the library when the
 -- program is compiled: h is one of the compiling player's own programs, and
 -- shared.h (import shared.h, from shared import h) one of the force's Shared
--- library (opts.modules("h" or "shared.h") -> source or nil). Their
+-- library (opts.modules("h" or "shared.h") -> source or nil). std.h is one of a
+-- library mod that calls itself std (script/packs.lua). Their
 -- code becomes part of this program, so a processor never looks anything up
 -- while it runs and a blueprint carries everything it needs.
 --
@@ -1283,6 +1284,9 @@ end
 
 local ALWAYS = { math = true, random = true } -- import math / import random: nothing to do
 local SHARED = "shared" -- shared.name: a program of the force's Shared library
+
+-- "shared.h" -> "shared", "h"; "std.h" -> "std", "h". nil for a plain name.
+local function split_path(path) return path:match("^([%a_][%w_]*)%.([%a_][%w_]*)$") end
 
 local function contains_import(node)
   if type(node) ~= "table" then return nil end
@@ -1321,6 +1325,7 @@ local function link(main_ast, main_source, opts, info)
     return main_ast, nil
   end
   local get = opts.modules
+  local libraries = opts.libraries or {}
   local modules, by_name = {}, {} -- modules[i] = unit; by_name[name] = unit
   info.at = modules -- for error messages (format_error)
   local total_chars = #main_source
@@ -1371,24 +1376,49 @@ local function link(main_ast, main_source, opts, info)
     -- A module path is a name in the importing player's own programs, or
     -- shared.name in the force's Shared library. A shared program can only
     -- import shared programs: it must mean the same to everyone who compiles it.
+    -- std.name is a program of a library mod. Those can be imported by any program, and
+    -- import only each other, for the same reason.
+    local home = u.prefix and split_path(u.prefix) -- "shared" or a library mod, nil: a player's own
     local function check_path(path, n)
       if path == SHARED then
         err_at(n, "import shared.name or from shared import name to use a program of the Shared library")
       end
-      local shared_name = path:match("^" .. SHARED .. "%.([%a_][%w_]*)$")
-      if path:find(".", 1, true) and not shared_name then
-        err_at(n, "'" .. path .. "': only shared.name can have a dot")
+      local from = split_path(path)
+      -- (a processor can carry a copy of a library mod that isn't there any more)
+      local of_mod = from and from ~= SHARED and (libraries[from] or get and get(path) ~= nil)
+      if path:find(".", 1, true) and from ~= SHARED and not of_mod then
+        err_at(n, "'" .. path .. "': only shared.name can have a dot"
+          .. (from and ", and no mod adds a library called '" .. from .. "'" or ""))
       end
-      if u.prefix and u.prefix:find("^" .. SHARED .. "%.") and not shared_name then
+      if home == SHARED and not from then
         err_at(n, "a program in the Shared library can only import shared programs, e.g. import shared."
           .. path)
+      elseif home and home ~= SHARED and not of_mod then
+        err_at(n, "a program of a library mod can only import programs of library mods, e.g. import "
+          .. home .. ".name")
+      end
+      if not from and libraries[path] and not (get and get(path)) then
+        err_at(n, "import " .. path .. ".name or from " .. path .. " import name to use a program of the "
+          .. path .. " library")
       end
     end
+    -- from std import x: does std mean the library mod? A program of the player with that name wins,
+    -- because it was there first (shared programs and library mods can't import those).
+    local function is_library(s)
+      if s.module == SHARED then return true end
+      if s.module:find(".", 1, true) or ALWAYS[s.module] then return false end
+      if not home and get and get(s.module) then return false end
+      if libraries[s.module] then return true end
+      for _, item in ipairs(s.names) do
+        if get and get(s.module .. "." .. item.name) then return true end
+      end
+      return false
+    end
     -- import shared.x binds shared: a package of the shared modules this unit imported
-    local function package()
-      local key = SHARED .. "@" .. (u.prefix or "")
+    local function package(from)
+      local key = from .. "@" .. (u.prefix or "")
       if not by_name[key] then
-        by_name[key] = { name = key, pkg = true, mods = {}, funcs = {}, own = {}, fns = {} }
+        by_name[key] = { name = key, pkg = from, mods = {}, funcs = {}, own = {}, fns = {} }
       end
       return by_name[key], key
     end
@@ -1401,11 +1431,11 @@ local function link(main_ast, main_source, opts, info)
             check_path(item.module, item)
             local m = load_unit(item.module, stack, at or s, item)
             item.unit = m
-            local member = item.module:match("^" .. SHARED .. "%.(.+)$")
+            local from, member = split_path(item.module)
             if member and not item.alias then
-              local pkg, key = package()
-              bind(SHARED, "module " .. key, item)
-              u.mods[SHARED] = key
+              local pkg, key = package(from)
+              bind(from, "module " .. key, item)
+              u.mods[from] = key
               pkg.mods[member] = item.module
             else
               local alias = item.alias or item.module
@@ -1414,10 +1444,10 @@ local function link(main_ast, main_source, opts, info)
             end
           end
         end
-      elseif s.k == "from" and s.module == SHARED then
+      elseif s.k == "from" and is_library(s) then
         -- from shared import x [as y]: the shared program x as a module
         for _, item in ipairs(s.names) do
-          local path = SHARED .. "." .. item.name
+          local path = s.module .. "." .. item.name
           check_path(path, item)
           item.unit = load_unit(path, stack, at or s, item)
           local alias = item.alias or item.name
@@ -1476,6 +1506,8 @@ local function link(main_ast, main_source, opts, info)
       if not get then err_at(n, "import only works in a program on a Macroprocessor") end
       local shared_name = name:match("^" .. SHARED .. "%.(.+)$")
       if shared_name then err_at(n, "no program called '" .. shared_name .. "' in the Shared library") end
+      local from, member = split_path(name)
+      if from then err_at(n, "no program called '" .. member .. "' in the " .. from .. " library") end
       if opts.owner_name then
         -- someone else's processor: plain names come only from the copies it carries
         err_at(n, "no program called '" .. name .. "' on this processor: only its owner, " .. opts.owner_name
@@ -1580,7 +1612,8 @@ local function link(main_ast, main_source, opts, info)
         local mu = by_name[m]
         local member = node.name
         if mu.pkg and not mu.mods[member] then
-          err_at(node, "shared." .. member .. " isn't imported here; add import shared." .. member)
+          local path = mu.pkg .. "." .. member
+          err_at(node, path .. " isn't imported here; add import " .. path)
         end
         if mu.mods[member] then
           err_at(node, "'" .. member .. "' is a module; use one of its names")
@@ -1688,6 +1721,7 @@ local function format_error(e, info)
 end
 
 -- opts.modules(name) -> source or nil: the programs `import` can use.
+-- opts.libraries: { [prefix] = anything }, the library mods (script/packs.lua).
 -- opts.owner_name: set when a player compiles on a processor someone else owns
 -- (a missing plain name is then not "in My programs" but not carried). The
 -- result then has modules = { name, ... } (module i's lines are numbered

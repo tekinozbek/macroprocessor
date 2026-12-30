@@ -48,6 +48,9 @@ while True:
   program now, also as an import. The editor asks before it closes or loads over unsaved code.
 - The Library can put your own programs in a blueprint book. Drop it into My blueprints, and you can copy
   the programs into any other save.
+- Other mods can add programs to the Library. Each of these mods has its own list there, and
+  `import std.network` uses a program of the one called `std`. The programs can't be changed, but you can
+  copy them to your own list. [`docs/library-mods.md`](docs/library-mods.md) shows how to make such a mod.
 - `import hysteresis`, `import shared.hysteresis` or `from hysteresis import setup` uses another
   library program as a module. Save and deploy updates every processor that imports it.
 - Run, Pause, Stop and Reset work like a media player, from the editor's buttons or from the
@@ -115,7 +118,7 @@ while an editor is open or the command runs, and the times are from your own com
 ## Development
 
 ```
-info.json, data.lua, data-updates.lua, settings.lua, control.lua
+info.json, data.lua, data-updates.lua, data-final-fixes.lua, settings.lua, control.lua
 package.py    builds the zip in dist/
 prototypes/   entity (main + hidden output combinators), item, recipe, technology, graphics, GUI styles;
               model.lua is generated from the Blender model
@@ -123,9 +126,9 @@ locale/en/    strings
 graphics/     sprites and icons: the entity and item icon are rendered from blender/, the signal and
               button icons and the thumbnail come from graphics/generate.py (needs Pillow)
 blender/      the 3D model and its render scripts (see blender/README.md)
-docs/         language spec, tutorial
+docs/         language spec, tutorial, how to make a library mod
 script/       lexer, parser, compiler, VM (pure Lua), builtins, values, 32-bit ints, text, step costs,
-              signal names, the program Library and how many run each program, display() texts, editor GUI,
+              signal names, the program Library, programs that other mods add and how many run each program, display() texts, editor GUI,
               programs in My blueprints, help text
 tests/        the tests: lua tests/run.lua (Lua 5.2+, needs git with the version tags)
 tests/ingame/ the in-game test board: a blueprint of test programs to run in a real game

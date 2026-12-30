@@ -5,13 +5,15 @@
 --   storage.library[force_index]          the force's Shared library: everyone on the force
 --   storage.private_library[player_index] a player's own programs (My programs)
 --     = { [name] = { source = string, by = string, tick = int, history = string|nil } }
+-- And one that isn't in the save and can't change: the programs of a library mod (script/packs.lua).
 -- history: its texts that were in a blueprint book (script/blueprints.lua).
 --
--- A shelf is { shared = true, index = force_index } or { index = player_index }
--- (M.shared / M.private). Before private libraries existed, the force library
+-- A shelf is { shared = true, index = force_index }, { index = player_index } or { pack = prefix }
+-- (M.shared / M.private / M.pack). Before private libraries existed, the force library
 -- was the only one; it is the Shared library now, so nothing moved.
 
 local text = require("script.text")
+local packs = require("script.packs")
 
 local M = {}
 
@@ -25,8 +27,21 @@ end
 
 function M.shared(force_index) return { shared = true, index = force_index } end
 function M.private(player_index) return { index = player_index } end
+function M.pack(prefix) return { pack = prefix } end
+
+-- The shelf that the editor calls `shared`: false = the player's own programs, true = the Shared
+-- library, a string = the library mod with that prefix.
+function M.shelf_of(player, shared)
+  if type(shared) == "string" then return M.pack(shared) end
+  if shared then return M.shared(player.force.index) end
+  return M.private(player.index)
+end
 
 local function lib(shelf, create)
+  if shelf.pack then
+    assert(not create, "the programs of a library mod can't be changed")
+    return packs.programs(shelf.pack)
+  end
   M.init()
   local root = shelf.shared and storage.library or storage.private_library
   local l = root[shelf.index]

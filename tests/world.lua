@@ -58,6 +58,7 @@ local function base_prototypes()
     asteroid_chunk = set_of("metallic-asteroid-chunk nauvis"),
     virtual_signal = set_of("signal-red signal-green signal-yellow signal-blue signal-anything signal-everything signal-each"),
     quality = set_of("metallic-asteroid-chunk"),
+    mod_data = {},
   }
   for c in ("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"):gmatch(".") do
     p.virtual_signal["signal-" .. c] = { name = "signal-" .. c }
@@ -363,6 +364,7 @@ function M.new(opts)
   w.defines = env.defines
 
   local prototypes = opts.prototypes or base_prototypes()
+  if opts.mod_data then prototypes.mod_data = opts.mod_data end -- what other mods add (script/packs.lua)
   local settings = { global = {}, player = {} }
   env.settings = settings
   local function data_stage(path, get)
@@ -922,8 +924,11 @@ function M.new(opts)
     w.raise("on_gui_click", { player_index = player.index, element = w.library_row(player, name, shared).children[1] })
   end
   function w.library_row(player, name, shared) -- { button, number } of a program in the Library sidebar
-    for _, row in ipairs(w.element(player, shared and "mp_lib_shared_list" or "mp_lib_list").children) do
-      if row.children[1].caption == name then return row end
+    -- shared: false, true, or the prefix of a library mod
+    local list = type(shared) == "string" and "mp_lib_pack_list" or shared and "mp_lib_shared_list" or "mp_lib_list"
+    for _, row in ipairs(w.element(player, list).children) do
+      local tags = row.children[1].tags
+      if tags.name == name and tags.shared == (shared or false) then return row end
     end
     error("no library program " .. name, 2)
   end

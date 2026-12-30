@@ -60,6 +60,7 @@ EXTRAS = {
             for n, q in enumerate(["normal", "uncommon", "rare", "epic", "legendary"])],
     },
     "14_limits": {"feedback": True},
+    "16_library_mods": {"imports": ["boardlib.first", "boardlib.second"]},
 }
 
 BOARDS = {"blueprint.txt": False, "blueprint_quality.txt": True}

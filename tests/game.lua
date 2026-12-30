@@ -393,8 +393,8 @@ end)
 
 -- The editor ------------------------------------------------------------------------------------------
 
-local function editor(src)
-  local w = World.new()
+local function editor(src, opts)
+  local w = World.new(opts)
   local p, e = w.build({ source = src, player = 1 })
   local player = w.players[1]
   w.open(player, e)
@@ -2195,6 +2195,208 @@ test("library: the copy button copies shared programs to the player's own", func
   eq(w.note(player), "copy-done")
 end)
 
+-- Library mods -------------------------------------------------------------------------------------------------
+
+local function std(programs, more)
+  local mods = { ["std-mod"] = { data_type = "macroprocessor-library", localised_name = "Standard library",
+    localised_description = "About it", data = { prefix = "std", programs = programs } } }
+  for k, v in pairs(more or {}) do mods[k] = v end
+  return { mod_data = mods }
+end
+local STD = { one = { source = "# First line\n# More\n\ndef f():\n    return 1\n", description = "What it is" },
+  two = { source = "from std import one\nV = one.f() + 1\nwait(1000)\n" } }
+
+test("library mods: without one the sidebar is as before", function()
+  local w, _, player = editor("a = 1\n", { mod_data = { other = { data_type = "x", data = {} } } })
+  local side = w.element(player, "mp_lib_side")
+  eq(#side.children, 7)
+end)
+
+test("library mods: load, run, count and copy a program, but never change it", function()
+  local w, p, player, e = editor("import std.one\nwhile True:\n    output.N = std.one.f()\n    wait()\n", std(STD))
+  local lib = w.library
+  eq(p.compile_error, nil)
+  w.tick(4)
+  eq(w.out(e), "red: signal-N=1 green: signal-N=1")
+  eq(#w.element(player, "mp_lib_side").children, 9)
+  w.tick(60)
+  eq(w.library_row(player, "one", "std").children[2].caption, "1", "an import counts")
+  eq(w.library_row(player, "two", "std").children[2].caption, "0")
+  eq(w.library_row(player, "one", "std").children[1].tooltip[4], "What it is")
+  eq(#w.library_row(player, "two", "std").children[1].tooltip, 3)
+  -- its copy button needs a program of this library
+  w.press(player, "lib_copy_pack")
+  eq(w.note(player), "lib-pick-pack")
+  w.type(player, "a = 1\n")
+  w.pick(player, "two", "std")
+  eq(w.asks(player), "ask-save-as", "the typed code is not saved")
+  w.press(player, "ask_discard")
+  eq(w.element(player, "mp_code").text, STD.two.source)
+  eq(p.lib_pack .. "." .. p.lib_name, "std.two")
+  eq(w.library_row(player, "two", "std").children[1].toggled, true)
+  w.press(player, "run")
+  w.tick(61)
+  eq(p.compile_error, nil)
+  eq(w.library_row(player, "two", "std").children[2].caption, "1")
+  -- the buttons of the other lists don't act on it
+  for action, note in pairs({ lib_rename = "lib-pick", lib_share = "lib-pick", lib_delete = "lib-pick",
+    lib_delete_shared = "lib-pick-shared", lib_copy_shared = "lib-pick-shared" }) do
+    w.press(player, action)
+    eq(w.note(player), note, action)
+  end
+  -- Save makes a program of the player's own
+  w.type(player, "V = 5\n")
+  for _, action in ipairs({ "lib_deploy", "lib_save" }) do
+    w.press(player, action)
+    eq(w.note(player), "lib-pack-read-only")
+  end
+  w.enter(player, "mp_lib_name", "mine")
+  eq(own(w, "mine"), "V = 5\n")
+  eq(p.lib_pack, nil)
+  eq(p.lib_private, true)
+  eq(lib.get(lib.pack("std"), "two").source, STD.two.source)
+  eq(pcall(lib.save, lib.pack("std"), "two", "x", "P1", 0), false)
+  -- copy: only the program itself; what it imports still comes from the mod
+  w.pick(player, "two", "std")
+  w.press(player, "lib_copy_pack")
+  eq(w.note(player), "copy-one")
+  eq(own(w, "two"), STD.two.source)
+  eq(own(w, "std.one"), nil)
+  lib.save(lib.private(1), "two", "V = 9\n", "P1", 0)
+  w.press(player, "lib_copy_pack")
+  eq(w.note(player), "copy-replace")
+  w.press(player, "lib_copy_shared")
+  w.press(player, "lib_copy_pack")
+  eq(w.note(player), "copy-replace", "another button cancels the second click")
+  eq(own(w, "two"), "V = 9\n")
+  w.press(player, "lib_copy_pack", nil, true)
+  eq(w.note(player), "copy-differ")
+  eq(own(w, "one"), STD.one.source)
+  w.press(player, "lib_copy_pack", nil, true)
+  eq(own(w, "two"), STD.two.source)
+end)
+
+test("library mods: all of them share one section, by the names that import them", function()
+  local more = { ["b-mod"] = { data_type = "macroprocessor-library", localised_name = "B", localised_description = "About b",
+    data = { prefix = "a_b", programs = { one = { source = "V = 7\nwait(1000)\n" }, zero = { source = "V = 0\n" } } } } }
+  local w, p, player = editor("", std(STD, more))
+  eq(#w.element(player, "mp_lib_side").children, 9)
+  local shown = {}
+  for i, row in ipairs(w.element(player, "mp_lib_pack_list").children) do shown[i] = row.children[1].caption end
+  eq(table.concat(shown, " "), "a_b.one a_b.zero std.one std.two")
+  -- two with the same name are not mixed up
+  local function on(prefix) return w.library_row(player, "one", prefix).children[1].toggled end
+  w.pick(player, "one", "a_b")
+  eq(w.element(player, "mp_code").text, "V = 7\nwait(1000)\n")
+  eq(p.lib_pack, "a_b")
+  eq(on("a_b"), true)
+  eq(on("std"), false)
+  w.press(player, "run")
+  w.tick(61)
+  eq(w.library_row(player, "one", "a_b").children[2].caption .. w.library_row(player, "one", "std").children[2].caption, "10")
+  -- Shift copies only the programs of the same mod
+  w.press(player, "lib_copy_pack", nil, true)
+  eq(w.note(player), "copy-done")
+  eq(own(w, "one"), "V = 7\nwait(1000)\n")
+  eq(own(w, "zero"), "V = 0\n")
+  eq(own(w, "two"), nil)
+end)
+
+test("library mods: closing with changes to one of its programs asks for a name", function()
+  local w, _, player = editor("", std(STD))
+  w.pick(player, "one", "std")
+  w.escape(player)
+  eq(w.asks(player), nil, "nothing was changed")
+  local w2, _, two = editor("", std(STD))
+  w2.pick(two, "one", "std")
+  w2.type(two, "V = 1\n")
+  w2.escape(two)
+  eq(w2.asks(two), "ask-save-as")
+end)
+
+test("library mods: undo goes back over a loaded program", function()
+  local w, p, player = editor("", std(STD))
+  w.pick(player, "one", "std")
+  w.pick(player, "two", "std")
+  w.press(player, "undo")
+  eq(w.element(player, "mp_code").text, STD.one.source)
+  eq(p.lib_pack .. "." .. p.lib_name, "std.one")
+end)
+
+test("library mods: a processor keeps its copy when the mod is updated or removed", function()
+  local USE = "from std import one\nwhile True:\n    output.N = one.f()\n    wait()\n"
+  local w, p, player, e = editor(USE, std(STD))
+  w.pick(player, "one", "std")
+  w.tick(3)
+  local save, unit = w.save(), e.unit_number
+  local NEW = { one = { source = "def f():\n    return 2\n" } }
+  for i, opts in ipairs({ std(NEW), {} }) do
+    local l = World.load(save, opts)
+    l.configuration_changed()
+    local q, f = l.storage.processors[unit], l.entities[unit]
+    l.tick(3)
+    eq(l.out(f), "red: signal-N=1 green: signal-N=1")
+    has_not(l.log(q), "reloaded")
+    local one = l.players[1]
+    l.open(one, f)
+    eq(q.lib_name, i == 1 and "one" or nil, "the link goes with the mod")
+    -- a program called std that the player makes later isn't what this one imports
+    l.library.save(l.library.private(1), "std", "one = 7\n", "P1", 0)
+    l.type(one, USE)
+    l.press(one, "reset")
+    l.tick(3)
+    eq(q.compile_error, nil)
+    eq(l.out(f), "red: signal-N=1 green: signal-N=1", "Reset keeps the copy")
+    l.library.delete(l.library.private(1), "std")
+    -- edited code takes the new version, or keeps the copy when there is none
+    l.type(one, USE .. "# edited\n")
+    l.press(one, "run")
+    l.tick(3)
+    eq(q.compile_error, nil)
+    eq(l.out(f), i == 1 and "red: signal-N=2 green: signal-N=2" or "red: signal-N=1 green: signal-N=1")
+  end
+end)
+
+test("library mods: a blueprint carries the copy, but no link", function()
+  local w, _, player, e = editor("import std.one\nwait(1000)\n", std(STD))
+  w.pick(player, "two", "std")
+  w.press(player, "run")
+  local tags = {}
+  w.raise("on_player_setup_blueprint", { player_index = 1, mapping = { get = function() return { e } end },
+    stack = { set_blueprint_entity_tag = function(_, k, v) tags[k] = v end } })
+  eq(tags.macroprocessor_library, nil)
+  eq(tags.macroprocessor_imports["std.one"], STD.one.source)
+  local l = World.new() -- a game without the mod
+  local q = l.build({ player = 1, tags = tags })
+  eq(q.compile_error, nil)
+  -- the copy button of My blueprints doesn't make a program called std.one
+  local there, _, one = editor("", std(STD))
+  there.library.save(there.library.private(1), "x", "import std.one\n", "P1", 0)
+  there.press(one, "book_save")
+  local new, _, two, e2 = editor("")
+  two.blueprints = { World.record(one.cursor_stack) }
+  new.open(two, e2)
+  pick_book(new, two, "x")
+  eq(own(new, "x"), "import std.one\n")
+  eq(own(new, "std.one"), nil)
+end)
+
+test("library mods: help() shows the comments at the top of the programs", function()
+  local w, p, player = editor("", std(STD))
+  local function help(line)
+    w.enter(player, "mp_console_input", "cls()")
+    w.enter(player, "mp_console_input", line)
+    return w.log(p)
+  end
+  has(help("help(std)"), "std.one: First line")
+  has(help("help(std)"), "std.two")
+  has(help("help(std.one)"), "First line\nMore")
+  has_not(help("help(std.one)"), "def f")
+  has(help("help(std.two)"), "has no help")
+  has(help("help(std.nope)"), "no program called 'nope'")
+  has(help("help(wait)"), "wait(")
+end)
+
 -- Alerts for failed programs ----------------------------------------------------------------------------------
 
 test("alerts: a program that fails tells its force, once", function()
@@ -2799,6 +3001,7 @@ test("in-game board: every program passes on the stand-in game", function()
     ["10_steps"] = { feedback = true }, ["11_control"] = { partner = "11_control_target" },
     ["13_quality"] = { quality = true, feedback = true, red = plates() },
     ["14_limits"] = { feedback = true },
+    ["16_library_mods"] = { imports = { "boardlib.first", "boardlib.second" } },
   }
   local read = World.read_file
   local listed = read("tests/ingame/make_board.py"):match("\nEXTRAS = {\n(.-)\n}\n")

@@ -1,5 +1,7 @@
 -- Text for help() / help(topic). Shown in the editor console.
 
+local packs = require("script.packs")
+
 local M = {}
 
 -- Layout: a line "## Title" is a heading (its "## " becomes HEADING below and
@@ -558,13 +560,15 @@ Uses another library program as a module.
   import shared.hysteresis       the Shared library: shared.hysteresis.f()
   import shared.hysteresis as h  h.setup(10, 20)
   from shared import hysteresis  hysteresis.setup(10, 20)
+  from std import network        network.send(...)
   from hysteresis import setup   setup(10, 20)
   from hysteresis import update as upd, low
 
 A plain name is one of the programs of the processor's owner: usually the
 player who first ran it, shown in the Debug pane. On a teammate's processor you
 get only the plain imports it already has. shared.name is one of your force's
-Shared library. A shared program can only import shared ones.
+Shared library, and std.name one of the library mod called std: help(std)
+lists what it has. A shared program can't import players' own programs.
 
 A module keeps its own names: its variables and functions are m.name to
 you, and it can't see yours. Its top-level code runs once, where it is
@@ -649,6 +653,8 @@ end
 
 local function lookup(topic)
   if not topic then return OVERVIEW end
+  local of_mod = not TOPICS[topic] and packs.help(topic)
+  if of_mod then return of_mod end
   if TOPICS[topic] then return TOPICS[topic] end
   local base = topic:match("^([%a_]+)") or topic
   if TOPICS[base] then return TOPICS[base] end

@@ -40,6 +40,8 @@ in `changelog.txt` and change the expected value. For `tests/releases.lua`, add 
 Besides the places in the shared code review steps, compare each change with these:
 
 - `docs/language-spec.md` and `docs/tutorial.md` (code samples too)
+- `docs/library-mods.md`, for changes to what other mods can add. The mods that use it, such as
+  `macroprocessor-std-lib`, must keep working
 - the in-game `help()` text in `script/help.lua`
 - the compile errors and other messages for programs
 - the programs in `examples/`

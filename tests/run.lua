@@ -3773,6 +3773,88 @@ test("imports: shared programs", function()
   eq(gshow(run("shared = 3\n"), "shared"), "3")
 end)
 
+test("imports: programs of a library mod", function()
+  local lib = {
+    ["std.a"] = "def f():\n    return 'std'\n",
+    ["std.b"] = "from std import a\nimport more.c\ndef g():\n    return a.f() + more.c.V\n",
+    ["more.c"] = "V = '!'\n",
+    ["std.bad"] = "import own\n",
+    ["std.worse"] = "import shared.s\n",
+    ["shared.s"] = "import std.a\nfrom std import b\ndef h():\n    return std.a.f() + b.g()\n",
+    own = "V = 1\n",
+  }
+  local mods = { libraries = { std = true, more = true } }
+  local function go(src, with, opts)
+    local prog, err = compiler.compile(src, resolve, { modules = lib_of(with or lib), libraries = (opts or mods).libraries })
+    assert(prog, err)
+    local vm = vm_mod.new(prog)
+    vm_mod.run(vm, make_host(), 1000)
+    eq(vm.status, "halted", vm.error)
+    return vm, prog
+  end
+  local function fails(src, want, with, opts)
+    local prog, err = compiler.compile(src, resolve, { modules = lib_of(with or lib), libraries = (opts or mods).libraries })
+    assert(not prog, "compiles: " .. src)
+    assert(err:find(want, 1, true), err)
+  end
+  local USE = "import std.a\nimport std.a as x\nfrom std import b\nfrom std.b import g\nimport shared.s\n"
+    .. "r = [std.a.f(), x.f(), b.g(), g(), shared.s.h()]\n"
+  local vm, prog = go(USE)
+  eq(gshow(vm, "r"), "['std', 'std', 'std!', 'std!', 'stdstd!']")
+  -- the program carries them, and the copies are enough when the mod is gone
+  vm = go(USE, prog.imports, {})
+  eq(gshow(vm, "r"), "['std', 'std', 'std!', 'std!', 'stdstd!']")
+  -- a player's own program called std was there first, but not for shared programs and library mods
+  lib.std = "a = 5\nb = 6\n"
+  eq(gshow(go("from std import a\nr = a\n"), "r"), "5")
+  eq(gshow(go("import std\nr = std.b\n"), "r"), "6")
+  eq(gshow(go("import shared.s\nr = shared.s.h()\n"), "r"), "'stdstd!'")
+  lib.std = nil
+  -- a program can use the name for its own things
+  eq(gshow(go("std = 3\n"), "std"), "3")
+  fails("import std\n", "import std.name or from std import name")
+  fails("import std.nope\n", "no program called 'nope' in the std library")
+  fails("from std import nope\n", "no program called 'nope' in the std library")
+  fails("import std.a\nstd.b.g()\n", "std.b isn't imported here; add import std.b")
+  fails("import std.a\nstd = 3\n", "imported and also assigned")
+  fails("import std.bad\n", "can only import programs of library mods")
+  fails("import std.worse\n", "can only import programs of library mods")
+  fails("import std.a\n", "no mod adds a library called 'std'", {}, {})
+  fails("from std import a\n", "no program called 'std' in your programs", {}, {})
+  fails("import std.a.f\n", "only shared.name can have a dot")
+end)
+
+test("library mods: mistakes are found when the game starts", function()
+  local function start(protos)
+    local env = setmetatable({ data = { raw = { ["mod-data"] = protos } } }, { __index = _G })
+    return pcall(assert(loadfile("data-final-fixes.lua", "t", env)))
+  end
+  local function lib(data) return { data_type = "macroprocessor-library", data = data } end
+  local good = { prefix = "std", programs = { a = { source = "import own\n", description = "text" } } }
+  assert(start(nil))
+  assert(start({ x = lib(good), other = { data_type = "something", data = {} }, plain = { data = {} } }))
+  local function fails(data, want)
+    local ok, err = start({ mylib = lib(data) })
+    assert(not ok and err:find('library "mylib"', 1, true) and err:find(want, 1, true), tostring(err))
+  end
+  local ok = { a = { source = "" } }
+  fails({ programs = ok }, "prefix must be")
+  fails({ prefix = "my-lib", programs = ok }, "prefix must be")
+  fails({ prefix = "shared", programs = ok }, "that is the Shared library")
+  for _, name in ipairs({ "math", "random", "if", "assert", "input", "on_gt", "sum" }) do
+    fails({ prefix = name, programs = ok }, "programs can't import")
+  end
+  fails({ prefix = "std" }, "programs must be")
+  fails({ prefix = "std", programs = {} }, "programs must be")
+  fails({ prefix = "std", programs = { ["a b"] = { source = "" } } }, "can't be the name")
+  fails({ prefix = "std", programs = { "x" } }, "can't be the name")
+  fails({ prefix = "std", programs = { ["while"] = { source = "" } } }, "programs can't import")
+  fails({ prefix = "std", programs = { a = "x = 1" } }, "needs a source")
+  fails({ prefix = "std", programs = { a = { source = ("#"):rep(compiler.MAX_SOURCE + 1) } } }, "is longer than")
+  local fine, err = start({ x = lib(good), y = lib(good) })
+  assert(not fine and err:find('"x" already adds a library called "std"', 1, true), err)
+end)
+
 test("imports: help", function()
   local vm = run("help(import)\nhelp(from)\nhelp('import')\n")
   eq(vm.status, "halted", vm.error)
@@ -5703,9 +5785,9 @@ local function load_locale()
   return sections
 end
 
-local MOD_FILES = { "control.lua", "data.lua", "settings.lua" }
+local MOD_FILES = { "control.lua", "data.lua", "data-final-fixes.lua", "settings.lua" }
 for _, name in ipairs({ "builtins", "compiler", "cost", "gui", "help", "int32", "lexer", "library", "parser",
-    "blueprints", "display", "signals", "text", "undo", "usage", "values", "vm" }) do MOD_FILES[#MOD_FILES + 1] = "script/" .. name .. ".lua" end
+    "blueprints", "display", "packs", "signals", "text", "undo", "usage", "values", "vm" }) do MOD_FILES[#MOD_FILES + 1] = "script/" .. name .. ".lua" end
 for _, name in ipairs({ "entity", "graphics", "gui", "item", "model", "recipe", "signals", "technology" }) do
   MOD_FILES[#MOD_FILES + 1] = "prototypes/" .. name .. ".lua"
 end

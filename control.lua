@@ -9,11 +9,13 @@
 --   compile_error = string|nil,
 --   import_ids = { [name] = id }|nil, -- library programs the program imported (compiled in), their
 --                               texts in storage.import_texts[id] (once per map; see imports_of):
---                               "name" from import_owner's own programs, "shared.name" from the force's
+--                               "name" from import_owner's own programs, "shared.name" from the force's,
+--                               "std.name" from the library mod std (script/packs.lua)
 --   import_owner = player index|nil, -- the owner: whose own programs its plain imports are (the first
 --                               player to compile a program on it; shown in the Debug pane)
 --   lib_private = true|nil, lib_owner = player index|nil, -- lib_name is that player's own program
 --                               (else the force's Shared library)
+--   lib_pack = string|nil,      -- lib_name is a program of the library mod with this prefix
 --   import_error = string|nil,  -- a library save its program didn't compile with (still runs the old code)
 --   written = { red = {key -> value}|nil, green = ... }|nil, -- what out_red / out_green hold (see write_wire)
 --   lib_unrun = true|nil,       -- the program it is linked to was only loaded, not run (script/usage.lua)
@@ -33,6 +35,7 @@ local signals = require("script.signals")
 local gui = require("script.gui")
 local int32 = require("script.int32")
 local library = require("script.library")
+local packs = require("script.packs")
 local cost = require("script.cost")
 local usage = require("script.usage")
 local display = require("script.display")
@@ -150,24 +153,28 @@ end
 local function compile(source, opts)
   opts = opts or {}
   opts.quality_level = signals.quality_level
+  opts.libraries = packs.all()
   return compiler.compile(source or "", signals.resolve, opts)
 end
 
 -- Where `import` finds programs (compiler opts.modules): "shared.name" in the
 -- force's Shared library, a plain name in the owner's own programs (the player
--- who compiled it). A processor keeps the imported text it was compiled with
+-- who compiled it), "std.name" in the library mod std. A processor keeps the imported text it was compiled with
 -- (proc.import_ids, texts in storage.import_texts), so it never needs the
 -- library to run, to be rebuilt from a blueprint, or after a mod update.
-local function shared_name(key)
-  return key:match("^shared%.(.+)$")
+-- "shared.h" -> "shared", "h". nil for the plain name of a player's own program.
+local function split_import(key)
+  return key:match("^([%a_][%w_]*)%.(.+)$")
 end
 
 local function from_library(force_index, owner)
   return function(key)
-    local sname = shared_name(key)
+    local from, name = split_import(key)
     local entry
-    if sname then
-      entry = force_index and library.get(library.shared(force_index), sname)
+    if from == "shared" then
+      entry = force_index and library.get(library.shared(force_index), name)
+    elseif from then
+      entry = library.get(library.pack(from), name)
     elseif owner then
       entry = library.get(library.private(owner), key)
     end
@@ -180,6 +187,11 @@ local function from_saved(imports, fallback)
   return function(name)
     local s = type(imports) == "table" and imports[name]
     if type(s) == "string" then return s end
+    -- `from std import x` looks for a player's own std first. A program that got x from the library mod
+    -- std keeps it, also when the player makes a program called std later.
+    for key in pairs(type(imports) == "table" and imports or {}) do
+      if type(key) == "string" and split_import(key) == name then return nil end
+    end
     return fallback and fallback(name)
   end
 end
@@ -193,6 +205,14 @@ end
 
 local function force_of(proc)
   return proc.entity and proc.entity.valid and proc.entity.force.index or nil
+end
+
+-- Is this processor linked to a program of the Shared library (or to none)?
+local function is_shared_link(proc) return not proc.lib_private and not proc.lib_pack end
+
+-- The name of the library program it is linked to, for messages.
+local function link_name(proc)
+  return proc.lib_pack and proc.lib_name and proc.lib_pack .. "." .. proc.lib_name or proc.lib_name
 end
 
 -- Imported texts are kept once per map, not once per processor:
@@ -536,7 +556,7 @@ local function remember_removed(entity)
     if game.tick - r.tick > REMEMBER_TICKS then storage.removed[k] = nil end
   end
   local stopped = not copy_runs(proc)
-  local lib = not proc.lib_private and proc.lib_name or nil -- a player's own program isn't carried
+  local lib = is_shared_link(proc) and proc.lib_name or nil -- a player's own program isn't carried
   local unrun = lib and proc.lib_unrun or nil
   local imports = imports_of(proc)
   storage.removed[key] = { source = proc.source, stopped = stopped,
@@ -590,7 +610,7 @@ local function remember_mined(entity)
 end
 
 local KEPT = { "source", "draft", "compile_error", "import_error", "import_ids", "import_owner", "lib_name",
-  "lib_private", "lib_owner", "lib_unrun", "breakpoints", "vm", "console", "display",
+  "lib_private", "lib_owner", "lib_pack", "lib_unrun", "breakpoints", "vm", "console", "display",
   "display_map" }
 
 -- Moves the program of the processor that an upgrade replaced to the new one, where it carries on
@@ -644,7 +664,7 @@ local function on_built(event)
     local src_proc = storage.processors[event.source.unit_number]
     source = src_proc and src_proc.source
     stopped = not copy_runs(src_proc)
-    lib = src_proc and not src_proc.lib_private and src_proc.lib_name or nil
+    lib = src_proc and is_shared_link(src_proc) and src_proc.lib_name or nil
     imports = imports_of(src_proc)
   end
   if type(source) == "string" and source ~= "" then
@@ -770,11 +790,11 @@ local function show_link(player, proc)
   if proc.lib_name and proc.lib_private and proc.lib_owner ~= player.index then
     return gui.set_library_current(player, nil, false)
   end
-  local shelf = proc.lib_private and library.private(player.index) or library.shared(player.force.index)
-  if proc.lib_name and not library.get(shelf, proc.lib_name) then
-    proc.lib_name, proc.lib_private, proc.lib_owner = nil, nil, nil
+  local shared = proc.lib_pack or not proc.lib_private
+  if proc.lib_name and not library.get(library.shelf_of(player, shared), proc.lib_name) then
+    proc.lib_name, proc.lib_private, proc.lib_owner, proc.lib_pack = nil, nil, nil, nil
   end
-  gui.set_library_current(player, proc.lib_name, proc.lib_name ~= nil and not proc.lib_private)
+  gui.set_library_current(player, proc.lib_name, proc.lib_name ~= nil and shared)
 end
 
 -- The text a processor's editor shows (an open editor's, else the draft kept from the last one),
@@ -832,7 +852,7 @@ local function on_settings_pasted(event)
     start_program(dp, sp.source, copy_runs(sp), nil, carried(sp, dst.force.index, lib), owner_name)
     dp.import_owner = sp.import_owner
     dp.lib_name, dp.lib_private, dp.lib_owner = sp.lib_name, sp.lib_private, sp.lib_owner
-    dp.lib_unrun = sp.lib_unrun
+    dp.lib_pack, dp.lib_unrun = sp.lib_pack, sp.lib_unrun
     after_paste(dp, shown, editors, before)
   end
 end
@@ -855,7 +875,7 @@ local function on_blueprint_settings_pasted(event)
   proc.import_owner = nil -- whoever pastes it owns it, like one they build
   set_imports(proc, imports)
   start_program(proc, source, not tags[TAG_STOPPED], owner, carried(imports, entity.force.index, owner))
-  proc.lib_name, proc.lib_private, proc.lib_owner, proc.lib_unrun = nil, nil, nil, nil
+  proc.lib_name, proc.lib_private, proc.lib_owner, proc.lib_pack, proc.lib_unrun = nil, nil, nil, nil, nil
   if type(tags[TAG_LIB]) == "string" then
     proc.lib_name = tags[TAG_LIB]
     proc.lib_unrun = tags[TAG_LIB_UNRUN] == true or nil
@@ -882,7 +902,7 @@ local function on_setup_blueprint(event)
       if proc and proc.source ~= "" then
         pcall(bp.set_blueprint_entity_tag, index, TAG, proc.source)
         if not copy_runs(proc) then pcall(bp.set_blueprint_entity_tag, index, TAG_STOPPED, true) end
-        if proc.lib_name and not proc.lib_private then
+        if proc.lib_name and is_shared_link(proc) then
           pcall(bp.set_blueprint_entity_tag, index, TAG_LIB, proc.lib_name)
           if proc.lib_unrun then pcall(bp.set_blueprint_entity_tag, index, TAG_LIB_UNRUN, true) end
         end
@@ -1062,7 +1082,7 @@ local function alert_failure(proc, entity, why)
   why = cut(why, ALERT_LENGTH)
   -- (the message is rich text: brackets the program quotes mustn't become tags)
   local function plain(s) return (s:gsub("%[", "("):gsub("%]", ")")) end
-  local name = not proc.lib_unrun and proc.lib_name
+  local name = not proc.lib_unrun and link_name(proc)
   for _, player in pairs(entity.force.connected_players) do
     if player.mod_settings["macroprocessor-alerts"].value then
       -- (only its owner sees the name of a player's own program)
@@ -1109,7 +1129,7 @@ end
 -- How /macroprocessor-stats names a processor: a map link, and its program.
 local function describe(unit, proc)
   local e = proc.entity
-  local name = proc.lib_name
+  local name = link_name(proc)
   if not name then
     local first = (proc.source or ""):match("^%s*([^\n]*)") or ""
     name = #first > 30 and first:sub(1, 30) .. "..." or first
@@ -1278,13 +1298,11 @@ end
 
 ---------------------------------------------------------------------------
 -- Program library (script/library.lua): the player's own programs (My
--- programs) and the force's Shared library.
+-- programs), the force's Shared library and the library mods. `shared` is false, true, or the
+-- prefix of a library mod.
 ---------------------------------------------------------------------------
 
-local function shelf_of(player, shared)
-  if shared then return library.shared(player.force.index) end
-  return library.private(player.index)
-end
+local shelf_of = library.shelf_of
 
 -- Map setting "Only admins change the Shared library" (off by default): when it is on,
 -- players who aren't admins can still load and import shared programs, but can't save,
@@ -1299,6 +1317,11 @@ local function may_change_shared(player)
   return false
 end
 
+-- Can this player save to that library? The programs of a library mod never change.
+local function can_change(player, shared)
+  return not shared or shared == true and can_change_shared(player)
+end
+
 -- The library program shown in this player's editor, also kept on the open
 -- processor (proc.lib_name) so the editor shows it again when reopened.
 local function set_current(player, name, shared)
@@ -1307,12 +1330,14 @@ local function set_current(player, name, shared)
   local proc = unit and storage.processors[unit]
   if proc then
     local private = name ~= nil and not shared
-    if proc.lib_name ~= name or (proc.lib_private or false) ~= private
+    local pack = name and type(shared) == "string" and shared or nil
+    if proc.lib_name ~= name or (proc.lib_private or false) ~= private or proc.lib_pack ~= pack
         or private and proc.lib_owner ~= player.index then
       -- another program: the processor doesn't run it yet, unless it has the same text
       proc.lib_unrun = name and gui.source_text(player) ~= proc.source or nil
     end
     proc.lib_name = name
+    proc.lib_pack = pack
     proc.lib_private = name and not shared or nil
     proc.lib_owner = name and not shared and player.index or nil
     if name then proc.deleted = nil end
@@ -1322,7 +1347,7 @@ end
 
 -- Is this processor's library link one to this shelf?
 local function linked_to(proc, shelf)
-  if shelf.shared then return not proc.lib_private and proc.entity.force.index == shelf.index end
+  if shelf.shared then return is_shared_link(proc) and proc.entity.force.index == shelf.index end
   return proc.lib_private and proc.lib_owner == shelf.index
 end
 
@@ -1497,11 +1522,13 @@ local function lib_save_button(player, deploy)
   gui.disarm_library(player)
   local current, shared = gui.library_current(player)
   local there = current and library.get(shelf_of(player, shared), current)
-  if there and (not shared or can_change_shared(player)) then
+  if there and can_change(player, shared) then
     return save_as(player, shelf_of(player, shared), current, deploy)
   end
   gui.show_library_name(player, "new", "", deploy)
-  if there then return may_change_shared(player) end -- (says why it asks for a name)
+  -- (say why it asks for a name)
+  if there and shared ~= true then return gui.library_message(player, { "macroprocessor.lib-pack-read-only" }, true) end
+  if there then return may_change_shared(player) end
   gui.library_message(player, { "macroprocessor.lib-name-prompt" }, true)
 end
 
@@ -1616,7 +1643,7 @@ end
 local function ask_save(player, after, load_name, load_shared)
   local current, shared = gui.library_current(player)
   local there = current and library.get(shelf_of(player, shared), current)
-  gui.ask_save(player, after, there and (not shared or can_change_shared(player)) and current or nil,
+  gui.ask_save(player, after, there and can_change(player, shared) and current or nil,
     load_name, load_shared)
 end
 
@@ -1692,7 +1719,7 @@ local function copy_programs(player, names, find, shared, what)
     local imports = {}
     for n in pairs(from and from.imports or {}) do imports[#imports + 1] = n end
     for _, n in ipairs(library.sort(imports)) do
-      if library.clean_name(n) == n and not shared_name(n) and not library.get(shelf, n) then
+      if library.clean_name(n) == n and not split_import(n) and not library.get(shelf, n) then
         local import = find(n) or { source = from.imports[n] }
         if type(import.source) == "string" and copy(n, import) then imported = imported + 1 end
       end
@@ -1715,15 +1742,17 @@ local function copied_note(player, copied, differ)
   gui.library_message(player, { copied > 0 and "macroprocessor.copy-done" or "macroprocessor.copy-none", copied })
 end
 
--- The copy button of the Shared library: the highlighted program, or all of them with Shift.
-local function copy_shared(player, all)
-  local from = library.shared(player.force.index)
-  local name, is_shared = gui.library_current(player)
-  if not all and not (name and is_shared and library.get(from, name)) then
+-- The copy button of the Shared library (shared = true) or a library mod (its prefix): the highlighted
+-- program, or all of them with Shift.
+local function copy_shared(player, all, shared)
+  local from = shelf_of(player, shared)
+  local name, current_shared = gui.library_current(player)
+  if not all and not (name and current_shared == shared and library.get(from, name)) then
+    gui.disarm_library(player)
     return gui.library_message(player, { "macroprocessor.lib-pick-shared" })
   end
   local copied, differ = copy_programs(player, all and library.names(from) or { name },
-    function(n) return library.get(from, n) end, true, all and "*" or name)
+    function(n) return library.get(from, n) end, shared, all and "*" or name)
   if not copied then return end
   if all then return copied_note(player, copied, differ) end
   if differ > 0 then return gui.library_message(player, { "macroprocessor.copy-replace", name }, true) end
@@ -1913,7 +1942,13 @@ local function on_gui_click(event)
   if action == "lib_delete" then return lib_delete(player, false) end
   if action == "lib_delete_shared" then return lib_delete(player, true) end
   if action == "lib_share" then return lib_share(player) end
-  if action == "lib_copy_shared" then return copy_shared(player, event.shift) end
+  if action == "lib_copy_shared" then return copy_shared(player, event.shift, true) end
+  if action == "lib_copy_pack" then
+    local _, from = gui.library_current(player) -- the library mod of the highlighted program
+    if type(from) == "string" then return copy_shared(player, event.shift, from) end
+    gui.disarm_library(player)
+    return gui.library_message(player, { "macroprocessor.lib-pick-pack" })
+  end
   if action == "book_copy" then return book_copy(player, proc, el.tags.name) end
   if action == "book_copy_all" then return book_copy_all(player) end
   if action == "book_save" then return book_save(player, proc) end
