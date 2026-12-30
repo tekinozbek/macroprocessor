@@ -652,7 +652,7 @@ was run (text still being edited is kept as a draft), while the buttons use the 
 The Library sidebar, always shown on the left of the editor, keeps named programs in the map's
 save. It has two sections:
 
-- **Your own programs** (top, the untitled list under the +, rename, delete and share buttons).
+- **Your own programs** (top, the untitled list under the +, copy, rename, delete and share buttons).
   Only you see them, on any force.
 - **Shared library**: programs shared by every player on the same force. Teammates see and
   can change them, and other forces don't see them. The map setting "Only admins change the Shared
@@ -673,6 +673,8 @@ fade after a few seconds.
 - Save and deploy saves the same way, then updates every processor that imports the program (6.5).
 - + starts a new, empty program in the editor. The processor keeps running its program until you press
   Run. If the code in the editor isn't saved, it first asks if you want to save it.
+- The copy button next to + saves the text in the editor under a new name in your own list. The program that
+  was loaded stays as it was saved.
 - The rename button renames the highlighted program in your own list.
 - The share button moves the highlighted program from your own list to the Shared library. It
   refuses if the Shared library already has a program with that name.

@@ -2135,6 +2135,28 @@ test("blueprints: a first click that only asks copies no imports either", functi
   eq(own(w, "alarms"), "A = 1\n")
 end)
 
+test("library: the copy button of the player's own programs saves the text under a new name", function()
+  for _, shared in ipairs({ false, true }) do
+    local w, p, player = editor(LOOP)
+    local lib = w.library
+    local shelf = shared and lib.shared(1) or lib.private(1)
+    lib.save(shelf, "smelter", "a = 1\n", "P1", 0)
+    lib.save(lib.private(1), "taken", "t = 1\n", "P1", 0)
+    w.open(player, p.entity)
+    w.pick(player, "smelter", shared)
+    w.type(player, "a = 2\n")
+    w.press(player, "lib_save_copy")
+    eq(w.note(player), "lib-name-prompt")
+    eq(w.asks(player), nil)
+    w.enter(player, "mp_lib_name", "taken")
+    eq(w.note(player), "lib-exists")
+    w.enter(player, "mp_lib_name", "smelter 2")
+    eq(own(w, "smelter 2") .. lib.get(shelf, "smelter").source .. own(w, "taken"), "a = 2\na = 1\nt = 1\n")
+    eq(p.lib_name .. tostring(p.lib_private), "smelter 2true", "the copy is the open one")
+    eq(p.source, LOOP, "nothing runs")
+  end
+end)
+
 test("library: the copy button copies shared programs to the player's own", function()
   local w, p, player = editor(LOOP)
   local lib = w.library

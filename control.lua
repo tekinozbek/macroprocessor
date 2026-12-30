@@ -1505,7 +1505,15 @@ local function lib_save_button(player, deploy)
   gui.library_message(player, { "macroprocessor.lib-name-prompt" }, true)
 end
 
--- Enter in the name field: finish Save (a new program) or Rename, in My programs.
+-- The copy button of My programs: asks for a name to save the editor's text under. The loaded program
+-- stays as it was saved.
+local function lib_save_copy(player)
+  gui.disarm_library(player)
+  gui.show_library_name(player, "new", "")
+  gui.library_message(player, { "macroprocessor.lib-name-prompt" }, true)
+end
+
+-- Enter in the name field: finish Save (a new program or a copy) or Rename, in My programs.
 lib_save = function(player)
   local mode, text, armed, deploy = gui.library_name_field(player)
   if not mode then return end
@@ -1909,6 +1917,7 @@ local function on_gui_click(event)
   if action == "book_copy" then return book_copy(player, proc, el.tags.name) end
   if action == "book_copy_all" then return book_copy_all(player) end
   if action == "book_save" then return book_save(player, proc) end
+  if action == "lib_save_copy" then return lib_save_copy(player) end
   if action == "lib_rename" then return lib_rename(player) end
   if action == "lib_new" then return lib_new(player, proc) end
   gui.disarm_library(player)

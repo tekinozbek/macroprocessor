@@ -1022,7 +1022,7 @@ end
 ---------------------------------------------------------------------------
 -- Program library sidebar (like an editor's file list)
 --
---                        [+] [rename] [delete] [share]   (My programs: no title)
+--                 [+] [copy] [rename] [delete] [share]   (My programs: no title)
 --   [ name field, shown for Save (a new program) / Rename ]
 --   list of the player's own programs; click one to load it. Right-aligned in each row: how many
 --   processors run it (script/usage.lua)
@@ -1111,9 +1111,10 @@ function M.build_sidebar(body, player)
     direction = "vertical" })
   side.style.width = SIDEBAR_WIDTH
   side.style.vertically_stretchable = true
-  -- My programs: no title, so its four buttons (one of them "Delete?") have the row
+  -- My programs: no title, so its five buttons (one of them "Delete?") have the row
   local head = section_head(side)
   icon_button(head, "mp_lib_new", "add", "lib_new", { "macroprocessor.lib-new-tooltip" })
+  icon_button(head, "mp_lib_save_copy", "copy", "lib_save_copy", { "macroprocessor.lib-save-copy-tooltip" })
   icon_button(head, "mp_lib_rename", "rename", "lib_rename", { "macroprocessor.lib-rename-tooltip" })
   delete_buttons(head, "mp_lib_delete", "lib_delete", { "macroprocessor.lib-delete-tooltip" })
   icon_button(head, "mp_lib_share", "share", "lib_share", { "macroprocessor.lib-share-tooltip" })
