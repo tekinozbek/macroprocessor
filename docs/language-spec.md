@@ -629,10 +629,11 @@ change until you press Run. Short notes (saved, loaded, deleted, ...) show to th
 fade after a few seconds.
 
 - Save (to the right of that line) writes the editor text back to the loaded program, mine or
-  shared, or asks for a name (a new program of your own) if none is loaded. Processors that
+  shared, or asks for a name (a new program of your own) if none is loaded or you can't change it. Processors that
   import it keep the version they were compiled with.
 - Save and deploy saves the same way, then updates every processor that imports the program (6.5).
-- + saves the text under a new name in your own list.
+- + starts a new, empty program in the editor. The processor keeps running its program until you press
+  Run. If the code in the editor isn't saved, it first asks if you want to save it.
 - The rename button renames the highlighted program in your own list.
 - The share button moves the highlighted program from your own list to the Shared library. It
   refuses if the Shared library already has a program with that name.
@@ -650,8 +651,18 @@ updated every second.
 - A processor built from a blueprint has no link to one of your own programs. It counts only while its
   program is exactly the saved one.
 
-Some actions ask you to repeat them. Loading over editor text that was neither run nor saved needs
-a second click on the name. Saving a new program over a different one with the same name needs a
+If you changed the code and close the editor (with Escape, E or the X) before you save it, a window asks
+if you want to save it. Code that belongs to no library program counts as unsaved only until you run it.
+The code of a program that you just deleted counts as unsaved only if you changed it.
+Save writes it to the loaded program, or asks for a name if there is none or you can't change it. "Don't
+save", or Escape again, closes the editor: the code still stays in that processor as a draft, and you see
+it when you open the editor again. Cancel goes back to the editor. If you open another building or
+window instead, the editor closes and the code stays as a draft too.
+
+The same window comes up when you load another program over unsaved code. There, "Don't save" removes the
+code from the editor (Undo brings it back), and Escape goes back to the editor.
+
+Some actions ask you to repeat them. Saving a new program over a different one with the same name needs a
 second Enter. Delete turns into a red "Delete?" button, and clicking that deletes the program.
 
 Names can be up to 40 characters, and each library (yours, or your force's shared one) can keep 500

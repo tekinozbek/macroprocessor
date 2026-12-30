@@ -14,6 +14,7 @@ local usage = require("script.usage")
 local M = {}
 
 local FRAME = "macroprocessor_editor"
+local SAVE_FRAME = "macroprocessor_save" -- the question about unsaved code
 local GUTTER_WIDTH, GUTTER_TOP = 52, 4
 local DEBUG_WIDTH = 200 -- as wide as the Library sidebar (SIDEBAR_WIDTH)
 local LINE_HEIGHT, CHAR_WIDTH -- set below
@@ -49,7 +50,110 @@ function M.get_frame(player)
   if f and f.valid then return f end
 end
 
+-- The window that asks about unsaved code before the editor closes (after = "close") or starts an
+-- empty program (after = "new") or loads another (after = "load"). While it is there, the editor's buttons do nothing.
+local function save_frame(player)
+  local f = player.gui.screen[SAVE_FRAME]
+  if f and f.valid then return f end
+end
+
+-- What the open question is about: "close", "new" or "load", or nil when there is none. For "load"
+-- also the library program to load: name, shared.
+function M.question(player)
+  local f = save_frame(player)
+  if not f then return nil end
+  local t = f.tags
+  return t.after, t.load_name, t.load_shared or false
+end
+
+function M.close_question(player)
+  local f = save_frame(player)
+  if not f then return end
+  f.tags = {} -- (the game may report it closed: that is not the player's answer)
+  f.destroy()
+end
+
+-- name: the program that Save writes to. nil: it asks for a name in the player's own list.
+-- load_name, load_shared: the program to load (after = "load").
+function M.ask_save(player, after, name, load_name, load_shared)
+  M.close_question(player)
+  local f = player.gui.screen.add({ type = "frame", name = SAVE_FRAME, direction = "vertical",
+    caption = { "macroprocessor.ask-title" } })
+  f.tags = { after = after, load_name = load_name, load_shared = load_shared or nil }
+  local body = f.add({ type = "frame", name = "mp_ask_body", style = "inside_shallow_frame_with_padding",
+    direction = "vertical" })
+  local function label(caption, element_name)
+    local l = body.add({ type = "label", name = element_name, caption = caption })
+    l.style.single_line = false
+    l.style.maximal_width = 400
+    return l
+  end
+  label(name and { "macroprocessor.ask-save", name } or { "macroprocessor.ask-save-as" })
+  local field
+  if not name then
+    field = body.add({ type = "textfield", name = "mp_ask_name", tooltip = { "macroprocessor.lib-name-tooltip" } })
+    field.style.width = 400
+    field.style.top_margin = 12
+  end
+  local note = label({ after == "close" and "macroprocessor.ask-close-note" or "macroprocessor.ask-new-note" })
+  note.style.top_margin = name and 20 or 12 -- (20: an empty line)
+  local problem = label("", "mp_ask_problem")
+  problem.style.top_margin = 12
+  problem.style.font_color = { 255, 142, 142 }
+  problem.visible = false
+  local row = f.add({ type = "flow", direction = "horizontal", style = "dialog_buttons_horizontal_flow" })
+  row.add({ type = "button", style = "back_button", caption = { "macroprocessor.ask-cancel" },
+    tags = { mp_action = "ask_cancel" } })
+  local gap = row.add({ type = "empty-widget" })
+  gap.style.horizontally_stretchable = true
+  row.add({ type = "button", style = "dialog_button", caption = { "macroprocessor.ask-discard" },
+    tags = { mp_action = "ask_discard" } })
+  row.add({ type = "button", style = "confirm_button", caption = { "macroprocessor.lib-save" },
+    tags = { mp_action = "ask_save" } })
+  f.force_auto_center()
+  player.opened = f -- so that Escape goes to the question
+  if field then field.focus() end
+end
+
+function M.question_to_front(player)
+  local f = save_frame(player)
+  if f then f.bring_to_front() end
+end
+
+-- The name typed in the question (nil: it has no name field), and the name that a second Save overwrites.
+function M.question_name(player)
+  local f = save_frame(player)
+  local field = f and f.mp_ask_body.mp_ask_name
+  if field then return field.text, field.tags.armed end
+end
+
+function M.arm_question(player, name)
+  local f = save_frame(player)
+  local field = f and f.mp_ask_body.mp_ask_name
+  if field then field.tags = { armed = name } end
+end
+
+-- Did the player change the text since they opened the editor?
+function M.typed(player)
+  return storage.editor_typed and storage.editor_typed[player.index] or false
+end
+local function note_typed(player)
+  storage.editor_typed = storage.editor_typed or {}
+  storage.editor_typed[player.index] = true
+end
+
+-- Makes the editor the open window again, after a question.
+function M.back_to_editor(player)
+  local frame = M.get_frame(player)
+  if not frame then return end
+  if player.opened ~= frame then player.opened = frame end -- (writing it again could close it)
+  local code = find(frame, "mp_code")
+  if code then code.focus() end
+end
+
 function M.close(player)
+  M.close_question(player)
+  if storage.editor_typed then storage.editor_typed[player.index] = nil end
   local frame = M.get_frame(player)
   if frame then frame.destroy() end
   storage.open_guis[player.index] = nil
@@ -872,6 +976,7 @@ function record_undo(player, old, new, fields)
 end
 
 function M.on_text_changed(player, element)
+  note_typed(player)
   storage.editor_prev = storage.editor_prev or {}
   local old = storage.editor_prev[player.index] or ""
   local new = element.text
@@ -914,7 +1019,7 @@ end
 -- Program library sidebar (like an editor's file list)
 --
 --                        [+] [rename] [delete] [share]   (My programs: no title)
---   [ name field, shown for New / Rename ]
+--   [ name field, shown for Save (a new program) / Rename ]
 --   list of the player's own programs; click one to load it. Right-aligned in each row: how many
 --   processors run it (script/usage.lua)
 --   Shared library                           [delete]
@@ -924,8 +1029,7 @@ end
 -- The loaded program is highlighted in one of the two lists.
 --
 -- State in element tags: mp_lib_list.tags = { current = name loaded/saved
--- last, current_shared = true if it is in the Shared library, armed = "p:name"
--- or "s:name" whose load awaits a second click }, mp_lib_name.tags = { mode =
+-- last, current_shared = true if it is in the Shared library }, mp_lib_name.tags = { mode =
 -- "new" | "rename", armed = name to overwrite, deploy = Save and deploy asked
 -- for the name }, mp_lib_delete.tags and mp_lib_shared_delete.tags = { armed =
 -- name }.
@@ -1041,8 +1145,7 @@ local function delete_button(shared) return shared and "mp_lib_shared_delete" or
 
 -- Forget pending second clicks (any other action cancels them).
 function M.disarm_library(player)
-  local list, name = el(player, "mp_lib_list"), el(player, "mp_lib_name")
-  if list then set_tag(list, "armed", nil) end
+  local name = el(player, "mp_lib_name")
   for _, b in ipairs({ "mp_lib_delete", "mp_lib_shared_delete" }) do
     local del, sure = el(player, b), el(player, b .. "_sure")
     if del then set_tag(del, "armed", nil); del.visible = true end
@@ -1059,6 +1162,11 @@ local NOTE_TICKS, NOTE_FADE = 300, 60
 local NOTE_COLOR = { 255, 230, 192 }
 
 function M.library_message(player, text, sticky)
+  local f = save_frame(player)
+  if f then -- the question is in front of the note
+    local problem = f.mp_ask_body.mp_ask_problem
+    problem.caption, problem.visible = text or "", text ~= nil
+  end
   local note = el(player, "mp_note")
   if not note then return end
   note.caption = text or ""
@@ -1189,17 +1297,6 @@ function M.refresh_library(player)
   M.disarm_library(player)
 end
 
-function M.library_load_armed(player)
-  local list = el(player, "mp_lib_list")
-  return list and list.tags.armed
-end
-
-function M.arm_library_load(player, key)
-  M.disarm_library(player)
-  local list = el(player, "mp_lib_list")
-  if list then set_tag(list, "armed", key) end
-end
-
 function M.library_delete_armed(player, shared)
   local b = el(player, delete_button(shared))
   return b and b.tags.armed
@@ -1213,7 +1310,7 @@ function M.arm_library_delete(player, name, shared)
   if sure then sure.visible = true end
 end
 
--- Name field for New / Rename: mode, text; nil mode hides it. deploy: the
+-- Name field for Save (a new program) / Rename: mode, text; nil mode hides it. deploy: the
 -- name is for Save and deploy.
 function M.show_library_name(player, mode, text, deploy)
   local f = el(player, "mp_lib_name")
@@ -1294,6 +1391,7 @@ function M.undo(player, redo, set_current)
   local old = code.text
   local text, caret, step = undo.step(h, old, redo)
   if not text then return M.refresh_undo_buttons(player) end
+  note_typed(player)
   local back, _ = step.lost
   if step.whole then
     step.lost = all_breakpoints(proc)
@@ -1323,5 +1421,5 @@ function M.undo(player, redo, set_current)
   M.scroll_editor_to(player, select(2, text:sub(1, caret):gsub("\n", "")) + 1)
 end
 
-M.FRAME = FRAME
+M.FRAME, M.SAVE_FRAME = FRAME, SAVE_FRAME
 return M

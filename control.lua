@@ -17,6 +17,7 @@
 --   import_error = string|nil,  -- a library save its program didn't compile with (still runs the old code)
 --   written = { red = {key -> value}|nil, green = ... }|nil, -- what out_red / out_green hold (see write_wire)
 --   lib_unrun = true|nil,       -- the program it is linked to was only loaded, not run (script/usage.lua)
+--   deleted = { by = player_index, source = string }|nil, -- the program that was open here when it was deleted
 --   no_power = bool, frozen = bool, -- why it doesn't run (see read_power)
 -- }
 -- storage.open_guis[player_index] = unit_number
@@ -743,7 +744,7 @@ local function on_player_removed(event)
     if proc.import_owner == i then proc.import_owner = nil end
     if proc.lib_private and proc.lib_owner == i then proc.lib_name, proc.lib_private, proc.lib_owner = nil, nil, nil end
   end
-  for _, key in ipairs({ "editor_prev", "editor_shown", "editor_undo", "console_follow", "pending_scroll",
+  for _, key in ipairs({ "editor_prev", "editor_shown", "editor_typed", "editor_undo", "console_follow", "pending_scroll",
       "pending_scroll_again", "pending_editor_scroll" }) do
     if storage[key] then storage[key][i] = nil end
   end
@@ -1103,9 +1104,17 @@ end
 ---------------------------------------------------------------------------
 
 local function on_gui_opened(event)
+  local player = game.get_player(event.player_index)
+  local el = event.element
+  if el and el.valid and (el.name == gui.FRAME or el.name == gui.SAVE_FRAME) then return end
+  if storage.open_guis[player.index] then
+    -- Something else opened in the editor's place, and there is no way to keep it waiting for an
+    -- answer: the editor and its question go, and the text stays as a draft.
+    save_draft(player)
+    gui.close(player)
+  end
   local entity = event.entity
   if not (entity and entity.valid and entity.name == MAIN) then return end
-  local player = game.get_player(event.player_index)
   local proc = storage.processors[entity.unit_number] or register(entity)
   read_power(proc, entity)
   gui.open(player, entity.unit_number, proc)
@@ -1157,16 +1166,17 @@ local function run_console(proc, line, owner)
   end
 end
 
-local lib_save -- program library, below
+local lib_save, answer_save -- program library, below
 
 local function on_gui_confirmed(event)
   local el = event.element
   if el and el.valid and el.name == "mp_lib_name" then
     -- Enter in the name field saves
     local player = game.get_player(event.player_index)
-    if storage.open_guis[player.index] then lib_save(player) end
+    if storage.open_guis[player.index] and not gui.question(player) then lib_save(player) end
     return
   end
+  if el and el.valid and el.name == "mp_ask_name" then return answer_save(game.get_player(event.player_index)) end
   if not (el and el.valid and el.name == "mp_console_input") then return end
   local player = game.get_player(event.player_index)
   local unit = storage.open_guis[player.index]
@@ -1185,6 +1195,8 @@ local function on_gui_text_changed(event)
     gui.on_text_changed(game.get_player(event.player_index), el)
   elseif el and el.valid and el.name == "mp_lib_name" then
     gui.disarm_library(game.get_player(event.player_index)) -- a pending overwrite was for the old name
+  elseif el and el.valid and el.name == "mp_ask_name" then
+    gui.arm_question(game.get_player(event.player_index), nil)
   end
 end
 
@@ -1201,9 +1213,12 @@ end
 -- Map setting "Only admins change the Shared library" (off by default): when it is on,
 -- players who aren't admins can still load and import shared programs, but can't save,
 -- deploy, share or delete them. Returns true, or false after telling the player why.
-local function may_change_shared(player)
+local function can_change_shared(player)
   local s = settings.global["macroprocessor-shared-admins-only"]
-  if not (s and s.value) or player.admin then return true end
+  return not (s and s.value) or player.admin
+end
+local function may_change_shared(player)
+  if can_change_shared(player) then return true end
   gui.library_message(player, { "macroprocessor.lib-shared-admins-only" }, true)
   return false
 end
@@ -1224,6 +1239,7 @@ local function set_current(player, name, shared)
     proc.lib_name = name
     proc.lib_private = name and not shared or nil
     proc.lib_owner = name and not shared and player.index or nil
+    if name then proc.deleted = nil end
   end
   gui.refresh_counts(player)
 end
@@ -1321,24 +1337,12 @@ local function update_importers(shelf, name, source, force_index)
   return updated, failed
 end
 
--- Clicking a name loads it into the editor. Text that was neither run nor
--- saved needs a second click on the same name.
-local function lib_load(player, proc, name, shared)
+-- Puts a library program in the editor.
+local function load_program(player, proc, name, shared)
   local entry = library.get(shelf_of(player, shared), name)
   if not entry then
     gui.refresh_library(player)
     return gui.library_message(player, { "macroprocessor.lib-gone", name })
-  end
-  local text = gui.source_text(player) or ""
-  local current, current_shared = gui.library_current(player)
-  local current_entry = current and library.get(shelf_of(player, current_shared), current)
-  local unsaved = text ~= "" and text ~= proc.source and text ~= entry.source
-    and not (current_entry and current_entry.source == text)
-  local key = (shared and "s:" or "p:") .. name
-  if unsaved and gui.library_load_armed(player) ~= key then
-    gui.arm_library_load(player, key)
-    gui.set_library_current(player, current, current_shared) -- keep the loaded one highlighted
-    return gui.library_message(player, { "macroprocessor.lib-load-unsaved", name }, true)
   end
   gui.disarm_library(player)
   gui.show_library_name(player, nil)
@@ -1349,9 +1353,9 @@ local function lib_load(player, proc, name, shared)
 end
 
 -- Save writes the editor text; Save and deploy (deploy) also updates every
--- processor that imports it (update_importers).
+-- processor that imports it (update_importers). Returns true if it was saved.
 local function save_as(player, shelf, name, deploy)
-  if shelf.shared and not may_change_shared(player) then return end
+  if shelf.shared and not may_change_shared(player) then return false end
   local text = gui.source_text(player) or ""
   if deploy then
     -- deploy only code that compiles: the library copy is what processors get when they
@@ -1365,36 +1369,46 @@ local function save_as(player, shelf, name, deploy)
     if not prog then
       -- (the note is rich text: brackets the program quotes mustn't become tags)
       local shown = err:gsub("%[", "("):gsub("%]", ")")
-      return gui.library_message(player, { "macroprocessor.lib-deploy-error", name, shown }, true)
+      gui.library_message(player, { "macroprocessor.lib-deploy-error", name, shown }, true)
+      return false
     end
   end
   local ok, e = library.save(shelf, name, text, player.name, game.tick)
-  if not ok then return gui.library_message(player, e) end
+  if not ok then
+    gui.library_message(player, e)
+    return false
+  end
   gui.show_library_name(player, nil)
   refresh_libraries(shelf)
   set_current(player, name, shelf.shared)
-  if not deploy then return gui.library_message(player, { "macroprocessor.lib-saved", name }) end
+  if not deploy then
+    gui.library_message(player, { "macroprocessor.lib-saved", name })
+    return true
+  end
   local updated, failed = update_importers(shelf, name, text, player.force.index)
   if failed > 0 then
     gui.library_message(player, { "macroprocessor.lib-deployed-failed", name, updated, failed }, true)
   else
     gui.library_message(player, { "macroprocessor.lib-deployed", name, updated })
   end
+  return true
 end
 
 -- Save / Save and deploy: to the loaded program, or ask for a name (a new
--- program in My programs) when there is none.
+-- program in My programs) when there is none, or the player can't change it.
 local function lib_save_button(player, deploy)
   gui.disarm_library(player)
   local current, shared = gui.library_current(player)
-  if current and library.get(shelf_of(player, shared), current) then
+  local there = current and library.get(shelf_of(player, shared), current)
+  if there and (not shared or can_change_shared(player)) then
     return save_as(player, shelf_of(player, shared), current, deploy)
   end
   gui.show_library_name(player, "new", "", deploy)
+  if there then return may_change_shared(player) end -- (says why it asks for a name)
   gui.library_message(player, { "macroprocessor.lib-name-prompt" }, true)
 end
 
--- Enter in the name field: finish New (save as) or Rename, in My programs.
+-- Enter in the name field: finish Save (a new program) or Rename, in My programs.
 lib_save = function(player)
   local mode, text, armed, deploy = gui.library_name_field(player)
   if not mode then return end
@@ -1431,9 +1445,12 @@ local function lib_delete(player, shared)
     return gui.arm_library_delete(player, name, shared)
   end
   local shelf = shelf_of(player, shared)
+  local source = library.get(shelf, name).source
   library.delete(shelf, name)
   relink(shelf, name, nil)
   set_current(player, nil)
+  local proc = storage.processors[storage.open_guis[player.index]]
+  if proc then proc.deleted = { by = player.index, source = source } end
   refresh_libraries(shelf)
   gui.library_message(player, { "macroprocessor.lib-deleted", name })
 end
@@ -1472,10 +1489,102 @@ local function lib_share(player)
   gui.library_message(player, { importable and "macroprocessor.lib-shared-import" or "macroprocessor.lib-shared", name })
 end
 
-local function lib_new(player)
+-- Unsaved code: it differs from the loaded library program. Without one, it is code that would be
+-- lost: the code that the processor runs counts only for an empty program. The code of a program that
+-- this player deleted here isn't unsaved, unless they changed it.
+local function is_unsaved(player, proc, after)
+  local text = gui.source_text(player) or ""
+  local current, shared = gui.library_current(player)
+  local entry = current and library.get(shelf_of(player, shared), current)
+  if entry then return text ~= entry.source end
+  local deleted = proc.deleted
+  if deleted and deleted.by == player.index and deleted.source == text then return false end
+  return text:find("%S") ~= nil and (after == "new" or text ~= proc.source)
+end
+
+local function ask_save(player, after, load_name, load_shared)
+  local current, shared = gui.library_current(player)
+  local there = current and library.get(shelf_of(player, shared), current)
+  gui.ask_save(player, after, there and (not shared or can_change_shared(player)) and current or nil,
+    load_name, load_shared)
+end
+
+-- Clicking a name in the Library.
+local function lib_load(player, proc, name, shared)
+  local entry = library.get(shelf_of(player, shared), name)
+  if entry and entry.source ~= gui.source_text(player) and is_unsaved(player, proc, "load") then
+    return ask_save(player, "load", name, shared)
+  end
+  load_program(player, proc, name, shared)
+end
+
+-- The + button: an empty program in the editor. The processor runs its own on until Run.
+local function start_empty(player, proc)
   gui.disarm_library(player)
-  gui.show_library_name(player, "new", "")
-  gui.library_message(player, { "macroprocessor.lib-name-prompt" }, true)
+  gui.show_library_name(player, nil)
+  show_text(player, "")
+  proc.draft = proc.source ~= "" and "" or nil
+  set_current(player, nil)
+  gui.library_message(player, { "macroprocessor.lib-new-started" })
+  gui.back_to_editor(player)
+end
+
+local function lib_new(player, proc)
+  if is_unsaved(player, proc, "new") then return ask_save(player, "new") end
+  start_empty(player, proc)
+end
+
+-- Text that isn't saved in the library stays on the processor as a draft.
+local function close_editor(player)
+  save_draft(player)
+  gui.close(player)
+end
+
+-- Escape, E or the X. Text that was there when the editor opened was asked about before.
+local function request_close(player)
+  local unit = storage.open_guis[player.index]
+  local proc = unit and storage.processors[unit]
+  if proc and gui.typed(player) and is_unsaved(player, proc, "close") then return ask_save(player, "close") end
+  close_editor(player)
+end
+
+-- Goes on with what the question was about.
+local function after_question(player)
+  local after, name, shared = gui.question(player)
+  gui.close_question(player)
+  if after == "close" then return close_editor(player) end
+  local unit = storage.open_guis[player.index]
+  local proc = unit and storage.processors[unit]
+  if not proc then return end
+  if after == "new" then return start_empty(player, proc) end
+  load_program(player, proc, name, shared)
+  gui.back_to_editor(player)
+end
+
+local function cancel_question(player)
+  gui.close_question(player)
+  gui.back_to_editor(player)
+end
+
+-- Save in the question, or Enter in its name field.
+answer_save = function(player)
+  local text, armed = gui.question_name(player)
+  if not text then
+    local current, shared = gui.library_current(player)
+    -- (a teammate deleted it in the meantime: ask for a name)
+    if not current then return ask_save(player, gui.question(player)) end
+    if save_as(player, shelf_of(player, shared), current) then after_question(player) end
+    return
+  end
+  local name, err = library.clean_name(text)
+  if not name then return gui.library_message(player, err) end
+  local shelf = library.private(player.index)
+  local existing = library.get(shelf, name)
+  if existing and existing.source ~= (gui.source_text(player) or "") and armed ~= name then
+    gui.arm_question(player, name)
+    return gui.library_message(player, { "macroprocessor.ask-exists", name })
+  end
+  if save_as(player, shelf, name) then after_question(player) end
 end
 
 local function undo_edit(player, proc, redo)
@@ -1488,8 +1597,13 @@ local function on_gui_closed(event)
   local el = event.element
   if el and el.valid and el.name == gui.FRAME then
     local player = game.get_player(event.player_index)
-    save_draft(player)
-    gui.close(player)
+    -- (with the question open, it is the question that took the editor's place)
+    if not gui.question(player) then request_close(player) end
+  elseif el and el.valid and el.name == gui.SAVE_FRAME then
+    -- Escape in the question: closes the editor without saving, or drops the + or the load
+    local player = game.get_player(event.player_index)
+    local after = gui.question(player)
+    if after == "close" then after_question(player) elseif after then cancel_question(player) end
   end
 end
 
@@ -1501,11 +1615,13 @@ local function on_gui_click(event)
   local player = game.get_player(event.player_index)
   local unit = storage.open_guis[player.index]
   local proc = unit and storage.processors[unit]
-  if action == "close" then
-    save_draft(player)
-    gui.close(player)
-    return
+  if gui.question(player) then
+    if action == "ask_save" then return answer_save(player) end
+    if action == "ask_discard" then return after_question(player) end
+    if action == "ask_cancel" then return cancel_question(player) end
+    return gui.question_to_front(player)
   end
+  if action == "close" then return request_close(player) end
   if action == "scroll_end" then
     gui.set_following(player, not gui.following(player))
     if proc then gui.refresh(player, proc) end
@@ -1525,7 +1641,7 @@ local function on_gui_click(event)
   if action == "lib_delete_shared" then return lib_delete(player, true) end
   if action == "lib_share" then return lib_share(player) end
   if action == "lib_rename" then return lib_rename(player) end
-  if action == "lib_new" then return lib_new(player) end
+  if action == "lib_new" then return lib_new(player, proc) end
   gui.disarm_library(player)
   local text = gui.source_text(player) or proc.source
   if action == "run" then

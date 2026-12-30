@@ -210,7 +210,7 @@ local function gui_element(spec, parent, player_index)
     for i = #props.children, 1, -1 do props.children[i].destroy() end
   end
   function methods.get_item(i) return props.items[i] end
-  for _, m in ipairs({ "focus", "force_auto_center", "scroll_to_bottom", "scroll_to_top", "scroll_to_element", "select",
+  for _, m in ipairs({ "focus", "bring_to_front", "force_auto_center", "scroll_to_bottom", "scroll_to_top", "scroll_to_element", "select",
       "select_all", "scroll_to_left" }) do methods[m] = alive end
   rawset(e, "_props", props)
   setmetatable(e, {
@@ -575,11 +575,31 @@ function M.new(opts)
     if w.players[i] then return w.players[i] end
     o = o or {}
     local p = strict("LuaPlayer", { index = i, name = o.name or "P" .. i, force = forces[o.force or 1], admin = o.admin or false, valid = true,
-      gui = { screen = gui_element({ type = "frame", name = "screen" }, nil, i) }, printed = {}, opened = false,
+      gui = { screen = gui_element({ type = "frame", name = "screen" }, nil, i) }, printed = {},
       mod_settings = {}, blueprint_to_setup = false, cursor_stack = false })
     fill(p.mod_settings, settings.player)
     p.print = function(m) p.printed[#p.printed + 1] = m end
     p.undo_redo_stack = { get_undo_item_count = function() return 0 end }
+    -- opened: writing it closes what is open, also when it is the same again. The mod hears of the
+    -- close first; what it opens then is closed without notice when something else was to open.
+    local opened
+    local function info(x) return { player_index = i, entity = state[x] and x or nil, element = not state[x] and x or nil } end
+    local mt = getmetatable(p)
+    local missing = mt.__index
+    mt.__index = function(t, k)
+      if k == "opened" then return opened end
+      return missing(t, k)
+    end
+    mt.__newindex = function(t, k, v)
+      if k ~= "opened" then return rawset(t, k, v) end
+      local old = opened
+      opened = nil
+      if old and old.valid then w.raise("on_gui_closed", info(old)) end
+      if v then
+        opened = v
+        w.raise("on_gui_opened", info(v))
+      end
+    end
     w.players[i] = p
     return p
   end
@@ -666,7 +686,7 @@ function M.new(opts)
     return walk(player.gui.screen)
   end
   function w.open(player, entity)
-    w.raise("on_gui_opened", { player_index = player.index, entity = entity })
+    player.opened = entity
   end
   -- Clicks the button with this action; line: the line number to click (action "breakpoint"). False
   -- if it is grey. (The mod redraws an open editor every 10 ticks: here just before the click.)
@@ -689,6 +709,14 @@ function M.new(opts)
     local el = assert(w.element(player, "mp_code"), "no editor is open")
     el.text = text
     w.raise("on_gui_text_changed", { player_index = player.index, element = el, text = text })
+  end
+  function w.escape(player) -- closes the window that is open, as Escape or E does
+    assert(player.opened, "nothing is open")
+    player.opened = nil
+  end
+  function w.asks(player) -- the question about unsaved code: its first line, or nil
+    local f = player.gui.screen.macroprocessor_save
+    return f and f.children[1].children[1].caption[1]:gsub("^macroprocessor%.", "") or nil
   end
   function w.pick(player, name, shared)
     w.raise("on_gui_click", { player_index = player.index, element = w.library_row(player, name, shared).children[1] })

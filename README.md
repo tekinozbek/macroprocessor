@@ -43,7 +43,7 @@ while True:
 - A Library sidebar in the editor works like a file list: save programs by name and click one to
   load it into any processor. The top list is your own programs, and the Shared library is shared by
   your force. Both are saved with the map. Each row shows how many processors are running the
-  program now, also as an import.
+  program now, also as an import. The editor asks before it closes or loads over unsaved code.
 - `import hysteresis`, `import shared.hysteresis` or `from hysteresis import setup` uses another
   library program as a module. Save and deploy updates every processor that imports it.
 - Run, Pause, Stop and Reset work like a media player, from the editor's buttons or from the
