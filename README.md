@@ -60,7 +60,7 @@ while True:
   auto-indent, undo and redo, a console, a Step button, breakpoints and a Debug pane with the
   signals and variables.
   The console shows `print()` output. Its command line runs one line of code with the current
-  inputs. `help()` and `help(name)` explain every builtin.
+  inputs. `help()` and `help(name)` explain every builtin, and your own programs from their comments.
 - When a program stops on an error or a failed `assert`, your force gets an alert, like a programmable
   speaker's, with a sound. Each player can turn off the alerts, or only the sound, in the mod settings.
 - Each processor runs a fixed number of steps per tick (a map setting), so one processor can't

@@ -544,6 +544,20 @@ Some mods add programs to the Library too. They are in the list **Library mods**
 what it does, and type `help(std)` in the console to see what a library called `std` has. You import from
 it by that name: `from std.network import send`.
 
+The console explains your own programs too. Write a comment at the top of a program, and one right above each
+function:
+
+```python
+# Alarms for the train station.
+
+# Rings n times.
+def ring(n):
+    ...
+```
+
+When the program is saved as `alarms`, `help(alarms)` shows the first comment and the functions, and
+`help(alarms.ring)` shows the comment of that function. `help(shared)` lists the Shared library.
+
 To use your programs in another save, press the book button in the Library and drop the blueprint book
 into My blueprints. The Library then lists them in every save, and a click copies one.
 

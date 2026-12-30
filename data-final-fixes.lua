@@ -18,4 +18,7 @@ for _, name in ipairs(names) do
   end
   if problem then error("Macroprocessor can't use the library \"" .. name .. "\": " .. problem .. ".", 0) end
   taken[content.prefix] = name
+  for _, warning in ipairs(packs.warnings(content, compiler.parses)) do
+    log("Macroprocessor: the library \"" .. name .. "\": " .. warning .. ".")
+  end
 end

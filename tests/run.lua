@@ -3923,6 +3923,21 @@ test("library mods: mistakes are found when the game starts", function()
   fails({ prefix = "std", programs = { ["while"] = { source = "" } } }, "programs can't import")
   fails({ prefix = "std", programs = { a = "x = 1" } }, "needs a source")
   fails({ prefix = "std", programs = { a = { source = ("#"):rep(compiler.MAX_SOURCE + 1) } } }, "is longer than")
+  fails({ prefix = ("a"):rep(41), programs = ok }, "up to 40")
+  fails({ prefix = "std", programs = { a = { source = "", description = true } } }, "description of the program")
+  assert(start({ x = lib({ prefix = "std", programs = { a = { source = "", description = { "my.text" } } } }) }))
+  -- what a newer version may know, and what only breaks one program, goes in the log
+  local logged, old = {}, rawget(_G, "log")
+  _G.log = function(line) logged[#logged + 1] = line end
+  local started, why = start({ mylib = lib({ prefix = "std", extra = {}, programs = {
+    a = { source = "x = = 1\n", descripton = "" }, b = { source = "x = 1\n" } } }) })
+  _G.log = old
+  assert(started, why)
+  eq(#logged, 3, table.concat(logged, "\n"))
+  for _, want in ipairs({ 'library "mylib": it has an unknown field "extra"', 'program "a" has an unknown field "descripton"',
+    'program "a" doesn\'t compile: 1:5' }) do
+    assert(table.concat(logged, "\n"):find(want, 1, true), want .. " in " .. table.concat(logged, "\n"))
+  end
   local fine, err = start({ x = lib(good), y = lib(good) })
   assert(not fine and err:find('"x" already adds a library called "std"', 1, true), err)
 end)
@@ -5859,7 +5874,7 @@ end
 
 local MOD_FILES = { "control.lua", "data.lua", "data-final-fixes.lua", "settings.lua" }
 for _, name in ipairs({ "builtins", "compiler", "cost", "gui", "help", "int32", "lexer", "library", "parser",
-    "blueprints", "display", "packs", "signals", "text", "undo", "usage", "values", "vm" }) do MOD_FILES[#MOD_FILES + 1] = "script/" .. name .. ".lua" end
+    "blueprints", "display", "doc", "packs", "signals", "text", "undo", "usage", "values", "vm" }) do MOD_FILES[#MOD_FILES + 1] = "script/" .. name .. ".lua" end
 for _, name in ipairs({ "entity", "graphics", "gui", "item", "model", "recipe", "signals", "technology" }) do
   MOD_FILES[#MOD_FILES + 1] = "prototypes/" .. name .. ".lua"
 end

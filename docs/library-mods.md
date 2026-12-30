@@ -29,7 +29,11 @@ data:extend({ {
 return [==[
 # Loads a train evenly.
 #
-#   load(wagons)    wagons: how many there are
+#   from trains.loader import load
+#   load(3)
+
+# Loads all wagons of the train at the station.
+#   wagons: how many there are
 def load(wagons):
     ...
 ]==]
@@ -42,17 +46,29 @@ In `info.json`, make your mod depend on `macroprocessor`.
 | `name` | The name of the prototype. Use the name of your mod, so that it can't clash. |
 | `localised_name` | The name of your library. It shows in the tooltip of the **Library mods** heading. |
 | `localised_description` | What your library is for. It shows below the name. |
-| `data.prefix` | The name that programs import from: letters, digits and `_`, not starting with a digit. `shared`, `math`, `random`, builtins and reserved words can't be used. |
+| `data.prefix` | The name that programs import from: up to 40 letters, digits and `_`, not starting with a digit. `shared`, `math`, `random`, builtins and reserved words can't be used. |
 | `data.programs` | Your programs by name. A name can have up to 40 letters, digits and `_`. |
 | `source` | The text of the program, up to 65,536 characters. |
 | `description` | Optional. It shows in the tooltip of the program, and can be a localised string. |
 
-If something is wrong, or if two mods use the same prefix, the game stops while it loads and says why.
+If something is wrong, or if two mods use the same prefix, the game stops while it loads and says why. Two mistakes
+only put a line in `factorio-current.log`: a field that Macroprocessor doesn't know, and a program that doesn't
+compile. So a mod can use fields of a newer Macroprocessor and still work with an older one.
+
+## Help
+
+Players read your help in the console. `help(trains)` lists your programs, with the first line of the help of
+each.
+
+- **The help of a program** is the comment at its top. `help(trains.loader)` shows all of it, and a list of the
+  program's functions. Functions whose names start with `_` are left out.
+- **The help of a function** is the comment right above its `def`. `help(trains.loader.load)` shows all of it. Its
+  first line is also in the list of functions, so say there what the function does.
+
+Keep the lines up to 80 characters, because longer ones are wrapped.
 
 ## Good to know
 
-- `help(trains)` in the console lists your programs with the first line of the comment at the top of each.
-  `help(trains.loader)` shows the whole comment.
 - Your programs can import each other (`import trains.other`) and programs of other library mods, but not a
   player's own or shared programs.
 - Processors carry a copy of what they import. After an update of your mod they keep the old version until

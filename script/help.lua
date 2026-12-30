@@ -1,6 +1,7 @@
 -- Text for help() / help(topic). Shown in the editor console.
 
 local packs = require("script.packs")
+local doc = require("script.doc")
 
 local M = {}
 
@@ -12,6 +13,8 @@ local OVERVIEW = [[
 ## Macroprocessor help
 help(name) explains one thing: help(wait), help(events), help(input),
 help(list), help(f), help(for) ...
+It also explains your programs: help(name) and help(name.function), where
+name is what you import, such as shared.alarms. See help(help).
 
 ## Circuit
   input  input.red  input.green  output  output.red  output.green
@@ -594,7 +597,28 @@ whose code changed. One that doesn't compile keeps its old version.
 Only names that are valid identifiers and not reserved words (like assert)
 can be imported, and only at the top level. import math and import random
 do nothing: both are always there.]],
-  help = "help() lists everything. help(name) explains one builtin or type.",
+  help = [[
+## help(name)
+help() lists everything. help(name) explains one builtin or type.
+
+## Your own programs
+In the console it explains the programs of the Library too, by the name that
+imports them:
+
+  help(alarms)               one of your programs, and its functions
+  help(alarms.ring)          one of its functions
+  help(shared)               the programs of the Shared library
+  help(shared.alarms.ring)   a function of a shared program
+
+The text comes from the comments in the saved program:
+
+  # Rings when something is missing.     the program: at its top
+
+  # Rings n times. n: a whole number     a function: right above its def
+  def ring(n):
+      ...
+
+Functions whose names start with _ are left out of the list.]],
   ["while"] = "while cond:  repeats the block while cond is true.\n"
     .. "  'break' leaves the loop, 'continue' goes to the next round.",
   ["if"] = "if cond: ... elif cond: ... else: ...\n"
@@ -660,11 +684,31 @@ local function wrap(text)
   return table.concat(out, "\n")
 end
 
-local function lookup(topic)
+-- library: the programs that help can explain, or nil. { get = function(name) -> the text of the program that is
+-- imported by that name, or nil; shared = function() -> the names in the Shared library, or nil }
+local function shared_library(library)
+  local names, out = library.shared(), { "## The Shared library" }
+  for _, name in ipairs(names) do
+    local about = doc.summary(library.get("shared." .. name) or "")
+    out[#out + 1] = "  shared." .. name .. (about and ": " .. about or "")
+  end
+  if not names[1] then out[#out + 1] = "It has no programs yet." end
+  return table.concat(out, "\n")
+end
+
+local function lookup(topic, library)
   if not topic then return OVERVIEW end
-  local of_mod = not TOPICS[topic] and packs.help(topic)
-  if of_mod then return of_mod end
-  if TOPICS[topic] then return TOPICS[topic] end
+  -- everything that has that name: a player can call a program like a topic, such as control
+  local found = { TOPICS[topic] }
+  local of_mod, wrong_mod = nil, nil
+  if not found[1] then of_mod, wrong_mod = packs.help(topic) end
+  found[#found + 1] = of_mod
+  local own, wrong
+  if library and topic == "shared" then own = shared_library(library)
+  elseif library and not (of_mod and topic:find(".", 1, true)) then own, wrong = doc.find(topic, library.get) end
+  found[#found + 1] = own
+  if found[1] then return table.concat(found, "\n\n") end
+  if wrong or wrong_mod then return wrong or wrong_mod end
   local base = topic:match("^([%a_]+)") or topic
   if TOPICS[base] then return TOPICS[base] end
   if base:match("^wait_") then return TOPICS.events end
@@ -685,8 +729,8 @@ function M.topics()
   return names
 end
 
-function M.get(topic)
-  local text = wrap(lookup(topic))
+function M.get(topic, library)
+  local text = wrap(lookup(topic, library))
   return (text:gsub("^## ", M.HEADING):gsub("\n## ", "\n" .. M.HEADING))
 end
 

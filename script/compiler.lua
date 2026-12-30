@@ -610,8 +610,15 @@ local function compile_ast(ast, resolve_signal, opts)
           if a.k == "name" then topic = a.name
           elseif a.k == "str" then topic = a.value
           elseif a.k == "port" or a.k == "sig" then topic = a.side
-          elseif a.k == "attr" and a.obj.k == "name" then topic = a.obj.name .. "." .. a.name
-          else err_at(a, "help() takes a name, e.g. help(wait) or help(\"for\")") end
+          elseif a.k == "attr" then -- math.sqrt, shared.alarms.ring
+            local e = a
+            while e.k == "attr" do
+              topic = topic and e.name .. "." .. topic or e.name
+              e = e.obj
+            end
+            topic = e.k == "name" and e.name .. "." .. topic or nil
+          end
+          if not topic then err_at(a, "help() takes a name, e.g. help(wait) or help(\"for\")") end
         end
         cur_line = n.line
         -- the text is looked up when it runs, so a help wording change doesn't change the bytecode
@@ -1754,6 +1761,14 @@ function M.compile(source, resolve_signal, opts)
   end)
   if not ok then return nil, format_error(result, info) end
   return result
+end
+
+-- Whether a text has no syntax errors: true, or false and the first one. (That its names and signals exist only
+-- shows when it is compiled.)
+function M.parses(source)
+  local ok, e = pcall(function() return parser.parse(lexer.tokenize(source)) end)
+  if ok then return true end
+  return false, format_error(e, {})
 end
 
 return M

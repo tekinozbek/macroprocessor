@@ -14,6 +14,9 @@ The rules, Factorio notes and release steps shared by all mods are in `../AGENTS
   every new feature, changed behavior or bug fix that a program can notice. The test programs are in
   `tests/ingame/`: add to the one that fits, or make a new one. `tests/ingame/make_board.py` explains
   how the board works. Don't change what the tests already there expect, unless the user agrees.
+- **Put the name of every new builtin in `SOFT` and `IMPORTABLE`** (`script/compiler.lua`). Programs, shared
+  programs and library mods may use that name already. If it isn't there, a library mod that does stops the
+  game while it loads.
 
 ## Testing
 

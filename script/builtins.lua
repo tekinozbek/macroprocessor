@@ -759,10 +759,11 @@ end
 
 -- help(topic): prints the help text without the time stamp. The compiler pushes the
 -- topic (None for help()); the text is looked up here, so it isn't part of the bytecode.
+-- vm.help_library: the programs the console can explain (control.lua, run_console).
 FUNCS._help = function(ctx, args, nargs)
   local topic = args[1]
   if type(topic) ~= "string" then topic = nil end
-  for line in (help.get(topic) .. "\n"):gmatch("([^\n]*)\n") do ctx.print_raw(line) end
+  for line in (help.get(topic, ctx.vm.help_library) .. "\n"):gmatch("([^\n]*)\n") do ctx.print_raw(line) end
   return V.none()
 end
 

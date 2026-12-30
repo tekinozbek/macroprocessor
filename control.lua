@@ -1230,6 +1230,8 @@ local function run_console(proc, line, owner)
   console_log(proc, ">>> " .. line)
   local first = line:match("^%s*([%a_][%w_]*)")
   local prog, err
+  local lib, owner_name = library_owner(proc, owner)
+  local modules = library_then(force_of(proc), lib, imports_of(proc))
   if not (first and NO_WRAP[first]) and not line:match("^%s*#") then
     -- in its own brackets: 1, 2 is a tuple, and x = 5 isn't an expression, so it runs as a statement
     -- (the line break ends a # comment)
@@ -1238,9 +1240,7 @@ local function run_console(proc, line, owner)
   if not prog then
     -- the console's imports: the library (plain names: the typing player's own programs only
     -- if they own the processor), then what the program carries
-    local lib, owner_name = library_owner(proc, owner)
-    prog, err = compile(line, { modules = library_then(force_of(proc), lib, imports_of(proc)),
-      owner_name = owner_name })
+    prog, err = compile(line, { modules = modules, owner_name = owner_name })
   end
   if not prog then
     console_log(proc, (err:gsub("^1:", "col ")))
@@ -1249,6 +1249,8 @@ local function run_console(proc, line, owner)
   local scratch = vm_mod.new(prog)
   scratch.no_break = true -- breakpoint() does nothing in the console
   scratch.no_handlers = true -- on_*() is an error in the console
+  scratch.help_library = { get = modules, -- what help() can explain: what this line could import
+    shared = function() return library.names(library.shared(force_of(proc))) end }
   scratch.program_vm = proc.vm -- unhook() acts on the running program's handlers
   scratch.log = gui.console_lines(proc) -- prints and cls() act on the real console
   -- without a program, the processor itself keeps the display() texts

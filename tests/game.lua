@@ -2231,6 +2231,113 @@ test("editor: the Debug pane shows Cost and Variables as rows, with the names in
   eq(widths[1], widths[2])
 end)
 
+-- help() for the player's programs ----------------------------------------------------------------------------------
+
+-- What a console line prints, headings as "## ".
+local function console(w, player, p, line)
+  local log = (p.vm and p.vm.log) or p.console or {}
+  local before = log.seq or 0
+  w.enter(player, "mp_console_input", line)
+  log = (p.vm and p.vm.log) or p.console
+  local out = {}
+  for i = #log - ((log.seq or 0) - before) + 2, #log do out[#out + 1] = (log[i]:gsub("^\1", "## ")) end
+  return table.concat(out, "\n")
+end
+
+local ALARMS = [[
+# ------------------
+# Rings when something is missing.
+#
+#   ring(3)
+# ------------------
+
+LIMIT = 5   # not help
+
+# Rings n times.
+#   n: a whole number
+def ring(n, sound=(1, 2), text="a # (b",   # the text
+         last=None):
+    # not this one
+    return n
+
+def stop():
+    # Stops ringing.
+    pass
+
+# Not for players
+def _hidden():
+    pass
+
+def bare(): return 1
+]]
+
+test("help: a program's comment and its functions, and each function's comment", function()
+  local w, p, player = editor("a = 1\n")
+  local lib = w.library
+  lib.save(lib.private(1), "alarms", ALARMS, "P1", 0)
+  eq(console(w, player, p, "help(alarms)"), "## alarms\nRings when something is missing.\n\n  ring(3)\n\n## Functions\n"
+    .. "  ring(n, sound=(1, 2), text=\"a # (b\", last=None)\n      Rings n times.\n  stop()\n      Stops ringing.\n"
+    .. "  bare()\n\nhelp(alarms.ring) explains one of them.")
+  eq(console(w, player, p, "help(alarms.ring)"),
+    "## alarms.ring(n, sound=(1, 2), text=\"a # (b\", last=None)\nRings n times.\n  n: a whole number")
+  eq(console(w, player, p, "help(alarms.stop)"), "## alarms.stop()\nStops ringing.")
+  eq(console(w, player, p, "help(alarms._hidden)"), "## alarms._hidden()\nNot for players")
+  has(console(w, player, p, "help(alarms.bare)"), "It has no help. Write a comment right above def bare in alarms")
+  eq(console(w, player, p, "help(alarms.nope)"), "The program alarms has no function called 'nope'. Try help(alarms).")
+  eq(console(w, player, p, 'help("alarms.stop")'), "## alarms.stop()\nStops ringing.")
+  has(console(w, player, p, "help(nothing)"), "No help for 'nothing'")
+end)
+
+test("help: programs without a comment, with one for a function, or that don't compile", function()
+  local w, p, player = editor("a = 1\n")
+  local lib = w.library
+  local function show(source, topic)
+    lib.save(lib.private(1), "m", source, "P1", 0)
+    return console(w, player, p, "help(" .. (topic or "m") .. ")")
+  end
+  has(show(""), "It has no help. Write a comment at the top of the program")
+  has(show("x = 1\n"), "It has no help")
+  eq(show("def f():\n    pass\n"), "## m\n## Functions\n  f()\n\nhelp(m.f) explains one of them.")
+  eq(show("\n# Adds one.\ndef f(x):\n    return x + 1\n"),
+    "## m\nAdds one.\n\n## Functions\n  f(x)\n\nhelp(m.f) explains one of them.")
+  eq(show("# Adds one.\ndef f(x):\n    return x + 1\n", "m.f"), "## m.f(x)\nAdds one.")
+  eq(show("# About\r\n\r\n# F\r\ndef f(a,\r\n  b\r\n):\r\n  pass\r\nx = = 1\n", "m.f"), "## m.f(a, b)\nF")
+  show("def f(a, 'b", "m.f") -- (unfinished text must not break it)
+  show("def f(\n\n", "m")
+  -- the last def of a name counts
+  eq(show("# one\ndef f(): pass\n\n# two\ndef f(x): pass\n", "m.f"), "## m.f(x)\ntwo")
+end)
+
+test("help: a program with the name of a topic shows after it", function()
+  local w, p, player = editor("a = 1\n")
+  local lib = w.library
+  local before = console(w, player, p, "help(control)")
+  lib.save(lib.private(1), "control", "# Mine.\n\ndef f(): pass\n", "P1", 0)
+  has(console(w, player, p, "help(control)"), before .. "\n\n## control\nMine.\n")
+  eq(console(w, player, p, "help(control.f)"):match("^[^\n]+"), "## control.f()")
+end)
+
+test("help: the Shared library, and only programs that the player could import", function()
+  local w, p, player, e = editor("a = 1\n")
+  local lib = w.library
+  eq(console(w, player, p, "help(shared)"), "## The Shared library\nIt has no programs yet.")
+  lib.save(lib.shared(1), "bells", ALARMS, "P2", 0)
+  lib.save(lib.shared(1), "a", "x = 1\n", "P2", 0)
+  eq(console(w, player, p, "help(shared)"), "## The Shared library\n  shared.a\n  shared.bells: Rings when something is missing.")
+  eq(console(w, player, p, "help(shared.bells.stop)"), "## shared.bells.stop()\nStops ringing.")
+  has(console(w, player, p, "help(bells)"), "No help for 'bells'")
+  -- a teammate's own programs stay their own
+  lib.save(lib.private(2), "secret", "# Secret\n", "P2", 0)
+  has(console(w, player, p, "help(secret)"), "No help for 'secret'")
+  lib.save(lib.private(1), "mine", "# Mine\n", "P1", 0)
+  has(console(w, player, p, "help(mine)"), "Mine")
+  eq(p.import_owner, 1)
+  local other = w.player(2)
+  w.open(other, e)
+  has(console(w, other, p, "help(mine)"), "No help for 'mine'")
+  has(console(w, other, p, "help(shared.bells)"), "Rings when")
+end)
+
 -- Library mods -------------------------------------------------------------------------------------------------
 
 local function std(programs, more)
