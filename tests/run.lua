@@ -4477,7 +4477,7 @@ test("library sidebar: no My programs title, and header rows can't overflow", fu
   _G.log = saved_log
   assert(ok, e)
   eq(#heads, 3)
-  for _, h in ipairs(heads) do eq(h.style.width, 200 - 24) end
+  for _, h in ipairs(heads) do eq(h.style.width, 260 - 24) end
   for _, l in ipairs(labels) do
     local key = type(l.spec.caption) == "table" and l.spec.caption[1]
     assert(key ~= "macroprocessor.library-heading", "My programs still has a title")
@@ -6208,11 +6208,24 @@ test("editor: opens and refreshes for every state a program can be in", function
   end)
 end)
 
+local function rows_text(rows)
+  local out = {}
+  for i, r in ipairs(rows) do out[i] = table.concat(r, " ") end
+  return table.concat(out, "|")
+end
+
 test("editor: the Debug pane leaves out the compiler's own names", function()
   with_gui(function(gui, player, find)
     local vm = run("shown = 1\ndef f(a=[i for i in range(3)]):\n    return a\nx = f()\n")
-    local text = table.concat(gui.variable_lines(vm), "|")
-    assert(text:find("shown = 1", 1, true) and not text:find("default", 1, true), text)
+    eq(rows_text(gui.variable_rows(vm)), "row shown 1|row x [0, 1, 2]")
+  end)
+end)
+
+test("editor: the Debug pane shows whose variables they are, the innermost call first", function()
+  with_gui(function(gui)
+    eq(rows_text(gui.variable_rows(run("wait()\n", { ticks = 1 }))), "line (none yet)")
+    local vm = run("a = 45\ndef g():\n    wait(100)\ndef f(z):\n    b = 'x\\ny'\n    g()\nf(1489)\n", { ticks = 3 })
+    eq(rows_text(gui.variable_rows(vm)), "sub g()|line (none yet)|sub f()|row b 'x\\ny'|row z 1489|sub Globals|row a 45")
   end)
 end)
 

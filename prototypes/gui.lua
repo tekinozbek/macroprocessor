@@ -117,7 +117,20 @@ styles.macroprocessor_debug_line = {
   parent = "label",
   rich_text_setting = "disabled",
   single_line = false,
-  width = 200 - 16 - 8 - 12, -- the Debug pane's width, less its padding and scroll bar
+  width = 260 - 24 - 8 - 12, -- the Debug pane's width, less its padding and scroll bar
+}
+-- The name in a row of the Debug pane, left of its value.
+styles.macroprocessor_debug_name = {
+  type = "label_style",
+  parent = "label",
+  rich_text_setting = "disabled",
+  font_color = { 170, 170, 170 },
+}
+-- Whose variables come next: a function call's, or the globals.
+styles.macroprocessor_debug_sub = {
+  type = "label_style",
+  parent = "macroprocessor_debug_line",
+  font = "default-semibold",
 }
 
 -- A row of the Library lists: the game's list-box item, and on top of its right end the number of

@@ -94,6 +94,7 @@ end
 -- A window that began part way (the editor was just opened) is thrown away.
 function M.end_window(watched, now)
   local c = data()
+  c.ended = now
   for unit in pairs(watched) do
     local begun = c.begun[unit]
     if begun and now - begun >= M.WINDOW - 1 then
@@ -120,11 +121,11 @@ function M.forget(unit)
 end
 
 -- The Debug pane's readout: nil while the first window is still being measured,
--- else steps per tick and a localised string with the time per tick.
+-- else steps per tick, a localised string with the time per tick, and the tick when they were measured.
 function M.readout(unit)
   local c = data()
   if not c.ready[unit] then return nil end
-  return c.per_tick[unit] or 0, { "", get(last, unit) }
+  return c.per_tick[unit] or 0, { "", get(last, unit) }, c.ended or 0
 end
 
 ---------------------------------------------------------------------------

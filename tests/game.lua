@@ -2195,6 +2195,42 @@ test("library: the copy button copies shared programs to the player's own", func
   eq(w.note(player), "copy-done")
 end)
 
+test("editor: the Debug pane shows Cost and Variables as rows, with the names in one column", function()
+  local w, p, player = editor("a = 45\nlong_name = list(range(3000))\nwhile True:\n    wait()\n")
+  local function rows()
+    local out, widths = {}, {}
+    for _, c in ipairs(w.element(player, "mp_debug").children) do
+      local cells = c.children or {}
+      if #cells == 2 and cells[1].style.width then
+        out[#out + 1] = tostring(cells[1].caption) .. "=" .. tostring(cells[2].caption):sub(1, 9)
+        widths[#widths + 1] = cells[1].style.width
+      end
+    end
+    return out, widths
+  end
+  w.tick(200)
+  p.vm.mem = 1234567 -- (more than the limit is shown as just over it)
+  w.tick(61)
+  local out = rows()
+  has(out[1], "Steps=")
+  eq(out[2], "Time=0.0041 ms")
+  eq(out[3], "Memory=1,000,001")
+  -- the time comes in the player's language, once per second
+  local before = w.translations
+  for text, want in pairs({ ["Dauer: 1,5 ms"] = "1.5000 ms", ["Süre: 0.012345ms"] = "0.0123 ms", ["soon"] = "soon" }) do
+    w.time_text = text
+    w.tick(60)
+    eq(w.element(player, "mp_cost_time").caption, want)
+  end
+  eq(w.translations, before + 3)
+  w.press(player, "pause")
+  local widths
+  out, widths = rows()
+  eq(out[1], "a=45")
+  eq(out[2], "long_name=[0, 1, 2,")
+  eq(widths[1], widths[2])
+end)
+
 -- Library mods -------------------------------------------------------------------------------------------------
 
 local function std(programs, more)

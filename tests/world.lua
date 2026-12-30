@@ -26,7 +26,7 @@ local EVENTS = { "on_tick", "on_built_entity", "on_robot_built_entity", "on_spac
   "on_player_left_game", "on_undo_applied", "on_object_destroyed", "on_entity_settings_pasted",
   "on_blueprint_settings_pasted", "on_player_setup_blueprint", "on_gui_opened", "on_gui_closed", "on_gui_click",
   "on_gui_confirmed", "on_gui_text_changed", "on_gui_selection_state_changed", "on_forces_merging", "on_forces_merged",
-  "on_player_created", "on_player_display_scale_changed" }
+  "on_player_created", "on_player_display_scale_changed", "on_string_translated" }
 
 -- The game's numbers: an input connector has the same number as a plain circuit connector.
 local CONNECTORS = { circuit_red = 1, circuit_green = 2, combinator_input_red = 1, combinator_input_green = 2,
@@ -757,6 +757,7 @@ function M.new(opts)
   end
 
   -- players
+  local asked = {} -- translations, given a tick later
   function w.player(i, o)
     if w.players[i] then return w.players[i] end
     o = o or {}
@@ -774,6 +775,12 @@ function M.new(opts)
     p.add_custom_alert = function(entity, icon, message, on_map)
       assert(state[entity] and entity.valid and icon.type == "item" and icon.name and on_map == true)
       p.alerts[#p.alerts + 1] = message
+    end
+    p.request_translation = function(text) -- (of a time: nothing else is translated for the mod)
+      assert(type(text) == "table" and text[1] == "" and type(text[2]) == "table" and text[2].divide, "not a time")
+      w.translations = (w.translations or 0) + 1
+      asked[#asked + 1] = { player_index = i, id = w.translations }
+      return w.translations
     end
     p.play_sound = function(spec)
       assert(type(spec.path) == "string", "play_sound needs a path")
@@ -862,6 +869,12 @@ function M.new(opts)
       w.networks = read_networks()
       if each then each(game.tick) end
       w.raise("on_tick")
+      local translated = asked
+      asked = {}
+      for _, a in ipairs(translated) do
+        w.raise("on_string_translated", { player_index = a.player_index, id = a.id, translated = true,
+          result = w.time_text or "Duration: 0.004067ms" })
+      end
       while destroyed[1] do
         local s = table.remove(destroyed, 1)
         w.raise("on_object_destroyed", { registration_number = s.reg, useful_id = s.unit_number, type = 1 })

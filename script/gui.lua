@@ -18,7 +18,10 @@ local M = {}
 local FRAME = "macroprocessor_editor"
 local SAVE_FRAME = "macroprocessor_save" -- the question about unsaved code
 local GUTTER_WIDTH, GUTTER_TOP = 52, 4
-local DEBUG_WIDTH = 200 -- as wide as the Library sidebar (SIDEBAR_WIDTH)
+-- The Library sidebar and the Debug pane. With them the window is 1336 px wide, like a train stop's:
+-- 12 + 260 + 8 + (12 + 752 + 12) + 8 + 260 + 12
+local SIDEBAR_WIDTH = 260
+local DEBUG_WIDTH = SIDEBAR_WIDTH
 local LINE_HEIGHT, CHAR_WIDTH -- set below
 local icon_button, el_, record_undo -- defined below
 
@@ -622,6 +625,7 @@ end
 ---------------------------------------------------------------------------
 
 local MAX_VALUE = 160 -- characters of a variable's value shown
+local DEBUG_LINE_WIDTH = DEBUG_WIDTH - 24 - 8 - 12 -- less the frame's and the pane's padding, and the scroll bar
 
 local function sorted_signals(list)
   table.sort(list, function(a, b) return a[1] < b[1] end)
@@ -654,10 +658,11 @@ local function value_text(v)
   return text
 end
 
--- name = value lines for the globals and each open function call (innermost first).
-local function variable_lines(vm)
+-- The globals and each open function call (innermost first), as entries of the pane: { "sub", whose variables }
+-- and { "row", name, value } each.
+local function variable_rows(vm)
   local out = {}
-  local function add(prefix, names, values)
+  local function add(names, values)
     local rows = {}
     for slot, name in pairs(names) do
       local v = values[slot]
@@ -667,22 +672,28 @@ local function variable_lines(vm)
       end
     end
     table.sort(rows, function(a, b) return a[1] < b[1] end)
-    for _, r in ipairs(rows) do out[#out + 1] = prefix .. r[1] .. " = " .. value_text(r[2]) end
-    return #rows
+    for _, r in ipairs(rows) do out[#out + 1] = { "row", r[1], value_text(r[2]) } end
+    if #rows == 0 then out[#out + 1] = { "line", "(none yet)" } end
   end
   for i = #vm.frames, 1, -1 do
     local f = vm.frames[i]
     local fn = vm.functions[f.fi]
     if fn then
-      out[#out + 1] = "in " .. tostring(fn.name) .. "():"
-      if add("  ", fn.local_names or {}, f.locals or {}) == 0 then out[#out + 1] = "  (none yet)" end
+      out[#out + 1] = { "sub", tostring(fn.name) .. "()" }
+      add(fn.local_names or {}, f.locals or {})
     end
   end
-  if #vm.frames > 0 then out[#out + 1] = "globals:" end
-  if add("  ", vm.var_names or {}, vm.vars or {}) == 0 then out[#out + 1] = "  (none yet)" end
+  if #vm.frames > 0 then out[#out + 1] = { "sub", "Globals" } end
+  add(vm.var_names or {}, vm.vars or {})
   return out
 end
-M.variable_lines = variable_lines
+M.variable_rows = variable_rows
+
+-- 1234567 -> "1,234,567"
+local function with_commas(n)
+  local s = string.format("%d", n):reverse():gsub("(%d%d%d)", "%1,"):reverse()
+  return (s:gsub("^,", ""))
+end
 
 -- A wire's signals as slot tiles, like the game's circuit network windows:
 -- the wire's colour, the signal's icon, the value in the corner, the name as tooltip.
@@ -704,7 +715,8 @@ end
 function M.render_debug(player, pane, proc)
   if not pane then return end
   local vm, entity = proc.vm, proc.entity
-  -- what to show: { "h", heading } | { "tiles", specs } | { "line", text }
+  -- what to show: { "h", heading } | { "tiles", specs } | { "line", text } | { "sub", smaller heading }
+  -- | { "row", name, value, tooltip } | { "time", name, value, tooltip }: the script time
   local out = {}
   local function tiles(heading, red, green)
     out[#out + 1] = { "h", heading }
@@ -722,27 +734,32 @@ function M.render_debug(player, pane, proc)
   if vm and (vm.paused or vm.status == "error") then
     -- the variables only change while the program runs: work them out once per stop
     local vkey = tostring(vm.paused_at) .. ":" .. tostring(vm.cur) .. ":" .. vm.status .. ":" .. tostring(vm.pc)
-    if t.vkey ~= vkey or not t.vlines then
-      t.vkey, t.vlines = vkey, variable_lines(vm)
+    if t.vkey ~= vkey or not t.vrows then
+      t.vkey, t.vrows = vkey, variable_rows(vm)
     end
     out[#out + 1] = { "h", "Variables" }
-    for _, l in ipairs(t.vlines) do out[#out + 1] = { "line", l } end
+    for _, r in ipairs(t.vrows) do out[#out + 1] = r end
   else
-    t.vkey, t.vlines = nil, nil
+    t.vkey, t.vrows = nil, nil
   end
   -- what this processor costs, averaged over the last second (measured while the editor is open)
   out[#out + 1] = { "h", "Cost" }
-  local steps, time = cost.readout(entity and entity.valid and entity.unit_number or 0)
+  local steps, time, measured = cost.readout(entity and entity.valid and entity.unit_number or 0)
   if steps then
     local budget = settings.global["macroprocessor-instructions-per-tick"].value
-    out[#out + 1] = { "line", string.format("%.1f of %d steps per tick", steps, budget) }
-    out[#out + 1] = { "time", "" }
+    out[#out + 1] = { "row", "Steps", string.format("%.1f of %s", steps, with_commas(budget)),
+      "Program steps per tick, averaged over the last second, and the most it can run (a map setting)." }
+    -- Lua can't read the time, only show it as "Duration: 0.004067ms". So the game translates that for the player,
+    -- and M.time_translated takes the number out of it, a tick later.
+    if t.measured ~= measured then t.measured, t.time_id = measured, player.request_translation(time) end
+    out[#out + 1] = { "time", "Time", t.time or "...", "Script time per tick, averaged over the last second. Measured "
+      .. "on this computer, so it differs between players. F4 > show-time-usage shows the whole mod's time." }
   else
     out[#out + 1] = { "line", "measuring..." }
   end
   if vm and vm.mem then -- last counted at a memory check (script/vm.lua)
-    out[#out + 1] = { "line", string.format("memory: %d of %d items", math.min(vm.mem, vm_mod.MAX_MEMORY + 1),
-      vm_mod.MAX_MEMORY) }
+    out[#out + 1] = { "row", "Memory", with_commas(math.min(vm.mem, vm_mod.MAX_MEMORY + 1)) .. " of "
+      .. with_commas(vm_mod.MAX_MEMORY), "Items that the program's variables hold, such as the values in a list." }
   end
   -- whose My programs its plain imports come from (control.lua, proc.import_owner)
   out[#out + 1] = { "h", "Owner" }
@@ -754,36 +771,49 @@ function M.render_debug(player, pane, proc)
     if e[1] == "tiles" then
       for _, s in ipairs(e[2]) do parts[#parts + 1] = s.wire .. s.sprite .. s.number end
     else
-      parts[#parts + 1] = e[1] .. e[2]
+      parts[#parts + 1] = e[1] .. e[2] .. "\0" .. (e[1] ~= "time" and e[3] or "")
     end
   end
   local key = table.concat(parts, "\n")
-  -- the time changes every second and Lua can't read it: just swap the caption
-  local function set_time(label)
-    if label then label.caption = { "", "script time per tick:\n", time } end
-  end
   if t.key == key then
-    if time then set_time(pane.mp_cost_time) end
     pane.tags = t
     return
   end
   t.key = key
   pane.clear()
-  local first = true
-  for _, e in ipairs(out) do
+  local first, name_width = true, nil
+  for i, e in ipairs(out) do
+    if e[1] == "row" or e[1] == "time" then
+      if not name_width then
+        -- both columns get a width, the same in all rows under one heading: a long name is cut short, and a
+        -- long value wraps
+        local longest = 0
+        for k = i, #out do
+          if out[k][1] == "h" then break end
+          if out[k][1] == "row" or out[k][1] == "time" then longest = math.max(longest, #out[k][2]) end
+        end
+        name_width = math.min(96, math.max(56, 9 * longest))
+      end
+      local row = pane.add({ type = "flow", name = e[1] == "time" and "mp_cost" or nil, direction = "horizontal" })
+      row.style.horizontal_spacing = 8
+      local name = row.add({ type = "label", caption = e[2], style = "macroprocessor_debug_name", tooltip = e[4] or e[2] })
+      name.style.width = name_width
+      local value = row.add({ type = "label", name = e[1] == "time" and "mp_cost_time" or nil, caption = e[3],
+        style = "macroprocessor_debug_line", tooltip = e[4] })
+      value.style.width = DEBUG_LINE_WIDTH - 8 - name_width
+    end
     if e[1] == "h" then
       local h = pane.add({ type = "label", caption = e[2], style = "macroprocessor_log_heading" })
       if not first then h.style.top_margin = 12 end -- space between sections
       h.style.bottom_margin = 2
-      first = false
+      first, name_width = false, nil
     elseif e[1] == "line" then
       pane.add({ type = "label", caption = e[2], style = "macroprocessor_debug_line" })
-    elseif e[1] == "time" then
-      set_time(pane.add({ type = "label", name = "mp_cost_time", style = "macroprocessor_debug_line",
-        tooltip = "Measured on this computer, so it differs between players. "
-          .. "F4 > show-time-usage shows the whole mod's time." }))
-    else
-      local grid = pane.add({ type = "table", column_count = 4 })
+    elseif e[1] == "sub" then
+      local h = pane.add({ type = "label", caption = e[2], style = "macroprocessor_debug_sub" })
+      if out[i - 1][1] ~= "h" then h.style.top_margin = 6 end
+    elseif e[1] == "tiles" then
+      local grid = pane.add({ type = "table", column_count = 5 })
       grid.style.horizontal_spacing = 0
       grid.style.vertical_spacing = 0
       grid.style.bottom_margin = 6 -- space between the red and the green wire's tiles
@@ -794,6 +824,19 @@ function M.render_debug(player, pane, proc)
     end
   end
   pane.tags = t
+end
+
+-- on_string_translated: the script time that render_debug asked for. text: "Duration: 0.004067ms", in the player's
+-- language. Without redrawing the pane, because it changes every second.
+function M.time_translated(player, id, text)
+  local pane = el_(player, "mp_debug")
+  local t = pane and pane.tags
+  if not (t and t.time_id == id) then return end
+  local whole, part = text:match("(%d+)[.,](%d+)")
+  t.time = whole and string.format("%.4f ms", tonumber(whole .. "." .. part)) or text
+  pane.tags = t
+  local row = pane.mp_cost
+  if row then row.mp_cost_time.caption = t.time end
 end
 
 -- Shows the log in the console's text box. The box is sized to its text, so setting the text
@@ -1048,8 +1091,6 @@ end
 -- name }, mp_lib_shared_copy.tags and mp_book_list.tags = { armed = what a second click replaces,
 -- or "[book]" for a book without the blueprints that aren't there yet }. mp_book_list.tags.rows = what it shows.
 ---------------------------------------------------------------------------
-
-local SIDEBAR_WIDTH = 200
 
 -- Small icon button in the style of the window's close button. If the sprite
 -- can't be used for any reason, falls back to a short text button instead of
