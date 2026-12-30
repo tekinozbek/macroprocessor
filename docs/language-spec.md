@@ -638,6 +638,18 @@ fade after a few seconds.
   refuses if the Shared library already has a program with that name.
 - Each section has its own delete button.
 
+The number at the right of each row is how many processors on your force are running that program now,
+either as their own program or because they import it, directly or through another program. It is
+updated every second.
+
+- A processor counts while its program is running or waiting, also without power. A paused, stopped,
+  finished or failed one doesn't count.
+- A processor that still runs an older version of a program, or a version edited in its editor, counts
+  for the program too, until another one is loaded into its editor. The loaded one counts once you
+  press Run.
+- A processor built from a blueprint has no link to one of your own programs. It counts only while its
+  program is exactly the saved one.
+
 Some actions ask you to repeat them. Loading over editor text that was neither run nor saved needs
 a second click on the name. Saving a new program over a different one with the same name needs a
 second Enter. Delete turns into a red "Delete?" button, and clicking that deletes the program.

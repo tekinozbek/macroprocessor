@@ -16,6 +16,7 @@
 --                               (else the force's Shared library)
 --   import_error = string|nil,  -- a library save its program didn't compile with (still runs the old code)
 --   written = { red = {key -> value}|nil, green = ... }|nil, -- what out_red / out_green hold (see write_wire)
+--   lib_unrun = true|nil,       -- the program it is linked to was only loaded, not run (script/usage.lua)
 --   no_power = bool, frozen = bool, -- why it doesn't run (see read_power)
 -- }
 -- storage.open_guis[player_index] = unit_number
@@ -27,14 +28,17 @@ local gui = require("script.gui")
 local int32 = require("script.int32")
 local library = require("script.library")
 local cost = require("script.cost")
+local usage = require("script.usage")
 
 local MAIN = "macroprocessor"
 local OUTPUT = "macroprocessor-output"
 local TAG = "macroprocessor_source"
 local TAG_STOPPED = "macroprocessor_stopped" -- true when the program was not running
 local TAG_LIB = "macroprocessor_library" -- name of the library program it was loaded from / saved to
+local TAG_LIB_UNRUN = "macroprocessor_library_unrun" -- true: that program was only loaded, it runs another
 local TAG_IMPORTS = "macroprocessor_imports" -- { [name] = source }: the library programs it imports
 local GUI_REFRESH_TICKS = 10
+local COUNT_REFRESH_TICKS = 60 -- the numbers in the Library sidebar
 
 local W = defines.wire_connector_id
 
@@ -349,14 +353,11 @@ end
 
 local function start_from_editor(proc, text, player_index)
   start_program(proc, text, nil, rerun_imports(proc, text, player_index))
+  proc.lib_unrun = nil
   update_editors(proc)
 end
 
--- Running or waiting, and not paused.
-local function is_running(proc)
-  local vm = proc and proc.vm
-  return vm ~= nil and not vm.paused and (vm.status == "running" or vm.status == "waiting")
-end
+local is_running = usage.is_running
 
 -- Whether a copy of this processor (blueprint, paste, clone, undo, ghost) starts running: yes
 -- when it runs, and when its program finished by itself (its end, or halt()). Not when it was
@@ -525,24 +526,26 @@ local function remember_removed(entity)
   end
   local stopped = not copy_runs(proc)
   local lib = not proc.lib_private and proc.lib_name or nil -- a player's own program isn't carried
+  local unrun = lib and proc.lib_unrun or nil
   local imports = imports_of(proc)
   storage.removed[key] = { source = proc.source, stopped = stopped,
-    lib = lib, imports = imports, tick = game.tick }
-  return proc.source, stopped, lib, imports
+    lib = lib, imports = imports, unrun = unrun, tick = game.tick }
+  return proc.source, stopped, lib, imports, unrun
 end
 
 local function remembered(surface_index, position)
   local r = storage.removed and storage.removed[pos_key(surface_index, position)]
-  if r and game.tick - r.tick <= REMEMBER_TICKS then return r.source, r.stopped, r.lib, r.imports end
+  if r and game.tick - r.tick <= REMEMBER_TICKS then return r.source, r.stopped, r.lib, r.imports, r.unrun end
 end
 
-local function tag_ghost(ghost, source, stopped, lib, imports)
+local function tag_ghost(ghost, source, stopped, lib, imports, unrun)
   if not (ghost and ghost.valid and source) then return end
   local tags = ghost.tags or {}
   if tags[TAG] then return end
   tags[TAG] = source
   tags[TAG_STOPPED] = stopped or nil
   tags[TAG_LIB] = lib
+  tags[TAG_LIB_UNRUN] = unrun
   tags[TAG_IMPORTS] = imports
   ghost.tags = tags
 end
@@ -576,7 +579,7 @@ local function remember_mined(entity)
 end
 
 local KEPT = { "source", "draft", "compile_error", "import_error", "import_ids", "import_owner", "lib_name",
-  "lib_private", "lib_owner", "breakpoints", "vm", "console" }
+  "lib_private", "lib_owner", "lib_unrun", "breakpoints", "vm", "console" }
 
 -- Moves the program of the processor that an upgrade replaced to the new one, where it carries on
 -- with its variables, outputs and console. Returns whether there was one.
@@ -645,9 +648,11 @@ local function on_built(event)
       local src_proc = storage.processors[event.source.unit_number]
       start_program(proc, source, not stopped, nil, carried(imports, entity.force.index, nil))
       proc.import_owner = src_proc and src_proc.import_owner
+      proc.lib_unrun = src_proc and src_proc.lib_unrun
     else
       local owner = event.player_index or (entity.last_user and entity.last_user.index)
       start_program(proc, source, not stopped, owner, carried(imports, entity.force.index, owner))
+      proc.lib_unrun = lib and event.tags[TAG_LIB_UNRUN] == true or nil
     end
   end
   if type(lib) == "string" then proc.lib_name = lib end -- checked against the library when opened
@@ -691,7 +696,7 @@ local function on_mined(event)
   local entity = event.entity
   if not (entity and entity.valid and entity.name == MAIN) then return end
   remember_mined(entity)
-  local source, stopped, lib, imports = remember_removed(entity)
+  local source, stopped, lib, imports, unrun = remember_removed(entity)
   if not (source and event.player_index) then return end
   local player = game.get_player(event.player_index)
   local pos = entity.position
@@ -705,6 +710,7 @@ local function on_mined(event)
         stack.set_undo_tag(1, ai, TAG, source)
         if stopped then stack.set_undo_tag(1, ai, TAG_STOPPED, true) end
         if lib then stack.set_undo_tag(1, ai, TAG_LIB, lib) end
+        if unrun then stack.set_undo_tag(1, ai, TAG_LIB_UNRUN, true) end
         if imports then stack.set_undo_tag(1, ai, TAG_IMPORTS, imports) end
       end
     end
@@ -812,6 +818,7 @@ local function on_settings_pasted(event)
     start_program(dp, sp.source, copy_runs(sp), nil, carried(sp, dst.force.index, lib), owner_name)
     dp.import_owner = sp.import_owner
     dp.lib_name, dp.lib_private, dp.lib_owner = sp.lib_name, sp.lib_private, sp.lib_owner
+    dp.lib_unrun = sp.lib_unrun
     after_paste(dp, shown, editors, before)
   end
 end
@@ -834,8 +841,11 @@ local function on_blueprint_settings_pasted(event)
   proc.import_owner = nil -- whoever pastes it owns it, like one they build
   set_imports(proc, imports)
   start_program(proc, source, not tags[TAG_STOPPED], owner, carried(imports, entity.force.index, owner))
-  proc.lib_name, proc.lib_private, proc.lib_owner = nil, nil, nil
-  if type(tags[TAG_LIB]) == "string" then proc.lib_name = tags[TAG_LIB] end
+  proc.lib_name, proc.lib_private, proc.lib_owner, proc.lib_unrun = nil, nil, nil, nil
+  if type(tags[TAG_LIB]) == "string" then
+    proc.lib_name = tags[TAG_LIB]
+    proc.lib_unrun = tags[TAG_LIB_UNRUN] == true or nil
+  end
   after_paste(proc, shown, editors, before)
 end
 
@@ -858,7 +868,10 @@ local function on_setup_blueprint(event)
       if proc and proc.source ~= "" then
         pcall(bp.set_blueprint_entity_tag, index, TAG, proc.source)
         if not copy_runs(proc) then pcall(bp.set_blueprint_entity_tag, index, TAG_STOPPED, true) end
-        if proc.lib_name and not proc.lib_private then pcall(bp.set_blueprint_entity_tag, index, TAG_LIB, proc.lib_name) end
+        if proc.lib_name and not proc.lib_private then
+          pcall(bp.set_blueprint_entity_tag, index, TAG_LIB, proc.lib_name)
+          if proc.lib_unrun then pcall(bp.set_blueprint_entity_tag, index, TAG_LIB_UNRUN, true) end
+        end
         local imports = imports_of(proc)
         if imports then pcall(bp.set_blueprint_entity_tag, index, TAG_IMPORTS, imports) end
       end
@@ -1070,6 +1083,7 @@ local function on_tick(event)
 
   gui.run_pending_scrolls(now)
   if now % GUI_REFRESH_TICKS == 0 then
+    local recount = now % COUNT_REFRESH_TICKS == 0
     for player_index, unit in pairs(storage.open_guis) do
       local player = game.get_player(player_index)
       local proc = storage.processors[unit]
@@ -1077,6 +1091,7 @@ local function on_tick(event)
         if proc.entity.valid then read_power(proc, proc.entity) end
         -- a GUI problem must not stop the game: log it and carry on
         local ok, e = pcall(gui.refresh, player, proc)
+        if ok and recount then ok, e = pcall(gui.refresh_counts, player) end
         if not ok then log("macroprocessor: editor refresh failed: " .. tostring(e)) end
       end
     end
@@ -1200,10 +1215,17 @@ local function set_current(player, name, shared)
   local unit = storage.open_guis[player.index]
   local proc = unit and storage.processors[unit]
   if proc then
+    local private = name ~= nil and not shared
+    if proc.lib_name ~= name or (proc.lib_private or false) ~= private
+        or private and proc.lib_owner ~= player.index then
+      -- another program: the processor doesn't run it yet, unless it has the same text
+      proc.lib_unrun = name and gui.source_text(player) ~= proc.source or nil
+    end
     proc.lib_name = name
     proc.lib_private = name and not shared or nil
     proc.lib_owner = name and not shared and player.index or nil
   end
+  gui.refresh_counts(player)
 end
 
 -- Is this processor's library link one to this shelf?
@@ -1301,9 +1323,7 @@ end
 
 -- Clicking a name loads it into the editor. Text that was neither run nor
 -- saved needs a second click on the same name.
-local function lib_load(player, proc, shared)
-  local name = gui.library_clicked(player, shared)
-  if not name then return end
+local function lib_load(player, proc, name, shared)
   local entry = library.get(shelf_of(player, shared), name)
   if not entry then
     gui.refresh_library(player)
@@ -1458,15 +1478,6 @@ local function lib_new(player)
   gui.library_message(player, { "macroprocessor.lib-name-prompt" }, true)
 end
 
-local function on_gui_selection_state_changed(event)
-  local e = event.element
-  if not (e and e.valid and (e.name == "mp_lib_list" or e.name == "mp_lib_shared_list")) then return end
-  local player = game.get_player(event.player_index)
-  local unit = storage.open_guis[player.index]
-  local proc = unit and storage.processors[unit]
-  if proc then lib_load(player, proc, e.name == "mp_lib_shared_list") end
-end
-
 local function undo_edit(player, proc, redo)
   gui.disarm_library(player)
   gui.undo(player, redo, set_current)
@@ -1507,6 +1518,7 @@ local function on_gui_click(event)
     return gui.refresh(player, proc)
   end
   if action == "undo" or action == "redo" then return undo_edit(player, proc, action == "redo") end
+  if action == "lib_load" then return lib_load(player, proc, el.tags.name, el.tags.shared or false) end
   if action == "lib_save" then return lib_save_button(player, false) end
   if action == "lib_deploy" then return lib_save_button(player, true) end
   if action == "lib_delete" then return lib_delete(player, false) end
@@ -1550,6 +1562,7 @@ local function on_gui_click(event)
     start_from_editor(proc, text, player.index) -- stop, then run from the top
   end
   gui.refresh(player, proc)
+  gui.refresh_counts(player)
 end
 
 ---------------------------------------------------------------------------
@@ -1616,7 +1629,6 @@ script.on_event(defines.events.on_gui_closed, on_gui_closed)
 script.on_event(defines.events.on_gui_click, on_gui_click)
 script.on_event(defines.events.on_gui_confirmed, on_gui_confirmed)
 script.on_event(defines.events.on_gui_text_changed, on_gui_text_changed)
-script.on_event(defines.events.on_gui_selection_state_changed, on_gui_selection_state_changed)
 script.on_event(defines.events.on_forces_merging, function(event)
   -- runs before the entities change force: clashing names that merge renamed are followed
   -- (each processor once: "a" can become "a (2)" while the old "a (2)" is renamed too)
@@ -1667,6 +1679,7 @@ remote.add_interface("macroprocessor", {
     if not proc then return "no macroprocessor " .. tostring(unit) end
     if type(source) ~= "string" then return "source must be a string, got " .. type(source) end
     start_from_editor(proc, source, player_index)
+    proc.lib_unrun = proc.lib_name ~= nil or nil -- (the text didn't come from the program it is linked to)
     for player_index, u in pairs(storage.open_guis) do -- open editors show the new text
       local player = u == unit and game.get_player(player_index)
       if player then show_text(player, source) end

@@ -29,6 +29,7 @@ end
 local function has(text, part, msg)
   if not text:find(part, 1, true) then error((msg or "") .. " expected '" .. part .. "' in:\n" .. text, 2) end
 end
+
 local function has_not(text, part, msg)
   if text:find(part, 1, true) then error((msg or "") .. " expected no '" .. part .. "' in:\n" .. text, 2) end
 end
@@ -986,6 +987,20 @@ test("library: My programs and the Shared library can have programs of the same 
   eq(lib.get(lib.private(1), "other").source, "x = 1\n")
 end)
 
+test("library: a row's tooltip has the program's name, then how many run it", function()
+  local w, _, player, e = editor("")
+  w.library.save(w.library.private(1), "prog", "wait(1000)\n", "P1", 0)
+  w.open(player, nil)
+  w.open(player, e)
+  w.pick(player, "prog")
+  w.press(player, "run")
+  w.tick(61)
+  local tip = w.library_row(player, "prog").children[1].tooltip
+  eq(table.concat(tip, "|"), "macroprocessor.lib-row-tooltip|prog|1")
+  local text = World.read_file("locale/en/locale.cfg"):match("\nlib%-row%-tooltip=([^\n]*)")
+  assert(text:find("]__1__[", 1, true) and text:find("\\n__2__ __plural_for_parameter__2__{", 1, true), text)
+end)
+
 test("library: Save over another program's name asks first", function()
   local w, _, player = editor("a = 1\n")
   local lib = w.library
@@ -1087,6 +1102,197 @@ test("deploy: code with an error is refused, and nothing is saved", function()
   eq(w.note(player), "lib-deploy-error")
   eq(w.library.get(shelf, "m").source, "V = 1\ndef f():\n    return V\n")
   eq(p.running.vm, vm)
+end)
+
+-- The numbers in the Library sidebar -------------------------------------------------------------------------
+
+-- "name=n ..." of a Library list, as the player sees it
+local function counts(w, player, shared)
+  local out = {}
+  for _, row in ipairs(w.element(player, shared and "mp_lib_shared_list" or "mp_lib_list").children) do
+    out[#out + 1] = row.children[1].caption .. "=" .. row.children[2].caption
+  end
+  return table.concat(out, " ")
+end
+
+test("library: each program shows how many processors run it, also as an import", function()
+  local w = World.new()
+  local lib = w.library
+  w.player(1)
+  lib.save(lib.private(1), "loop", LOOP, "P1", 0)
+  lib.save(lib.private(1), "base", "V = 1\n", "P1", 0)
+  lib.save(lib.private(1), "middle", "import base\nV = base.V\n", "P1", 0)
+  lib.save(lib.shared(1), "base", "V = 2\n", "P1", 0)
+  lib.save(lib.shared(1), "unused", "x = 1\n", "P1", 0)
+  local a = w.build({ source = LOOP, player = 1 })
+  local b = w.build({ source = LOOP, player = 1 })
+  w.build({ source = "import middle\nwait(100000)\n", player = 1 }) -- and through it, base
+  w.build({ source = "import shared.base\nwait(100000)\n", player = 1 })
+  w.build({ source = "import shared.base\n", player = 1 }) -- finished
+  w.build({ source = "import shared.base\nx = 1 // 0\n", player = 1 }) -- failed
+  w.build({ source = LOOP, player = 2, force = 2 }) -- another force
+  local _, e = w.build({ source = "", player = 1 })
+  local one = w.players[1]
+  w.tick(2)
+  w.open(one, e)
+  eq(counts(w, one), "base=1 loop=2 middle=1")
+  eq(counts(w, one, true), "base=1 unused=0")
+  -- they follow the processors while the editor is open
+  local api = w.remotes.macroprocessor
+  api.pause(a.entity.unit_number)
+  w.tick(60)
+  eq(counts(w, one), "base=1 loop=1 middle=1", "a paused one doesn't count")
+  api.resume(a.entity.unit_number)
+  api.stop(b.entity.unit_number)
+  b.entity.destroy()
+  w.tick(60)
+  eq(counts(w, one), "base=1 loop=1 middle=1")
+  -- a teammate: their own `base` isn't the one that player 1's processors import
+  lib.save(lib.private(3), "base", "V = 3\n", "P3", 0)
+  local three = w.player(3)
+  w.open(three, e)
+  eq(counts(w, three), "base=0")
+  eq(counts(w, three, true), "base=1 unused=0")
+end)
+
+test("library: the numbers tell a loaded program from one that runs, and follow a save", function()
+  local w, p, player = editor(LOOP)
+  local lib = w.library
+  lib.save(lib.private(1), "old", LOOP, "P1", 0)
+  lib.save(lib.private(1), "new", "wait(5000)\n", "P1", 0)
+  w.open(player, p.entity)
+  eq(counts(w, player), "new=0 old=1")
+  w.pick(player, "new")
+  eq(p.lib_name, "new")
+  w.tick(60)
+  eq(counts(w, player), "new=0 old=1", "loaded, not run")
+  w.press(player, "run")
+  eq(counts(w, player), "new=1 old=0", "at once after Run")
+  -- saving a newer text: it still runs that program, the version before
+  w.type(player, "wait(6000)\n")
+  w.press(player, "lib_save")
+  eq(p.source, "wait(5000)\n")
+  eq(counts(w, player), "new=1 old=0")
+  -- saving what the editor has as another program doesn't run that one
+  w.type(player, "wait(7000)\n")
+  w.press(player, "lib_new")
+  w.enter(player, "mp_lib_name", "third")
+  eq(p.lib_name, "third")
+  eq(counts(w, player), "new=0 old=0 third=0")
+  w.press(player, "stop")
+  eq(counts(w, player), "new=0 old=0 third=0")
+end)
+
+test("library: a program that was only loaded counts in no copy of the processor", function()
+  local w, p, player, e = editor(LOOP)
+  local lib = w.library
+  lib.save(lib.shared(1), "team", "wait(5000)\n", "P1", 0)
+  w.open(player, e)
+  local function count() w.open(player, e) return counts(w, player, true) end
+  local function copied(q, how, n)
+    eq(q.source, LOOP, how)
+    eq(q.vm.status, "waiting", how)
+    eq(q.lib_name, "team", how)
+    eq(q.lib_unrun, true, how)
+    eq(count(), "team=" .. (n or 0), how)
+  end
+  w.tick(2)
+  w.pick(player, "team", true)
+  eq(count(), "team=0")
+  -- paste, clone, blueprint, blueprint over another processor
+  local q, f = w.build({ player = 1, source = "x = 1\n" })
+  w.raise("on_entity_settings_pasted", { player_index = 1, source = e, destination = f })
+  w.tick(1)
+  copied(q, "paste")
+  local c = w.build({ event = "on_entity_cloned", from = e })
+  w.tick(1)
+  copied(c, "clone")
+  local tags = {}
+  w.raise("on_player_setup_blueprint", { player_index = 1, mapping = { get = function() return { e } end },
+    stack = { set_blueprint_entity_tag = function(_, k, v) tags[k] = v end } })
+  local b, g = w.build({ player = 1, tags = tags })
+  w.tick(1)
+  copied(b, "blueprint")
+  local o, h = w.build({ player = 1, source = "x = 1\n" })
+  w.raise("on_blueprint_settings_pasted", { player_index = 1, entity = h, tags = tags })
+  w.tick(1)
+  copied(o, "blueprint over it")
+  -- a blueprint of one that runs an older version of it does count
+  w.raise("on_blueprint_settings_pasted", { player_index = 1, entity = h,
+    tags = { macroprocessor_source = "wait(4999)\n", macroprocessor_library = "team" } })
+  w.tick(1)
+  eq(count(), "team=1")
+  -- death: the ghost carries it
+  w.raise("on_entity_died", { entity = g })
+  local ghost = { valid = true, tags = {} }
+  w.raise("on_post_entity_died", { ghost = ghost, prototype = { name = "macroprocessor" }, surface_index = 1, position = g.position })
+  eq(ghost.tags.macroprocessor_library_unrun, true)
+  -- mined with an undo tag, then upgraded
+  local undo = {}
+  player.undo_redo_stack = { get_undo_item_count = function() return 1 end,
+    get_undo_item = function() return { { type = "removed-entity", target = { name = "macroprocessor", position = f.position } } } end,
+    set_undo_tag = function(_, _, k, v) undo[k] = v end }
+  w.raise("on_player_mined_entity", { entity = f, player_index = 1 })
+  eq(undo.macroprocessor_library_unrun, true)
+  local at = f.position
+  f.destroy()
+  copied(w.build({ event = "on_robot_built_entity", position = at }), "upgrade", 1) -- (1: the older version above)
+  -- Run ends it
+  w.press(player, "run")
+  w.tick(1)
+  eq(p.lib_unrun, nil)
+  eq(counts(w, player, true), "team=2")
+end)
+
+test("library: programs of two players with the same name are counted apart", function()
+  local w, p, one, e = editor("wait(5000)\n")
+  local lib, two = w.library, w.player(2)
+  lib.save(lib.private(1), "x", "wait(5000)\n", "P1", 0)
+  lib.save(lib.private(2), "x", "wait(6000)\n", "P2", 0)
+  w.open(one, e)
+  w.pick(one, "x")
+  w.press(one, "run")
+  w.tick(1)
+  eq(counts(w, one), "x=1")
+  w.open(two, e)
+  eq(counts(w, two), "x=0")
+  w.pick(two, "x")
+  eq(p.lib_owner, 2)
+  eq(counts(w, two), "x=0", "loaded, not run")
+  w.press(two, "run")
+  eq(counts(w, two), "x=1")
+end)
+
+test("library: a processor counts once for a program, and not for one it no longer runs", function()
+  local w, _, player, e = editor("")
+  local lib = w.library
+  lib.save(lib.private(1), "m", "V = 1\n", "P1", 0)
+  w.open(player, e)
+  w.pick(player, "m")
+  w.type(player, "import m\nwait(5000)\n")
+  w.press(player, "run")
+  w.tick(1)
+  eq(counts(w, player), "m=1", "linked to it, and imports it")
+  w.remotes.macroprocessor.set_source(e.unit_number, "wait(9)\n", 1)
+  w.tick(1)
+  w.open(player, e)
+  eq(counts(w, player), "m=0", "the remote interface put another program there")
+end)
+
+test("library: the loaded program is the highlighted row", function()
+  local w, _, player = editor("a = 1\n")
+  local lib = w.library
+  lib.save(lib.private(1), "same", "x = 1\n", "P1", 0)
+  lib.save(lib.shared(1), "same", "x = 1\n", "P1", 0)
+  w.open(player, w.storage.processors[w.storage.open_guis[1]].entity)
+  local function on(shared) return w.library_row(player, "same", shared).children[1].toggled or false end
+  eq(tostring(on(false)) .. tostring(on(true)), "falsefalse")
+  w.press(player, "run")
+  w.pick(player, "same", true)
+  w.pick(player, "same", true)
+  eq(tostring(on(false)) .. tostring(on(true)), "falsetrue")
+  w.pick(player, "same")
+  eq(tostring(on(false)) .. tostring(on(true)), "truefalse")
 end)
 
 -- Other mods ----------------------------------------------------------------------------------------------

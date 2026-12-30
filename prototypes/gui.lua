@@ -120,6 +120,28 @@ styles.macroprocessor_debug_line = {
   width = 200 - 16 - 8 - 12, -- the Debug pane's width, less its padding and scroll bar
 }
 
+-- A row of the Library lists: the game's list-box item, and on top of its right end the number of
+-- processors that run the program. (A list-box can't show a second text in a row.) The label's margins
+-- and width add up to 0, so the item is as wide as the list.
+styles.macroprocessor_library_item = {
+  type = "button_style",
+  parent = "list_box_item",
+  height = 28, -- the lines drawn in an empty list are this far apart
+  horizontally_stretchable = "on",
+  horizontally_squashable = "on",
+}
+styles.macroprocessor_library_count = {
+  type = "label_style",
+  parent = "label",
+  font = "default-listbox",
+  width = 40,
+  height = 28,
+  left_margin = -48,
+  right_margin = 8,
+  horizontal_align = "right",
+  vertical_align = "center",
+}
+
 -- The status line's detail: an error message, which can quote the program's text, so
 -- rich text is off (the coloured state before it is a separate label).
 styles.macroprocessor_status_detail = {

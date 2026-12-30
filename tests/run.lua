@@ -5650,7 +5650,7 @@ end
 
 local MOD_FILES = { "control.lua", "data.lua", "settings.lua" }
 for _, name in ipairs({ "builtins", "compiler", "cost", "gui", "help", "int32", "lexer", "library", "parser",
-    "signals", "text", "undo", "values", "vm" }) do MOD_FILES[#MOD_FILES + 1] = "script/" .. name .. ".lua" end
+    "signals", "text", "undo", "usage", "values", "vm" }) do MOD_FILES[#MOD_FILES + 1] = "script/" .. name .. ".lua" end
 for _, name in ipairs({ "entity", "graphics", "gui", "item", "model", "recipe", "signals", "technology" }) do
   MOD_FILES[#MOD_FILES + 1] = "prototypes/" .. name .. ".lua"
 end
@@ -5935,7 +5935,7 @@ end)
 
 test("editor: the status says frozen, not no power", function()
   with_gui(function(gui, player, find)
-    local p = { entity = { valid = true, unit_number = 1, get_signals = function() return nil end },
+    local p = { entity = { valid = true, unit_number = 1, force = player.force, get_signals = function() return nil end },
       source = "wait(1000)\n", vm = run("wait(1000)\n", { ticks = 2 }), no_power = true }
     storage.processors[1] = p
     gui.open(player, 1, p)
@@ -5965,7 +5965,7 @@ test("editor: opens and refreshes for every state a program can be in", function
   with_gui(function(gui, player, find)
     local function proc_with(src, ticks, setup)
       local vm = src and run(src, { ticks = ticks or 3 })
-      local p = { entity = { valid = true, unit_number = 1, get_signals = function() return nil end },
+      local p = { entity = { valid = true, unit_number = 1, force = player.force, get_signals = function() return nil end },
         source = src or "", vm = vm }
       if setup then setup(p) end
       return p

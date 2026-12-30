@@ -67,6 +67,9 @@ function M.get(shelf, name)
   return l and name and l[name]
 end
 
+-- { [name] = program } of a shelf, to look through (not to change).
+function M.programs(shelf) return lib(shelf) or {} end
+
 local function count(l)
   local n = 0
   for _ in pairs(l) do n = n + 1 end

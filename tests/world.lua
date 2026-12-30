@@ -691,11 +691,13 @@ function M.new(opts)
     w.raise("on_gui_text_changed", { player_index = player.index, element = el, text = text })
   end
   function w.pick(player, name, shared)
-    local el = w.element(player, shared and "mp_lib_shared_list" or "mp_lib_list")
-    local index
-    for i, item in ipairs(el.items) do if item == name then index = i end end
-    el.selected_index = assert(index, "no library program " .. name)
-    w.raise("on_gui_selection_state_changed", { player_index = player.index, element = el })
+    w.raise("on_gui_click", { player_index = player.index, element = w.library_row(player, name, shared).children[1] })
+  end
+  function w.library_row(player, name, shared) -- { button, number } of a program in the Library sidebar
+    for _, row in ipairs(w.element(player, shared and "mp_lib_shared_list" or "mp_lib_list").children) do
+      if row.children[1].caption == name then return row end
+    end
+    error("no library program " .. name, 2)
   end
   function w.enter(player, field, text) -- types in a text field and presses Enter
     local el = w.element(player, field)

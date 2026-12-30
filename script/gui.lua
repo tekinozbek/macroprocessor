@@ -10,6 +10,7 @@ local V = require("script.values")
 local cost = require("script.cost")
 local text_util = require("script.text")
 local undo = require("script.undo")
+local usage = require("script.usage")
 local M = {}
 
 local FRAME = "macroprocessor_editor"
@@ -914,9 +915,10 @@ end
 --
 --                        [+] [rename] [delete] [share]   (My programs: no title)
 --   [ name field, shown for New / Rename ]
---   list-box of the player's own programs; click one to load it
+--   list of the player's own programs; click one to load it. Right-aligned in each row: how many
+--   processors run it (script/usage.lua)
 --   Shared library                           [delete]
---   list-box of the force's shared programs
+--   list of the force's shared programs, the same
 --
 -- Save and Save and deploy are in the Program header, with the message line.
 -- The loaded program is highlighted in one of the two lists.
@@ -980,8 +982,10 @@ local function delete_buttons(head, name, action, tooltip)
   sure.visible = false
 end
 
+-- Looks like a list-box. Its rows are filled in by fill_list.
 local function lib_list(side, name, tooltip)
-  local list = side.add({ type = "list-box", name = name, items = {}, tooltip = tooltip })
+  local list = side.add({ type = "scroll-pane", name = name, style = "list_box_scroll_pane", tooltip = tooltip,
+    horizontal_scroll_policy = "never", vertical_scroll_policy = "auto" })
   list.style.top_margin = 4
   list.style.horizontally_stretchable = true
   list.style.vertically_stretchable = true
@@ -1092,19 +1096,58 @@ function M.library_current(player)
   return list.tags.current, list.tags.current_shared or false
 end
 
+-- The rows of a Library list: { button, number } each.
+local function fill_list(list, names, shared)
+  list.clear()
+  for _, name in ipairs(names) do
+    local row = list.add({ type = "flow", direction = "horizontal" })
+    row.style.horizontal_spacing = 0
+    row.style.horizontally_stretchable = true
+    row.add({ type = "button", caption = name, style = "macroprocessor_library_item",
+      tags = { mp_action = "lib_load", name = name, shared = shared } })
+    row.add({ type = "label", style = "macroprocessor_library_count", ignored_by_interaction = true })
+  end
+end
+
+-- Highlight the row of `name` (nil: none). The number is black on the highlight, like the name.
+local COUNT_COLOR, COUNT_COLOR_ON = { 170, 170, 170 }, { 0, 0, 0 }
+local function highlight(list, name)
+  for _, row in ipairs(list.children) do
+    local cells = row.children
+    local on = cells[1].tags.name == name
+    cells[1].toggled = on
+    cells[2].style.font_color = on and COUNT_COLOR_ON or COUNT_COLOR
+  end
+end
+
+-- Show how many processors run each program now.
+function M.refresh_counts(player)
+  local list, slist = el(player, "mp_lib_list"), el(player, "mp_lib_shared_list")
+  if not (list and slist) then return end
+  local own, shared = usage.count(storage.processors, player.index, player.force.index)
+  for _, l in ipairs({ { list, own }, { slist, shared } }) do
+    for _, row in ipairs(l[1].children) do
+      local cells = row.children
+      local name = cells[1].tags.name
+      local n = l[2][name] or 0
+      local text = tostring(n)
+      if cells[2].caption ~= text then
+        cells[2].caption = text
+        cells[1].style.right_padding = 12 + 8 * #text -- a long name is cut short before the number
+        cells[1].tooltip = { "macroprocessor.lib-row-tooltip", name, n }
+      end
+    end
+  end
+end
+
 function M.set_library_current(player, name, shared)
   local list, slist = el(player, "mp_lib_list"), el(player, "mp_lib_shared_list")
   if not (list and slist) then return end
   shared = name ~= nil and shared or nil
   set_tag(list, "current", name)
   set_tag(list, "current_shared", shared)
-  list.selected_index, slist.selected_index = 0, 0
-  if name then
-    local target = shared and slist or list
-    for i, n in ipairs(library.names(shelf_of(player, shared))) do
-      if n == name then target.selected_index = i end
-    end
-  end
+  highlight(list, not shared and name or nil)
+  highlight(slist, shared and name or nil)
   M.refresh_title(player)
 end
 
@@ -1137,19 +1180,13 @@ end
 function M.refresh_library(player)
   local list, slist = el(player, "mp_lib_list"), el(player, "mp_lib_shared_list")
   if not (list and slist) then return end
-  list.items = library.names(library.private(player.index))
-  slist.items = library.names(library.shared(player.force.index))
+  fill_list(list, library.names(library.private(player.index)), false)
+  fill_list(slist, library.names(library.shared(player.force.index)), true)
+  M.refresh_counts(player)
   local current, shared = M.library_current(player)
   if current and not library.get(shelf_of(player, shared), current) then current = nil end
   M.set_library_current(player, current, shared)
   M.disarm_library(player)
-end
-
--- Name clicked in a list (its selected_index already moved to it).
-function M.library_clicked(player, shared)
-  local list = el(player, shared and "mp_lib_shared_list" or "mp_lib_list")
-  if not (list and list.selected_index > 0) then return nil end
-  return list.get_item(list.selected_index)
 end
 
 function M.library_load_armed(player)
