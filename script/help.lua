@@ -557,9 +557,9 @@ version they have. Save and deploy (only for code that compiles) also
 recompiles every processor that imports the program, and restarts those
 whose code changed. One that doesn't compile keeps its old version.
 
-Only names that are valid identifiers can be imported, and only at the
-top level. import math and import random do nothing: both are always
-there.]],
+Only names that are valid identifiers and not reserved words (like assert)
+can be imported, and only at the top level. import math and import random
+do nothing: both are always there.]],
   help = "help() lists everything. help(name) explains one builtin or type.",
   ["while"] = "while cond:  repeats the block while cond is true.\n"
     .. "  'break' leaves the loop, 'continue' goes to the next round.",

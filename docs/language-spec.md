@@ -705,6 +705,8 @@ from shared.hysteresis import (low,  # parentheses let the list run over several
   Shared library can only import shared programs, so it means the same to everyone.
 - The name must be a library program whose name is a valid identifier (`hysteresis`, `my_lib`),
   and is matched exactly, capitals included. Programs with spaces in their names can't be imported.
+  Neither can ones named like a keyword (section 2), such as `assert`, or your own programs called
+  `math`, `random` or `shared`. The Library tells you when you save, rename or share one.
   `shared` alone isn't a module: write `shared.name`. In a program that doesn't import a shared
   program, `shared` is an ordinary name.
 - Imports are resolved when the program is compiled. The imported code is copied into the program,

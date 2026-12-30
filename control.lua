@@ -1352,6 +1352,23 @@ local function load_program(player, proc, name, shared)
   gui.library_message(player, { "macroprocessor.lib-loaded", name })
 end
 
+-- Is this a name that looks fine but that no program can import: a reserved word, or math and random
+-- in the player's own list? (Names with spaces and the like can't be imported either, but don't look
+-- as if they could.) The compiler decides, so this always agrees with it.
+local function is_reserved(name, shared)
+  if not name:match("^[%a_][%w_]*$") then return false end
+  local key = shared and ("shared." .. name) or name
+  for _, line in ipairs({ "import " .. key .. "\n", "from " .. key .. " import f\n" }) do
+    local found
+    local prog = compile(line, { modules = function(n)
+      found = n == key
+      return "def f():\n    pass\n"
+    end })
+    if prog and found then return false end
+  end
+  return true
+end
+
 -- Save writes the editor text; Save and deploy (deploy) also updates every
 -- processor that imports it (update_importers). Returns true if it was saved.
 local function save_as(player, shelf, name, deploy)
@@ -1381,6 +1398,10 @@ local function save_as(player, shelf, name, deploy)
   gui.show_library_name(player, nil)
   refresh_libraries(shelf)
   set_current(player, name, shelf.shared)
+  if is_reserved(name, shelf.shared) then -- (so no processor imports it: there is nothing to deploy to)
+    gui.library_message(player, { "macroprocessor.lib-saved-reserved", name }, true)
+    return true
+  end
   if not deploy then
     gui.library_message(player, { "macroprocessor.lib-saved", name })
     return true
@@ -1423,6 +1444,9 @@ lib_save = function(player)
     relink(shelf, current, new)
     refresh_libraries(shelf, current, new)
     set_current(player, new, false)
+    if is_reserved(new, false) then
+      return gui.library_message(player, { "macroprocessor.lib-renamed-reserved", new }, true)
+    end
     return gui.library_message(player, { "macroprocessor.lib-renamed", current, new })
   end
   local existing = library.get(shelf, name)
@@ -1485,6 +1509,9 @@ local function lib_share(player)
   refresh_libraries(from, name, name, true)
   refresh_libraries(to)
   set_current(player, name, true)
+  if is_reserved(name, true) then
+    return gui.library_message(player, { "macroprocessor.lib-shared-reserved", name }, true)
+  end
   local importable = name:match("^[%a_][%w_]*$")
   gui.library_message(player, { importable and "macroprocessor.lib-shared-import" or "macroprocessor.lib-shared", name })
 end
@@ -1582,7 +1609,14 @@ answer_save = function(player)
   local existing = library.get(shelf, name)
   if existing and existing.source ~= (gui.source_text(player) or "") and armed ~= name then
     gui.arm_question(player, name)
+    if is_reserved(name, false) then
+      return gui.library_message(player, { "macroprocessor.ask-exists-reserved", name })
+    end
     return gui.library_message(player, { "macroprocessor.ask-exists", name })
+  end
+  if armed ~= name and is_reserved(name, false) then -- (after a save, this window and its note are gone)
+    gui.arm_question(player, name)
+    return gui.library_message(player, { "macroprocessor.ask-reserved", name })
   end
   if save_as(player, shelf, name) then after_question(player) end
 end

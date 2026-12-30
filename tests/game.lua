@@ -1266,6 +1266,94 @@ test("library: + starts an empty program, and asks about unsaved code", function
   eq(lib.get(lib.private(1), "first").source, "b = 1\n")
 end)
 
+test("library: says when a program's name can't be imported", function()
+  local w, _, player, e = editor("a = 1\n")
+  local lib = w.library
+  local mine = lib.private(1)
+  w.press(player, "lib_save")
+  w.enter(player, "mp_lib_name", "assert")
+  eq(w.note(player), "lib-saved-reserved")
+  eq(lib.get(mine, "assert").source, "a = 1\n", "it is saved")
+  w.press(player, "lib_deploy")
+  eq(w.note(player), "lib-saved-reserved")
+  w.press(player, "lib_share")
+  eq(w.note(player), "lib-shared-reserved")
+  eq(lib.get(lib.shared(1), "assert").source, "a = 1\n")
+  w.press(player, "lib_save")
+  eq(w.note(player), "lib-saved-reserved", "the shared one")
+  -- every name: the Library says the same as a program that imports it
+  local _, f = w.build({ player = 1, source = "x = 1\n" })
+  local api = w.remotes.macroprocessor
+  local function works(name, prefix)
+    local key = prefix .. name
+    return api.set_source(f.unit_number, "import " .. key .. "\nprint(" .. key .. ".f())\n", 1) == nil
+      or api.set_source(f.unit_number, "from " .. key .. " import f\nprint(f())\n", 1) == nil
+  end
+  local reserved = {}
+  lib.save(mine, "start", "def f():\n    return 1\n", "P1", 0)
+  w.open(player, e)
+  w.pick(player, "start")
+  for _, name in ipairs({ "good", "my prog", "a, b", "class", "for", "True", "math", "random", "shared", "print", "input",
+      "display", "on_gt" }) do
+    w.press(player, "lib_rename")
+    w.enter(player, "mp_lib_name", name)
+    local note = w.note(player)
+    assert(note == "lib-renamed-reserved" or note == "lib-renamed", note)
+    if note == "lib-renamed-reserved" then reserved[#reserved + 1] = name end
+    if name:match("^[%w_]+$") then eq(note == "lib-renamed", works(name, ""), name) end
+  end
+  eq(table.concat(reserved, " "), "class for True math random shared")
+  w.press(player, "lib_rename")
+  w.enter(player, "mp_lib_name", "math")
+  w.press(player, "lib_share")
+  eq(w.note(player), "lib-shared-import", "shared.math is a fine name")
+  eq(works("math", "shared."), true)
+  -- in the question about unsaved code, it asks for a second Save
+  w.press(player, "lib_new")
+  w.type(player, "b = 1\n")
+  w.escape(player)
+  w.enter(player, "mp_ask_name", "class")
+  eq(w.element(player, "mp_ask_problem").caption[1], "macroprocessor.ask-reserved")
+  eq(lib.get(mine, "class"), nil)
+  w.press(player, "ask_save")
+  eq(lib.get(mine, "class").source, "b = 1\n")
+  eq(w.element(player, "macroprocessor_editor"), nil)
+end)
+
+test("library: math and random are only reserved among the player's own programs", function()
+  local w, _, player, e = editor("a = 1\n")
+  local lib = w.library
+  lib.save(lib.shared(1), "math", "a = 1\n", "P1", 0)
+  w.open(player, nil)
+  w.open(player, e)
+  w.pick(player, "math", true)
+  w.type(player, "a = 2\n")
+  w.press(player, "lib_save")
+  eq(w.note(player), "lib-saved", "shared.math can be imported")
+  eq(lib.get(lib.shared(1), "math").source, "a = 2\n")
+  w.press(player, "lib_new")
+  w.type(player, "b = 1\n")
+  w.escape(player)
+  w.enter(player, "mp_ask_name", "math")
+  eq(w.element(player, "mp_ask_problem").caption[1], "macroprocessor.ask-reserved")
+end)
+
+test("library: a reserved name that is also taken gives both warnings at once", function()
+  local w, _, player = editor("")
+  local mine = w.library.private(1)
+  w.library.save(mine, "class", "old = 1\n", "P1", 0)
+  w.library.save(mine, "fine", "old = 1\n", "P1", 0)
+  w.type(player, "b = 1\n")
+  w.escape(player)
+  w.enter(player, "mp_ask_name", "fine")
+  eq(w.element(player, "mp_ask_problem").caption[1], "macroprocessor.ask-exists")
+  w.enter(player, "mp_ask_name", "class")
+  eq(w.element(player, "mp_ask_problem").caption[1], "macroprocessor.ask-exists-reserved")
+  eq(w.library.get(mine, "class").source, "old = 1\n")
+  w.press(player, "ask_save")
+  eq(w.library.get(mine, "class").source, "b = 1\n")
+end)
+
 test("library: a row's tooltip has the program's name, then how many run it", function()
   local w, _, player, e = editor("")
   w.library.save(w.library.private(1), "prog", "wait(1000)\n", "P1", 0)
