@@ -520,6 +520,9 @@ function M.new(opts)
   end })
   env.commands = { add_command = function(name, _, f) w.commands = w.commands or {} w.commands[name] = f end }
   env.remote = { add_interface = function(name, t) w.remotes = w.remotes or {} w.remotes[name] = t end }
+  for i, force in ipairs(forces) do
+    rawset(force, "connected_players", {})
+  end
   env.script = strict("LuaBootstrap", {
     on_event = function(id, f, filter)
       for _, one in ipairs(type(id) == "table" and id or { id }) do handlers[one], filters[one] = f, filter end
@@ -575,10 +578,19 @@ function M.new(opts)
     if w.players[i] then return w.players[i] end
     o = o or {}
     local p = strict("LuaPlayer", { index = i, name = o.name or "P" .. i, force = forces[o.force or 1], admin = o.admin or false, valid = true,
-      gui = { screen = gui_element({ type = "frame", name = "screen" }, nil, i) }, printed = {},
+      gui = { screen = gui_element({ type = "frame", name = "screen" }, nil, i) }, printed = {}, alerts = {}, sounds = {},
       mod_settings = {}, blueprint_to_setup = false, cursor_stack = false })
     fill(p.mod_settings, settings.player)
     p.print = function(m) p.printed[#p.printed + 1] = m end
+    p.add_custom_alert = function(entity, icon, message, on_map)
+      assert(state[entity] and entity.valid and icon.type == "item" and icon.name and on_map == true)
+      p.alerts[#p.alerts + 1] = message
+    end
+    p.play_sound = function(spec)
+      assert(type(spec.path) == "string", "play_sound needs a path")
+      p.sounds[#p.sounds + 1] = spec.path
+    end
+    table.insert(p.force.connected_players, p)
     p.undo_redo_stack = { get_undo_item_count = function() return 0 end }
     -- opened: writing it closes what is open, also when it is the same again. The mod hears of the
     -- close first; what it opens then is closed without notice when something else was to open.

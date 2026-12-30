@@ -294,6 +294,10 @@ test("frozen: settings keep their names, kinds, defaults and ranges", function()
   end
   table.sort(got)
   eq(table.concat(got, "\n"), [[
+macroprocessor-alert-sound bool-setting runtime-per-user true nil nil ]] .. [[
+
+macroprocessor-alerts bool-setting runtime-per-user true nil nil ]] .. [[
+
 macroprocessor-console-time string-setting runtime-per-user game-time nil nil game-time/ticks
 macroprocessor-editor-assist bool-setting runtime-per-user true nil nil ]] .. [[
 

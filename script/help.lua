@@ -18,7 +18,7 @@ help(list), help(f), help(for) ...
 
 ## Control flow
   if elif else   while   for x in ...   break  continue  pass
-  def  return  global  del  lambda
+  assert  def  return  global  del  lambda
   import m   from m import f       library programs, see help(import)
 
 ## Types
@@ -569,6 +569,12 @@ do nothing: both are always there.]],
     .. "like Python. not x gives True/False.",
   is = "a is b / a is not b: True if both are the very same object. Mostly used to\n"
     .. "test for None: x is None. Use == to compare values.",
+  assert = "assert cond, message: checks that cond is true. If it isn't, the console\n"
+    .. "shows 'Assertion failure: message', the program pauses there like at a\n"
+    .. "breakpoint(), and your force gets an alert. The editor's status shows the\n"
+    .. "message and the line. Run and Step continue after it.\n"
+    .. "Without a message it shows the condition. In the console it doesn't pause.\n"
+    .. "  assert input.A >= 0, f\"A is {input.A}\"",
   pass = "pass: does nothing. Use it where a block needs at least one line.",
   ["None"] = "None: no value. Functions without return give None. Test with x is None.",
 }

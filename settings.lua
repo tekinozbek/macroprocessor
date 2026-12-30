@@ -44,4 +44,20 @@ data:extend({
     default_value = false,
     order = "a2",
   },
+  {
+    -- an alert when a program of the force stops on an error or a failed assert
+    type = "bool-setting",
+    name = "macroprocessor-alerts",
+    setting_type = "runtime-per-user",
+    default_value = true,
+    order = "d",
+  },
+  {
+    -- a sound with these alerts
+    type = "bool-setting",
+    name = "macroprocessor-alert-sound",
+    setting_type = "runtime-per-user",
+    default_value = true,
+    order = "d2",
+  },
 })

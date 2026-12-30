@@ -15,6 +15,7 @@
 local int32 = require("script.int32")
 local V = require("script.values")
 local builtins = require("script.builtins")
+local cut = require("script.text").cut
 
 local M = {}
 
@@ -568,8 +569,7 @@ function M.line_text(vm, line)
 end
 
 local function fail(vm, pc, msg, host)
-  msg = tostring(msg)
-  if #msg > MAX_ERROR then msg = msg:sub(1, MAX_ERROR) .. "..." end
+  msg = cut(tostring(msg), MAX_ERROR)
   vm.status = "error"
   vm.pc = pc
   local line = vm.lines[pc]
@@ -1928,6 +1928,16 @@ run_inner = function(vm, host, budget)
         vm.cur = pc
         break
       end
+    elseif op == "ASSERT" then -- a failed assert: its message is on the stack. Stops like breakpoint()
+      local msg = "Assertion failure: " .. cut(V.str(stack[sp]), MAX_ERROR)
+      pc = pc + 1
+      M.log(vm, M.stamp(host.tick()) .. " " .. msg)
+      if not vm.no_break then
+        vm.assertion = msg -- until it goes on
+        vm.stepped, vm.hit_break = true, lines[pc - 1] or 0
+        vm.cur = pc
+        break
+      end
     elseif op == "HALT" then
       if pc == vm.main_end and not vm.hmain and vm.handlers and vm.handlers[1] then
         -- the end of the main program: its event handlers keep it running (spec 6.2)
@@ -2167,7 +2177,7 @@ end
 function M.resume(vm, now)
   if not vm.paused then return false end
   local d = now - (vm.paused_at or now)
-  vm.paused, vm.paused_at = nil, nil
+  vm.paused, vm.paused_at, vm.assertion = nil, nil, nil
   vm.step_line, vm.stepped = nil, nil
   if d > 0 then
     if vm.wake_tick then vm.wake_tick = vm.wake_tick + d end

@@ -1864,6 +1864,60 @@ test("breakpoints", function()
   eq(c.status, "halted")
 end)
 
+test("assert: a failed one shows its message and stops for the host to pause", function()
+  local function go(src, o)
+    local v = vm_mod.new(assert(compiler.compile(src, resolve)))
+    for k, x in pairs(o or {}) do v[k] = x end
+    vm_mod.run(v, make_host(), 1000)
+    return v
+  end
+  local v = go("n = 0\ndef f():\n    global n\n    n += 1\n    return 'msg'\nassert 1 < 2, f()\nassert [0]\nx = n\n")
+  eq(v.status .. #v.log, "halted0", "true ones do nothing")
+  eq(v.vars[1], 0, "and don't evaluate the message")
+  for _, c in ipairs({
+    { "assert 1 > 2, 'too ' + 'low'", "too low" },
+    { "assert 1 > 2, 5", "5" },
+    { "assert  x[ 0 ]>2 and  'a b' == \"c\"   # why", "x[ 0 ]>2 and  'a b' == \"c\"" },
+    { "assert (x[0] > 2 and  # one\n    x[0] < 9)", "(x[0] > 2 and x[0] < 9)" },
+    { "if True: assert None; x = 2", "None" },
+    { "assert 0, None", "None" },
+    { "assert ()", "()" },
+    { "assert 0, ('a'\n    + 'b')", "ab" }, -- (reported on the line of the assert)
+    { "assert f'{x[0]}' == ''", "f'{x[0]}' == ''" },
+    { "assert 0, 'x' * 600", ("x"):rep(500) .. "..." },
+    { "assert 0, 'x' + '\195\169' * 300", "x" .. ("\195\169"):rep(249) .. "..." }, -- (no half character)
+  }) do
+    v = go("x = [1]\n" .. c[1] .. "\nprint('after')\n")
+    eq(v.log[1], "\2[0] Assertion failure: " .. c[2])
+    eq(v.assertion, "Assertion failure: " .. c[2])
+    eq(v.hit_break, 2)
+    eq(v.status .. #v.log .. v.sp, "running11", c[1])
+    vm_mod.pause(v, 0)
+    vm_mod.resume(v, 0)
+    eq(v.assertion, nil)
+    v.hit_break = nil
+    vm_mod.run(v, make_host(), 1000)
+    eq(v.status .. " " .. v.log[2], "halted \2[0] after", "it goes on after the assert")
+  end
+  -- an error in the condition or the message is a normal error
+  assert(go("assert 1 // 0\n").error:find("line 1", 1, true))
+  assert(go("assert 0, 1 // 0\n").error)
+  -- the console doesn't pause
+  v = go("assert 0, 'no'\nprint(1)\n", { no_break = true })
+  eq(v.status .. #v.log .. tostring(v.assertion), "halted2nil")
+  -- inside a function of a module
+  local prog = assert(compiler.compile("import m\nm.f(1)\n", resolve,
+    { modules = function() return "low = 3\ndef f(x):\n    assert x > low, f'{x} {low}'\n" end }))
+  v = vm_mod.new(prog)
+  vm_mod.run(v, make_host(), 1000)
+  eq(v.assertion .. " " .. vm_mod.line_text(v, v.hit_break), "Assertion failure: 1 3 line 3 of m")
+  compile_err("assert (1 > 2, 'low')", "can never fail")
+  compile_err("assert", "expected an expression")
+  compile_err("assert 1, 2, 3", "")
+  compile_err("x = assert", "expected an expression")
+  compile_err("assert = 1", "")
+end)
+
 test("breakpoints follow edits", function()
   local gui = require("script.gui")
   local function shift(bps, old, new)
@@ -3812,7 +3866,7 @@ local function with_control(fn)
   _G.log = function() end
   -- (helpers.create_profiler: the editor's timing, while an editor is open)
   _G.helpers = { create_profiler = function() return setmetatable({}, { __index = function() return function() end end }) end }
-  local forces = { { index = 1 }, { index = 2 } }
+  local forces = { { index = 1, connected_players = {} }, { index = 2, connected_players = {} } }
   local gui_stub = setmetatable({}, { __index = function() return function() end end })
   gui_stub.console_lines = function(proc)
     if proc.vm then return proc.vm.log end
@@ -6021,7 +6075,7 @@ test("README: the example program runs and does what its comments say", function
   -- the README's claims about what isn't supported
   for _, bad in ipairs({ "class A: pass\n", "try:\n    x = 1\nexcept:\n    pass\n", "def g():\n    yield 1\n",
       "x = [i for i in (j for j in [1])]\n", "def f(*a): pass\n", "def f(a: int): pass\n", "@d\ndef f(): pass\n",
-      "f = lambda a=1: a\n", "def f():\n    def g(): pass\n", "for i in []: pass\nelse: pass\n", "assert 1\n",
+      "f = lambda a=1: a\n", "def f():\n    def g(): pass\n", "for i in []: pass\nelse: pass\n",
       "x = r'a'\n", "x = b'a'\n", "x = \"\"\"a\nb\"\"\"\n", "import os\n" }) do
     assert(not compiler.compile(bad, resolve), "compiles, but the README says it isn't supported: " .. bad)
   end

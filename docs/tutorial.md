@@ -562,6 +562,8 @@ It uses most of this tutorial:
 - **Print.** `print(f"{item=} {goal=}")` shows names and values.
 - **Stop and look.** Click a line number to set a breakpoint, or write `breakpoint()`. The program
   pauses there, and the Debug pane shows its variables. **Step** runs one line.
+- **Check what must be true.** `assert input.A >= 0, "A is negative"` does nothing while that holds.
+  When it doesn't, the program pauses there and you get an alert. The editor shows the message and the line.
 
 Some common mistakes:
 

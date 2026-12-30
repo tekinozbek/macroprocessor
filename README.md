@@ -54,6 +54,8 @@ while True:
   signals and variables.
   The console shows `print()` output. Its command line runs one line of code with the current
   inputs. `help()` and `help(name)` explain every builtin.
+- When a program stops on an error or a failed `assert`, your force gets an alert, like a programmable
+  speaker's, with a sound. Each player can turn off the alerts, or only the sound, in the mod settings.
 - Each processor runs a fixed number of steps per tick (a map setting), so one processor can't
   slow the game down. Everything is kept in the save, and a running program continues after loading.
 - Blueprints, copy/paste, clones, undo and death ghosts keep the program, and whether it was
@@ -66,8 +68,8 @@ while True:
 The language is close to Python, but it is small. These are not supported:
 
 - Classes (`class`).
-- Exceptions: `try`/`except`, `raise`, `assert` and `with`. An error stops the program and the
-  editor shows the line.
+- Exceptions: `try`/`except`, `raise` and `with`. An error stops the program and the
+  editor shows the line. `assert` works, but a failed one pauses the program instead.
 - Generators: `yield` and `(x for x in ...)`.
 - `*args`, `**kwargs`, decorators, type annotations, `nonlocal`, default values in a `lambda`, and
   a `def` inside another `def`.

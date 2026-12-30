@@ -556,7 +556,8 @@ status_text = function(proc)
   if vm.paused then
     text = "[color=yellow]Paused[/color]"
     if vm.wait then text = text .. " (waiting for " .. vm_mod.describe_wait(vm.wait, signals.name_of) .. ")" end
-    return text
+    return text, vm.assertion
+      and vm.assertion .. " (" .. vm_mod.line_text(vm, vm.lines[vm.cur or vm.pc]) .. ")" or nil
   end
   if vm.step_line and (s == "running" or s == "waiting") then
     text = "[color=yellow]Stepping[/color]"

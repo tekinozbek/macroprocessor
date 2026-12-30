@@ -31,6 +31,13 @@ function M.trim(s)
   return s:sub(i, j)
 end
 
+-- At most n bytes, with "..." after a text that is cut, and never cut inside a UTF-8 character.
+function M.cut(s, n)
+  if #s <= n then return s end
+  while n > 0 and byte(s, n + 1) >= 128 and byte(s, n + 1) < 192 do n = n - 1 end
+  return s:sub(1, n) .. "..."
+end
+
 -- How many bytes a and b share at the start. Halves the range and compares pieces: going
 -- byte by byte took milliseconds per key press in a long program.
 function M.common_prefix(a, b)

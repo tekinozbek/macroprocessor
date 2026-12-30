@@ -30,6 +30,7 @@ local int32 = require("script.int32")
 local library = require("script.library")
 local cost = require("script.cost")
 local usage = require("script.usage")
+local cut = require("script.text").cut
 
 local MAIN = "macroprocessor"
 local OUTPUT = "macroprocessor-output"
@@ -1025,13 +1026,58 @@ local function step(proc, unit, entity, now, budget)
     local hit = vm.hit_break
     vm.hit_break = nil
     vm_mod.pause(vm, now)
-    if hit then vm_mod.log(vm, vm_mod.stamp(now) .. " paused at the breakpoint on " .. vm_mod.line_text(vm, hit)) end
+    if hit then
+      vm_mod.log(vm, vm_mod.stamp(now) .. (vm.assertion and " paused on " or " paused at the breakpoint on ")
+        .. vm_mod.line_text(vm, hit))
+    end
   end
   return steps
 end
 
+-- Why the program stopped by itself: an error or a failed assert. nil when it didn't.
+local function failure(proc)
+  local vm = proc.vm
+  if not vm then return nil end
+  if vm.status == "error" then return tostring(vm.error) end
+  return vm.assertion
+end
+
+-- An alert like the programmable speaker's, for the players of the force who have them on.
+local ALERT_LENGTH = 200
+local ALERT_SOUND = "utility/alert_expansion_base_built" -- (follows the player's alert volume)
+local ALERT_SOUND_TICKS = 60 -- when many programs fail together, a player hears it once in this time
+local function alert_failure(proc, entity, why)
+  why = cut(why, ALERT_LENGTH)
+  -- (the message is rich text: brackets the program quotes mustn't become tags)
+  local function plain(s) return (s:gsub("%[", "("):gsub("%]", ")")) end
+  local name = not proc.lib_unrun and proc.lib_name
+  for _, player in pairs(entity.force.connected_players) do
+    if player.mod_settings["macroprocessor-alerts"].value then
+      -- (only its owner sees the name of a player's own program)
+      local named = name and (not proc.lib_private or proc.lib_owner == player.index)
+      local message
+      if proc.vm.assertion then -- (its message and its place are in the editor's status)
+        message = named and { "macroprocessor.alert-assert-named", plain(name) } or { "macroprocessor.alert-assert" }
+      else
+        message = named and { "macroprocessor.alert-failed-named", plain(name), plain(why) }
+          or { "macroprocessor.alert-failed", plain(why) }
+      end
+      player.add_custom_alert(entity, { type = "item", name = MAIN }, message, true)
+      if player.mod_settings["macroprocessor-alert-sound"].value then
+        local last = storage.alert_sounds or {} -- player index -> tick of the last sound
+        storage.alert_sounds = last
+        if not last[player.index] or game.tick - last[player.index] >= ALERT_SOUND_TICKS then
+          last[player.index] = game.tick
+          player.play_sound({ path = ALERT_SOUND })
+        end
+      end
+    end
+  end
+end
+
 -- step() for one processor, turning a Lua error into a program error.
 local function step_safely(proc, unit, entity, now, budget)
+  local failed = failure(proc)
   local ok, e = pcall(step, proc, unit, entity, now, budget)
   local steps = ok and e or 0
   local vm = proc.vm
@@ -1041,6 +1087,10 @@ local function step_safely(proc, unit, entity, now, budget)
     vm_mod.log(vm, vm_mod.stamp(now) .. " error: " .. vm.error)
   end
   if vm then flush(proc) end
+  if not failed then -- (only when it fails, not while it stays failed)
+    local why = failure(proc)
+    if why then alert_failure(proc, entity, why) end
+  end
   return steps
 end
 
@@ -1126,7 +1176,7 @@ end
 -- A bare expression is printed, like a Python REPL.
 local CONSOLE_BUDGET = 10000
 local NO_WRAP = { help = true, print = true, wait = true, halt = true, clear = true, cls = true,
-  ["for"] = true, ["while"] = true, ["if"] = true, ["def"] = true, del = true, import = true, from = true }
+  ["for"] = true, ["while"] = true, ["if"] = true, ["def"] = true, assert = true, del = true, import = true, from = true }
 
 local function console_log(proc, line)
   vm_mod.append(gui.console_lines(proc), line)

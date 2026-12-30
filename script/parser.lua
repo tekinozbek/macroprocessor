@@ -18,6 +18,7 @@
 --   {k="return", value|nil} {k="global", names} {k="del", targets}
 --   {k="if", branches={{cond, body}...}, orelse} {k="while", cond, body}
 --   {k="for", target, iter, body} {k="def", name, params={{name, default}...}, body}
+--   {k="assert", cond, msg|nil, text}  (text: the condition as it is written)
 --   {k="import", items={{module, alias|nil, line, col}...}}
 --   {k="from", module, names={{name, alias|nil, line, col}...}}    (see compiler.lua, link)
 
@@ -39,7 +40,7 @@ local CMP_OPS = { ["<"] = true, ["<="] = true, [">"] = true, [">="] = true, ["==
 local UNSUPPORTED = {
   class = "classes", try = "try/except", except = "try/except", finally = "try/finally",
   with = "with", yield = "generators",
-  nonlocal = "nonlocal", raise = "raise", assert = "assert", as = "as", async = "async", await = "await",
+  nonlocal = "nonlocal", raise = "raise", as = "as", async = "async", await = "await",
 }
 
 -- Re-anchors every node of an f-string sub-expression at the f-string token.
@@ -667,6 +668,25 @@ function M.parse(tokens, expr_only)
     fail(t, "cannot assign to this expression")
   end
 
+  -- The program's text of tokens a to b, on one line and without comments.
+  local lines
+  local function text_of(a, b)
+    if not lines then
+      lines = {}
+      for l in tokens.text:gmatch("([^\n]*)\n") do lines[#lines + 1] = l end
+    end
+    local parts = {}
+    while a <= b do
+      local first, last = tokens[a], tokens[a]
+      while a <= b and tokens[a].line == first.line do
+        last = tokens[a]
+        a = a + 1
+      end
+      parts[#parts + 1] = lines[first.line]:sub(first.col, last.col + #last.raw - 1)
+    end
+    return table.concat(parts, " ")
+  end
+
   local function simple_statement()
     local t = tokens[p]
     check_unsupported(t)
@@ -682,6 +702,21 @@ function M.parse(tokens, expr_only)
       end
       expect_newline()
       return node("return", t, { value = value })
+    end
+    if is_kw("assert", t) then
+      advance()
+      local from = p
+      local cond = expr()
+      if cond.k == "tuple" and #cond.items > 0 then
+        fail(t, "this assert can never fail: write assert condition, message without the brackets")
+      end
+      local shown, msg = text_of(from, p - 1), nil
+      if is_op(",") then
+        advance()
+        msg = expr()
+      end
+      expect_newline()
+      return node("assert", t, { cond = cond, msg = msg, text = shown })
     end
     if is_kw("global", t) then
       advance()

@@ -1022,6 +1022,17 @@ local function compile_ast(ast, resolve_signal, opts)
       emit("POP")
     elseif k == "pass" then
       -- nothing
+    elseif k == "assert" then
+      expr(s.cond)
+      cur_line = s.line
+      local failed = emit("JZ", 0)
+      local fine = emit("JMP", 0)
+      patch(failed, here())
+      if s.msg then expr(s.msg) else emit("PUSH", s.text) end
+      cur_line = s.line
+      emit("ASSERT")
+      emit("POP") -- (on the same line, so the program stops on this one and not on the next)
+      patch(fine, here())
     elseif k == "global" then
       if not scope then err_at(s, "'global' is only used inside a function") end
     elseif k == "del" then

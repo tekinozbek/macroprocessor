@@ -11,10 +11,11 @@ local KEYWORDS = {
   ["True"] = true, ["False"] = true, ["None"] = true,
   ["def"] = true, ["return"] = true, ["for"] = true, ["in"] = true, ["is"] = true,
   ["global"] = true, ["del"] = true, ["lambda"] = true,
+  ["assert"] = true,
   -- reserved, not supported
   ["class"] = true, ["try"] = true, ["except"] = true, ["finally"] = true,
   ["import"] = true, ["from"] = true, ["with"] = true, ["yield"] = true, ["nonlocal"] = true,
-  ["raise"] = true, ["assert"] = true, ["as"] = true, ["async"] = true, ["await"] = true,
+  ["raise"] = true, ["as"] = true, ["async"] = true, ["await"] = true,
 }
 M.KEYWORDS = KEYWORDS
 
@@ -99,7 +100,7 @@ function M.tokenize(src)
   src = src:gsub("\r\n", "\n"):gsub("\r", "\n")
   if src:sub(-1) ~= "\n" then src = src .. "\n" end
 
-  local tokens = {}
+  local tokens = { text = src } -- (the text: assert shows its condition as it is written)
   local function push(type, value, raw, line, col)
     tokens[#tokens + 1] = { type = type, value = value, raw = raw, line = line, col = col }
   end

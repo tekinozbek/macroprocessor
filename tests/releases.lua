@@ -345,11 +345,15 @@ local function run_in(e, prog)
   return table.concat(out, "\n"), table.concat(timing, "\n")
 end
 
+-- Programs of the test board and the examples that use something newer than a release, by that release.
+-- They aren't compared with it, so new things go in a file of their own.
+local NEWER = { ["v1.3.3"] = { ["tests/ingame/15_assert_display.py"] = true } }
+
 test("releases: every program the last release compiles does the same here", function()
   local old, new = engine(last_release), engine()
   local corpus = {}
   for _, p in ipairs(T.compiled) do corpus[#corpus + 1] = p end
-  for _, p in ipairs(PROGRAMS) do corpus[#corpus + 1] = { source = p[2], imports = p.imports } end
+  for _, p in ipairs(PROGRAMS) do corpus[#corpus + 1] = { source = p[2], imports = p.imports, path = p.since == "any" and p[1] } end
   local n, bad, first = 0, 0, {}
   local function differs(kind, p, a, b)
     local src = p.source
@@ -371,7 +375,11 @@ test("releases: every program the last release compiles does the same here", fun
       if ok then return prog, err end
       return nil, tostring(prog)
     end
-    local a = compile(old)
+    local a, old_err = compile(old)
+    if not a and p.path and not (NEWER[LAST] or {})[p.path] then
+      error(p.path .. " isn't compared with " .. LAST .. ", which can't compile it: " .. tostring(old_err)
+        .. ". Move what is new to another file.", 0)
+    end
     if a then
       n = n + 1
       local b, err = compile(new)

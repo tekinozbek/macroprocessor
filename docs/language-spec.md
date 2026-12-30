@@ -100,9 +100,9 @@ then `stone`, which is normal, then `stone@rare`). This is the iteration order e
 - f-strings `f"..."` / `F'...'`: `{expr}`, `{expr!r}` / `{expr!s}`, `{expr:spec}` (the spec may contain
   nested `{expr}`), `{expr=}` (shows `expr=` followed by the repr), and `{{` / `}}` for braces.
   No triple-quoted or raw strings.
-- Keywords: `if elif else while for in break continue pass def return global del lambda import
+- Keywords: `if elif else while for in break continue pass def return global del lambda assert import
   from as and or not is True False None`. These are reserved and give an error message if used:
-  `class try except finally with yield nonlocal raise assert async await`.
+  `class try except finally with yield nonlocal raise async await`.
 
 ## 3. Statements and expressions
 
@@ -112,6 +112,11 @@ These work as in Python:
   augmented `+= -= *= /= //= %= **= &= |= ^= <<= >>=`, item/slice assignment `a[i] = v`,
   `a[1:3] = [..]`, `del x`, `del a[i]`, `del d[k]` (but not `del a[1:3]`).
 - `if/elif/else`, `while`, `for x in iterable`, `break`, `continue`, `pass`. No `else` on loops.
+- `assert cond` and `assert cond, message`. Unlike in Python, a failed one isn't an error: the console
+  shows `Assertion failure: message` and the program pauses on that line, as at a `breakpoint()`
+  (6.3). Run and Step continue after it. Without a message it shows the condition as it is written.
+  The message is only evaluated when the condition is false. In the console a failed `assert` shows
+  its message and doesn't pause. `assert (cond, message)` can never fail, so it doesn't compile.
 - `def f(a, b=1): ... return v`, at the top level only, with positional and keyword arguments and
   defaults. Defaults are evaluated at each call, so `def f(x=[])` gets a fresh list every time.
   A comprehension in a default keeps its loop variables to itself. In a call of a `def`, named
@@ -588,6 +593,13 @@ kept in the save. They move with their lines as you edit, a line you delete lose
 (Undo brings it back),
 and loading other text into the editor or pasting another program onto the processor clears them. A breakpoint is checked when the program moves
 onto its line, so a loop that stays on one line (`while x < 10: x += 1`) stops there only once.
+
+When a program stops on an error or a failed `assert`, the players of its force get an alert, like a
+programmable speaker's. For an error it has the message. For an `assert` it only says that one failed,
+and the editor's status shows the message and the line, such as `line 3 of alarms` in an imported
+program. Clicking the alert shows the processor on the map. Each player can turn these alerts off with
+the Alerts for failed programs setting. A sound plays with an alert, at most once a second. The Sound
+for failed programs setting turns off only the sound. A compile error gives no alert.
 
 The Debug pane on the right of the editor shows the live input and output signals as tiles in
 their wire's colour, with the value in the corner and the name as the tooltip. While the program is paused or stopped on an error it also shows its variables
