@@ -654,12 +654,14 @@ save. It has two sections:
 
 - **Your own programs** (top, the untitled list under the +, rename, delete and share buttons).
   Only you see them, on any force.
-- **Shared library** (bottom): programs shared by every player on the same force. Teammates see and
+- **Shared library**: programs shared by every player on the same force. Teammates see and
   can change them, and other forces don't see them. The map setting "Only admins change the Shared
   library" (off by default) lets only admins save, deploy, share or delete programs there. Everyone
   can still load and import them.
+- **My blueprints** (bottom): your programs in the game's blueprint library, which you have in every save
+  (see below).
 
-Click a name in either list to load that program into the editor. It stays highlighted, and its
+Click a name in the first two lists to load that program into the editor. It stays highlighted, and its
 name shows in the "Program: name" line above the code, as "name (shared)" for a shared one, with a
 dot after the name while the editor text differs from the saved copy. The running program doesn't
 change until you press Run. Short notes (saved, loaded, deleted, ...) show to the left of Undo and
@@ -674,7 +676,9 @@ fade after a few seconds.
 - The rename button renames the highlighted program in your own list.
 - The share button moves the highlighted program from your own list to the Shared library. It
   refuses if the Shared library already has a program with that name.
-- Each section has its own delete button.
+- The copy button of the Shared library copies the highlighted program to your own list. Shift-click
+  copies all of them. The shared ones stay as they are.
+- The first two sections have their own delete button.
 
 The number at the right of each row is how many processors on your force are running that program now,
 either as their own program or because they import it, directly or through another program. It is
@@ -698,6 +702,30 @@ window instead, the editor closes and the code stays as a draft too.
 
 The same window comes up when you load another program over unsaved code. There, "Don't save" removes the
 code from the editor (Undo brings it back), and Escape goes back to the editor.
+
+To take your own programs to other saves, press the book button next to **My blueprints**. It closes the
+editor and puts a blueprint book with all of them in your hand. Drop the book into My blueprints in the
+blueprint library. The list then shows these programs in every save. "new" means that you don't have the
+program in this save. "newer" and "older" compare the blueprint with your own program: "newer" means that
+only the blueprint has changed, and "older" that only your own program has. "differs" means that both have
+changed, or that the mod can't tell.
+
+- Click a program to copy it to your own list and load it. Your own programs that it imports are copied
+  too, if you have none with these names. The copy button copies all programs. Your own program is
+  replaced at once if the blueprint is newer, and otherwise only after a second click.
+- A mod can't change My blueprints. After you change a program, press the book button again, drop the new
+  book in and delete the old one. Programs that are only in My blueprints, or newer there, go into the new
+  book too, so none is lost. If a program differs, the new book has your own, and a message in the chat
+  names it. If both books are there, the newest one of each program counts.
+- A program that you delete or rename in this save stays in My blueprints under its old name. To remove it
+  there, delete its blueprint from the book.
+- On a server, the game can take a moment to load your blueprints, and they appear in the list by themselves.
+  The book button then asks for a second click. Don't delete the old book after that: the new one can lack
+  programs.
+- The names of the book and its blueprints don't matter, and neither does where they are in My blueprints.
+  Each blueprint in the book is also a normal one: it builds a processor that runs the program.
+- Shared programs aren't in the book. Copy them to your own list first. A program that imports
+  `shared.name` still needs that program in the Shared library of the other save.
 
 Some actions ask you to repeat them. Saving a new program over a different one with the same name needs a
 second Enter. Delete turns into a red "Delete?" button, and clicking that deletes the program.

@@ -528,6 +528,9 @@ If the program is in the Shared library, write `from shared.alarms import alarm`
 library program, press **Save and deploy** to update every processor that imports it. If the new
 version changes a processor's code, its program starts again from the top.
 
+To use your programs in another save, press the book button in the Library and drop the blueprint book
+into My blueprints. The Library then lists them in every save, and a click copies one.
+
 ## 8. A full example: one assembler, many items
 
 One assembler makes many different items. The program always picks the item that is most missing.

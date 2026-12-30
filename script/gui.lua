@@ -11,6 +11,7 @@ local cost = require("script.cost")
 local text_util = require("script.text")
 local undo = require("script.undo")
 local usage = require("script.usage")
+local blueprints = require("script.blueprints")
 local M = {}
 
 local FRAME = "macroprocessor_editor"
@@ -51,14 +52,15 @@ function M.get_frame(player)
 end
 
 -- The window that asks about unsaved code before the editor closes (after = "close") or starts an
--- empty program (after = "new") or loads another (after = "load"). While it is there, the editor's buttons do nothing.
+-- empty program (after = "new"), loads another (after = "load"), copies one from My blueprints and loads it
+-- (after = "copy") or puts the book in the player's hand (after = "book"). While it is there, the editor's buttons do nothing.
 local function save_frame(player)
   local f = player.gui.screen[SAVE_FRAME]
   if f and f.valid then return f end
 end
 
--- What the open question is about: "close", "new" or "load", or nil when there is none. For "load"
--- also the library program to load: name, shared.
+-- What the open question is about (see above), or nil when there is none. For "load" and "copy"
+-- also the program to load: name, shared.
 function M.question(player)
   local f = save_frame(player)
   if not f then return nil end
@@ -74,7 +76,7 @@ function M.close_question(player)
 end
 
 -- name: the program that Save writes to. nil: it asks for a name in the player's own list.
--- load_name, load_shared: the program to load (after = "load").
+-- load_name, load_shared: the program to load (after = "load" or "copy").
 function M.ask_save(player, after, name, load_name, load_shared)
   M.close_question(player)
   local f = player.gui.screen.add({ type = "frame", name = SAVE_FRAME, direction = "vertical",
@@ -95,7 +97,7 @@ function M.ask_save(player, after, name, load_name, load_shared)
     field.style.width = 400
     field.style.top_margin = 12
   end
-  local note = label({ after == "close" and "macroprocessor.ask-close-note" or "macroprocessor.ask-new-note" })
+  local note = label({ (after == "close" or after == "book") and "macroprocessor.ask-close-note" or "macroprocessor.ask-new-note" })
   note.style.top_margin = name and 20 or 12 -- (20: an empty line)
   local problem = label("", "mp_ask_problem")
   problem.style.top_margin = 12
@@ -159,6 +161,7 @@ function M.close(player)
   storage.open_guis[player.index] = nil
   if storage.editor_prev then storage.editor_prev[player.index] = nil end
   if storage.editor_shown then storage.editor_shown[player.index] = nil end
+  if storage.blueprint_programs then storage.blueprint_programs[player.index] = nil end
   if storage.editor_undo then storage.editor_undo[player.index] = nil end
   if storage.console_follow then storage.console_follow[player.index] = nil end
   if storage.pending_editor_scroll then storage.pending_editor_scroll[player.index] = nil end
@@ -1023,8 +1026,12 @@ end
 --   [ name field, shown for Save (a new program) / Rename ]
 --   list of the player's own programs; click one to load it. Right-aligned in each row: how many
 --   processors run it (script/usage.lua)
---   Shared library                           [delete]
+--   Shared library                    [copy] [delete]
 --   list of the force's shared programs, the same
+--   My blueprints                       [book] [copy]
+--   list of the programs in the player's blueprint library (script/blueprints.lua), hidden while there
+--   are none; click one to copy it. Right-aligned: what My programs has of it (new, same,
+--   newer, older, differs)
 --
 -- Save and Save and deploy are in the Program header, with the message line.
 -- The loaded program is highlighted in one of the two lists.
@@ -1033,7 +1040,8 @@ end
 -- last, current_shared = true if it is in the Shared library }, mp_lib_name.tags = { mode =
 -- "new" | "rename", armed = name to overwrite, deploy = Save and deploy asked
 -- for the name }, mp_lib_delete.tags and mp_lib_shared_delete.tags = { armed =
--- name }.
+-- name }, mp_lib_shared_copy.tags and mp_book_list.tags = { armed = what a second click replaces,
+-- or "[book]" for a book without the blueprints that aren't there yet }. mp_book_list.tags.rows = what it shows.
 ---------------------------------------------------------------------------
 
 local SIDEBAR_WIDTH = 200
@@ -1041,7 +1049,7 @@ local SIDEBAR_WIDTH = 200
 -- Small icon button in the style of the window's close button. If the sprite
 -- can't be used for any reason, falls back to a short text button instead of
 -- breaking the editor.
-local FALLBACK = { add = "+", rename = "Ren", delete = "Del", share = "Shr", follow = "End", clear = "Clr" }
+local FALLBACK = { add = "+", rename = "Ren", delete = "Del", share = "Shr", follow = "End", clear = "Clr", copy = "Cpy", book = "Book" }
 function icon_button(parent, name, kind, action, tooltip)
   -- (LuaGuiElement methods are bound: parent.add takes only the spec, so wrap it in a closure)
   local ok, b = pcall(function()
@@ -1094,7 +1102,7 @@ local function lib_list(side, name, tooltip)
   list.style.top_margin = 4
   list.style.horizontally_stretchable = true
   list.style.vertically_stretchable = true
-  list.style.minimal_height = 140
+  list.style.minimal_height = 100
   return list
 end
 
@@ -1121,8 +1129,15 @@ function M.build_sidebar(body, player)
 
   local shead = section_head(side, { "macroprocessor.shared-heading" }, { "macroprocessor.shared-tooltip" })
   shead.style.top_margin = 8
+  icon_button(shead, "mp_lib_shared_copy", "copy", "lib_copy_shared", { "macroprocessor.lib-copy-shared-tooltip" })
   delete_buttons(shead, "mp_lib_shared_delete", "lib_delete_shared", { "macroprocessor.lib-shared-delete-tooltip" })
   lib_list(side, "mp_lib_shared_list")
+
+  local bhead = section_head(side, { "macroprocessor.book-heading" }, { "macroprocessor.book-tooltip" })
+  bhead.style.top_margin = 8
+  icon_button(bhead, "mp_book_save", "book", "book_save", { "macroprocessor.book-save-tooltip" })
+  icon_button(bhead, "mp_book_copy", "copy", "book_copy_all", { "macroprocessor.book-copy-all-tooltip" })
+  lib_list(side, "mp_book_list")
 end
 
 local function el(player, name)
@@ -1146,14 +1161,29 @@ local function delete_button(shared) return shared and "mp_lib_shared_delete" or
 
 -- Forget pending second clicks (any other action cancels them).
 function M.disarm_library(player)
-  local name = el(player, "mp_lib_name")
   for _, b in ipairs({ "mp_lib_delete", "mp_lib_shared_delete" }) do
     local del, sure = el(player, b), el(player, b .. "_sure")
     if del then set_tag(del, "armed", nil); del.visible = true end
     if sure then sure.visible = false end
   end
-  if name then set_tag(name, "armed", nil) end
+  for _, n in ipairs({ "mp_lib_name", "mp_lib_shared_copy", "mp_book_list" }) do
+    local e = el(player, n)
+    if e then set_tag(e, "armed", nil) end
+  end
   M.clear_note(player, true)
+end
+
+-- Copying over a different program of the player needs a second click. what: a name, or "*" for all.
+-- shared: from the Shared library, else from My blueprints.
+local function copy_tags(player, shared) return el(player, shared and "mp_lib_shared_copy" or "mp_book_list") end
+function M.copy_armed(player, shared)
+  local e = copy_tags(player, shared)
+  return e and e.tags.armed
+end
+function M.arm_copy(player, shared, what)
+  M.disarm_library(player)
+  local e = copy_tags(player, shared)
+  if e then set_tag(e, "armed", what) end
 end
 
 -- Notes in the Program header. A plain note fades out after NOTE_TICKS; a
@@ -1249,6 +1279,38 @@ function M.refresh_counts(player)
   end
 end
 
+-- The programs in My blueprints, and what the player's own list has of each: { its word, tooltip }.
+local STATE_TEXT = {
+  new = { "macroprocessor.book-state-new", "macroprocessor.book-row-tooltip-new" },
+  same = { "macroprocessor.book-state-same", "macroprocessor.book-row-tooltip-same" },
+  newer = { "macroprocessor.book-state-newer", "macroprocessor.book-row-tooltip-newer" },
+  older = { "macroprocessor.book-state-older", "macroprocessor.book-row-tooltip-older" },
+  differs = { "macroprocessor.book-state-differs", "macroprocessor.book-row-tooltip-differs" },
+}
+function M.refresh_blueprints(player)
+  local list, copy = el(player, "mp_book_list"), el(player, "mp_book_copy")
+  if not (list and copy) then return end
+  local names, rows = blueprints.names(player), {}
+  for i, name in ipairs(names) do rows[i] = name .. "=" .. blueprints.state(player, name) end
+  local shown = table.concat(rows, "\n")
+  if list.tags.rows == shown then return end -- (new rows would lose a click and the scroll position)
+  set_tag(list, "rows", shown)
+  list.clear()
+  list.visible, copy.visible = names[1] ~= nil, names[1] ~= nil
+  for _, name in ipairs(names) do
+    local text = STATE_TEXT[blueprints.state(player, name)]
+    local row = list.add({ type = "flow", direction = "horizontal" })
+    row.style.horizontal_spacing = 0
+    row.style.horizontally_stretchable = true
+    local b = row.add({ type = "button", caption = name, style = "macroprocessor_library_item",
+      tooltip = { text[2], name }, tags = { mp_action = "book_copy", name = name } })
+    b.style.right_padding = 64 -- (a long name is cut short before the state)
+    local l = row.add({ type = "label", style = "macroprocessor_library_state", ignored_by_interaction = true,
+      caption = { text[1] } })
+    l.style.font_color = COUNT_COLOR
+  end
+end
+
 function M.set_library_current(player, name, shared)
   local list, slist = el(player, "mp_lib_list"), el(player, "mp_lib_shared_list")
   if not (list and slist) then return end
@@ -1284,7 +1346,7 @@ function M.refresh_title(player)
   end
 end
 
--- Refill both lists (after the player, or anyone on the force for the shared
+-- Refill the lists (after the player, or anyone on the force for the shared
 -- one, changed them).
 function M.refresh_library(player)
   local list, slist = el(player, "mp_lib_list"), el(player, "mp_lib_shared_list")
@@ -1292,6 +1354,7 @@ function M.refresh_library(player)
   fill_list(list, library.names(library.private(player.index)), false)
   fill_list(slist, library.names(library.shared(player.force.index)), true)
   M.refresh_counts(player)
+  M.refresh_blueprints(player)
   local current, shared = M.library_current(player)
   if current and not library.get(shelf_of(player, shared), current) then current = nil end
   M.set_library_current(player, current, shared)

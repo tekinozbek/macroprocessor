@@ -46,6 +46,8 @@ while True:
   load it into any processor. The top list is your own programs, and the Shared library is shared by
   your force. Both are saved with the map. Each row shows how many processors are running the
   program now, also as an import. The editor asks before it closes or loads over unsaved code.
+- The Library can put your own programs in a blueprint book. Drop it into My blueprints, and you can copy
+  the programs into any other save.
 - `import hysteresis`, `import shared.hysteresis` or `from hysteresis import setup` uses another
   library program as a module. Save and deploy updates every processor that imports it.
 - Run, Pause, Stop and Reset work like a media player, from the editor's buttons or from the
@@ -124,7 +126,7 @@ blender/      the 3D model and its render scripts (see blender/README.md)
 docs/         language spec, tutorial
 script/       lexer, parser, compiler, VM (pure Lua), builtins, values, 32-bit ints, text, step costs,
               signal names, the program Library and how many run each program, display() texts, editor GUI,
-              help text
+              programs in My blueprints, help text
 tests/        the tests: lua tests/run.lua (Lua 5.2+, needs git with the version tags)
 tests/ingame/ the in-game test board: a blueprint of test programs to run in a real game
 ```

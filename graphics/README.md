@@ -16,7 +16,8 @@ points that `../prototypes/graphics.lua` reads:
 
 - `icons/signal-{run,stop,pause,reset}.png`: the control signal icons (64px plus mipmaps). They
   show a white ▶ ■ ❚❚ ↻ on a PCB-green tile shaped like the vanilla letter and symbol signals.
-- `icons/tool-{add,rename,delete,share}.png`: 32x32 light glyphs (+, pencil, trash can, share arrow)
+- `icons/tool-{add,rename,delete,share,copy,book}.png`: 32x32 light glyphs (+, pencil, trash can, share
+  arrow, two sheets, book)
   for the small buttons in the editor's Library sidebar, and `icons/tool-{follow,clear}.png` (arrow
   to a bar, struck-out lines) for the console's follow and clear buttons.
 - `icons/media-{run,pause,stop,reset,step}.png`: 32x32 light glyphs for the editor's Run, Pause,

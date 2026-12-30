@@ -5,7 +5,7 @@ data:extend({
 
 -- Icons for the Library and console buttons, and for Run / Pause / Stop / Reset
 -- (graphics/generate.py)
-for _, kind in ipairs({ "add", "rename", "delete", "share", "follow", "clear", "undo", "redo" }) do
+for _, kind in ipairs({ "add", "rename", "delete", "share", "follow", "clear", "undo", "redo", "copy", "book" }) do
   data:extend({ {
     type = "sprite", name = "macroprocessor-tool-" .. kind,
     filename = "__macroprocessor__/graphics/icons/tool-" .. kind .. ".png",
@@ -140,6 +140,13 @@ styles.macroprocessor_library_count = {
   right_margin = 8,
   horizontal_align = "right",
   vertical_align = "center",
+}
+-- The same for a word (the My blueprints list).
+styles.macroprocessor_library_state = {
+  type = "label_style",
+  parent = "macroprocessor_library_count",
+  width = 60,
+  left_margin = -68,
 }
 
 -- The status line's detail: an error message, which can quote the program's text, so

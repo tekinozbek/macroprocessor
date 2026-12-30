@@ -4,7 +4,8 @@
 -- Two kinds of library ("shelves"):
 --   storage.library[force_index]          the force's Shared library: everyone on the force
 --   storage.private_library[player_index] a player's own programs (My programs)
---     = { [name] = { source = string, by = string, tick = int } }
+--     = { [name] = { source = string, by = string, tick = int, history = string|nil } }
+-- history: its texts that were in a blueprint book (script/blueprints.lua).
 --
 -- A shelf is { shared = true, index = force_index } or { index = player_index }
 -- (M.shared / M.private). Before private libraries existed, the force library
@@ -48,18 +49,20 @@ function M.clean_name(name)
   return name
 end
 
--- Sorted names (case-insensitive, then exact, so the order is stable).
-function M.names(shelf)
-  local l = lib(shelf)
-  local out = {}
-  if not l then return out end
-  for name in pairs(l) do out[#out + 1] = name end
-  table.sort(out, function(a, b)
+-- Sorts names (case-insensitive, then exact, so the order is stable) and returns them.
+function M.sort(names)
+  table.sort(names, function(a, b)
     local la, lb = a:lower(), b:lower()
     if la ~= lb then return la < lb end
     return a < b
   end)
-  return out
+  return names
+end
+
+function M.names(shelf)
+  local out = {}
+  for name in pairs(lib(shelf) or {}) do out[#out + 1] = name end
+  return M.sort(out)
 end
 
 function M.get(shelf, name)
@@ -84,7 +87,7 @@ function M.save(shelf, name, source, by, tick)
   if not l[clean] and count(l) >= M.MAX_PROGRAMS then
     return nil, { "macroprocessor.lib-err-full", M.MAX_PROGRAMS }
   end
-  l[clean] = { source = source or "", by = by, tick = tick }
+  l[clean] = { source = source or "", by = by, tick = tick, history = l[clean] and l[clean].history }
   return true
 end
 

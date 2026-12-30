@@ -6,7 +6,7 @@ instead (blender/compose.py --install, see blender/README.md).
 
 Outputs:
   icons/signal-{run,stop,pause,reset}.png  control signal icons (120x64 with mipmaps)
-  icons/tool-{add,rename,delete,share}.png  32x32 light glyphs for the editor's Library buttons
+  icons/tool-{add,rename,delete,share,copy,book}.png  32x32 light glyphs for the editor's Library buttons
   icons/tool-{follow,clear}.png      32x32 light glyphs for the console's buttons
   icons/tool-{undo,redo}.png         32x32 light glyphs for the editor's Undo and Redo buttons
   icons/media-{run,pause,stop,reset}.png  32x32 light glyphs for the Run / Pause / Stop / Reset
@@ -86,7 +86,8 @@ def signal_icon(kind):
 def tool_icon(kind):
     """32x32 light glyph for the editor's small library buttons (frame_action_button style, like
     the window's close button): add (+), rename (pencil), delete (trash can), share (an arrow down
-    into a tray: the program moves down to the Shared library). Drawn 4x and downsampled."""
+    into a tray: the program moves down to the Shared library), copy (two sheets), book (a closed
+    blueprint book with a ribbon). Drawn 4x and downsampled."""
     S = 4
     n = 32 * S
     img = Image.new("RGBA", (n, n), (0, 0, 0, 0))
@@ -117,6 +118,18 @@ def tool_icon(kind):
         d.rectangle([4 * S, 18 * S, 7 * S - 1, 28 * S - 1], fill=ink)                  # tray: left
         d.rectangle([25 * S, 18 * S, 28 * S - 1, 28 * S - 1], fill=ink)                # right
         d.rectangle([4 * S, 25 * S, 28 * S - 1, 28 * S - 1], fill=ink)                 # bottom
+    elif kind == "copy":
+        # two sheets, the front one with a clear edge around it
+        d.rectangle([5 * S, 4 * S, 19 * S - 1, 22 * S - 1], fill=ink)                  # back
+        d.rectangle([7 * S + S // 2, 6 * S + S // 2, 16 * S + S // 2, 19 * S + S // 2], fill=(0, 0, 0, 0))
+        d.rectangle([11 * S, 8 * S, 29 * S - 1, 30 * S - 1], fill=(0, 0, 0, 0))
+        d.rectangle([13 * S, 10 * S, 27 * S - 1, 28 * S - 1], fill=ink)                # front
+    elif kind == "book":
+        d.rectangle([6 * S, 4 * S, 26 * S - 1, 28 * S - 1], fill=ink)                  # cover
+        d.rectangle([9 * S, 4 * S, 10 * S + S // 2, 23 * S], fill=(0, 0, 0, 0))        # spine
+        d.rectangle([8 * S, 23 * S, 26 * S - 1, 25 * S - 1], fill=(0, 0, 0, 0))        # pages
+        d.polygon([(17 * S, 4 * S), (22 * S, 4 * S), (22 * S, 15 * S), (19 * S + S // 2, 12 * S), (17 * S, 15 * S)],
+                  fill=(0, 0, 0, 0))                                                   # ribbon
     elif kind == "follow":
         # arrow down onto a bar: the console follows the newest line
         d.rectangle([14 * S, 4 * S, 18 * S - 1, 17 * S], fill=ink)                     # shaft
@@ -193,7 +206,7 @@ def main():
         signal_icon(kind).save(os.path.join(HERE, "icons", "signal-" + kind + ".png"), optimize=True)
     for kind in ("run", "pause", "stop", "reset", "step"):
         media_icon(kind).save(os.path.join(HERE, "icons", "media-" + kind + ".png"), optimize=True)
-    for kind in ("add", "rename", "delete", "share", "follow", "clear", "undo", "redo"):
+    for kind in ("add", "rename", "delete", "share", "follow", "clear", "undo", "redo", "copy", "book"):
         tool_icon(kind).save(os.path.join(HERE, "icons", "tool-" + kind + ".png"), optimize=True)
     save_thumbnail()
 

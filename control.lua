@@ -36,6 +36,7 @@ local library = require("script.library")
 local cost = require("script.cost")
 local usage = require("script.usage")
 local display = require("script.display")
+local blueprints = require("script.blueprints")
 local cut = require("script.text").cut
 
 local MAIN = "macroprocessor"
@@ -755,7 +756,7 @@ local function on_player_removed(event)
     if proc.import_owner == i then proc.import_owner = nil end
     if proc.lib_private and proc.lib_owner == i then proc.lib_name, proc.lib_private, proc.lib_owner = nil, nil, nil end
   end
-  for _, key in ipairs({ "editor_prev", "editor_shown", "editor_typed", "editor_undo", "console_follow", "pending_scroll",
+  for _, key in ipairs({ "editor_prev", "editor_shown", "editor_typed", "editor_undo", "blueprint_programs", "console_follow", "pending_scroll",
       "pending_scroll_again", "pending_editor_scroll" }) do
     if storage[key] then storage[key][i] = nil end
   end
@@ -1156,7 +1157,13 @@ local function on_tick(event)
         if proc.entity.valid then read_power(proc, proc.entity) end
         -- a GUI problem must not stop the game: log it and carry on
         local ok, e = pcall(gui.refresh, player, proc)
-        if ok and recount then ok, e = pcall(gui.refresh_counts, player) end
+        if ok and recount then
+          ok, e = pcall(gui.refresh_counts, player)
+          if blueprints.get(player).waiting and blueprints.arrived(player) then
+            blueprints.read(player)
+            gui.refresh_blueprints(player)
+          end
+        end
         if not ok then log("macroprocessor: editor refresh failed: " .. tostring(e)) end
       end
     end
@@ -1182,6 +1189,8 @@ local function on_gui_opened(event)
   local proc = storage.processors[entity.unit_number] or register(entity)
   read_power(proc, entity)
   gui.open(player, entity.unit_number, proc)
+  blueprints.read(player)
+  gui.refresh_blueprints(player)
   note_shown(player)
   if proc.lib_name then show_link(player, proc) end
 end
@@ -1642,6 +1651,154 @@ local function request_close(player)
   close_editor(player)
 end
 
+-- Copies programs to the player's own list. find(name) returns { source, imports|nil } or nil. A different
+-- program of the player with the same name is replaced only by a second click (armed), unless the one in
+-- My blueprints is known to be newer. what: see gui.arm_copy. Returns how many were copied and how many differ and weren't, or nil after an error.
+local function copy_programs(player, names, find, shared, what)
+  local shelf = library.private(player.index)
+  local armed = gui.copy_armed(player, shared) == what
+  local open, open_shared = gui.library_current(player)
+  local copied, differ, imported, err = 0, 0, 0, nil
+  local function copy(name, from)
+    local ok, e = library.save(shelf, name, from.source, player.name, game.tick)
+    if ok then blueprints.remember(library.get(shelf, name), from) else err = e end
+    return ok
+  end
+  -- (for one program the player was asked about unsaved code, but not for all of them)
+  local function outdated(name, own)
+    return not shared and blueprints.state(player, name) == "newer"
+      and not (what == "*" and open == name and not open_shared and gui.source_text(player) ~= own.source)
+  end
+  for _, name in ipairs(names) do
+    local from, own = find(name), library.get(shelf, name)
+    if from and own and own.source ~= from.source and not armed and not outdated(name, own) then
+      differ = differ + 1
+      from = nil -- (its imports aren't copied either)
+    elseif from and not (own and own.source == from.source) then
+      local shown = own and open == name and not open_shared and gui.source_text(player) == own.source
+      if not copy(name, from) then break end
+      copied = copied + 1
+      if shown then show_text(player, from.source) end -- (it is open without changes: show the new text)
+    end
+    -- the player's own programs that it imports, where there are none of that name
+    local imports = {}
+    for n in pairs(from and from.imports or {}) do imports[#imports + 1] = n end
+    for _, n in ipairs(library.sort(imports)) do
+      if library.clean_name(n) == n and not shared_name(n) and not library.get(shelf, n) then
+        local import = find(n) or { source = from.imports[n] }
+        if type(import.source) == "string" and copy(n, import) then imported = imported + 1 end
+      end
+    end
+    if err then break end
+  end
+  refresh_libraries(shelf)
+  if err then
+    gui.library_message(player, err)
+    return nil
+  end
+  if differ > 0 then gui.arm_copy(player, shared, what) end
+  return copied + imported, differ, imported
+end
+
+local function copied_note(player, copied, differ)
+  if differ > 0 then
+    return gui.library_message(player, { "macroprocessor.copy-differ", copied, differ }, true)
+  end
+  gui.library_message(player, { copied > 0 and "macroprocessor.copy-done" or "macroprocessor.copy-none", copied })
+end
+
+-- The copy button of the Shared library: the highlighted program, or all of them with Shift.
+local function copy_shared(player, all)
+  local from = library.shared(player.force.index)
+  local name, is_shared = gui.library_current(player)
+  if not all and not (name and is_shared and library.get(from, name)) then
+    return gui.library_message(player, { "macroprocessor.lib-pick-shared" })
+  end
+  local copied, differ = copy_programs(player, all and library.names(from) or { name },
+    function(n) return library.get(from, n) end, true, all and "*" or name)
+  if not copied then return end
+  if all then return copied_note(player, copied, differ) end
+  if differ > 0 then return gui.library_message(player, { "macroprocessor.copy-replace", name }, true) end
+  gui.library_message(player, { copied > 0 and "macroprocessor.copy-one" or "macroprocessor.copy-same", name })
+end
+
+-- A program of My blueprints: a copy in My programs, which is then loaded.
+local function copy_and_load(player, proc, name)
+  local programs = blueprints.get(player).programs
+  local older = blueprints.state(player, name) == "older"
+  local copied, differ, imported = copy_programs(player, { name }, function(n) return programs[n] end, false, name)
+  if not copied then return end
+  if differ > 0 then
+    return gui.library_message(player, { older and "macroprocessor.copy-replace-newer" or "macroprocessor.copy-replace", name }, true)
+  end
+  load_program(player, proc, name, false)
+  if imported > 0 then
+    gui.library_message(player, { "macroprocessor.copy-imports", name, imported })
+  elseif copied > 0 then
+    gui.library_message(player, { "macroprocessor.copy-one", name })
+  end
+end
+
+local function book_copy(player, proc, name)
+  local program = blueprints.get(player).programs[name]
+  if not program then return end
+  -- (a program that needs a second click is asked about first, and then unsaved code)
+  local state = blueprints.state(player, name)
+  local sure = state ~= "differs" and state ~= "older" or gui.copy_armed(player, false) == name
+  if sure and program.source ~= gui.source_text(player) and is_unsaved(player, proc, "load") then
+    return ask_save(player, "copy", name)
+  end
+  copy_and_load(player, proc, name)
+end
+
+local function book_copy_all(player)
+  local programs = blueprints.get(player).programs
+  local copied, differ = copy_programs(player, blueprints.names(player), function(n) return programs[n] end, false, "*")
+  if copied then copied_note(player, copied, differ) end
+end
+
+-- Closes the editor and puts the book in the player's hand.
+local BOOK = "[book]" -- (no program can have this name)
+local function give_book(player, sure)
+  local waiting = blueprints.read(player).waiting
+  if waiting and not sure then
+    gui.refresh_blueprints(player)
+    gui.arm_copy(player, false, BOOK)
+    return gui.library_message(player, { "macroprocessor.book-waiting" }, true)
+  end
+  if not player.clear_cursor() then
+    return gui.library_message(player, { "macroprocessor.book-hand-full" })
+  end
+  local modules = from_library(player.force.index, player.index)
+  local ok, again, differ = pcall(blueprints.give_book, player, "Macroprocessor programs", function(source)
+    local prog = compile(source, { modules = modules })
+    return prog and next(prog.imports or {}) and prog.imports or nil
+  end)
+  if not ok then
+    log("macroprocessor: can't make the blueprint book: " .. tostring(again))
+    pcall(function() player.cursor_stack.clear() end)
+    return gui.library_message(player, { "macroprocessor.book-failed" })
+  end
+  close_editor(player)
+  -- (never "delete the old book" when it may have programs that this one doesn't)
+  player.print({ waiting and "macroprocessor.book-given-waiting" or again and "macroprocessor.book-given-again"
+    or "macroprocessor.book-given" })
+  if differ[1] then
+    local names = table.concat(differ, ", ", 1, math.min(#differ, 10)) .. (differ[11] and ", ..." or "")
+    player.print({ "macroprocessor.book-given-differ", names })
+  end
+end
+
+local function book_save(player, proc)
+  local sure = gui.copy_armed(player, false) == BOOK
+  gui.disarm_library(player)
+  if gui.typed(player) and is_unsaved(player, proc, "close") then return ask_save(player, "book") end
+  if not library.names(library.private(player.index))[1] then
+    return gui.library_message(player, { "macroprocessor.book-no-programs" })
+  end
+  give_book(player, sure)
+end
+
 -- Goes on with what the question was about.
 local function after_question(player)
   local after, name, shared = gui.question(player)
@@ -1651,7 +1808,14 @@ local function after_question(player)
   local proc = unit and storage.processors[unit]
   if not proc then return end
   if after == "new" then return start_empty(player, proc) end
-  load_program(player, proc, name, shared)
+  if after == "book" then
+    gui.back_to_editor(player)
+    if not library.names(library.private(player.index))[1] then
+      return gui.library_message(player, { "macroprocessor.book-no-programs" })
+    end
+    return give_book(player)
+  end
+  if after == "copy" then copy_and_load(player, proc, name) else load_program(player, proc, name, shared) end
   gui.back_to_editor(player)
 end
 
@@ -1741,6 +1905,10 @@ local function on_gui_click(event)
   if action == "lib_delete" then return lib_delete(player, false) end
   if action == "lib_delete_shared" then return lib_delete(player, true) end
   if action == "lib_share" then return lib_share(player) end
+  if action == "lib_copy_shared" then return copy_shared(player, event.shift) end
+  if action == "book_copy" then return book_copy(player, proc, el.tags.name) end
+  if action == "book_copy_all" then return book_copy_all(player) end
+  if action == "book_save" then return book_save(player, proc) end
   if action == "lib_rename" then return lib_rename(player) end
   if action == "lib_new" then return lib_new(player, proc) end
   gui.disarm_library(player)

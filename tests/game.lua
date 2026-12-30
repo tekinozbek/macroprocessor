@@ -1727,6 +1727,452 @@ test("library: the loaded program is the highlighted row", function()
   eq(tostring(on(false)) .. tostring(on(true)), "truefalse")
 end)
 
+-- My blueprints: programs in other saves -----------------------------------------------------------------------
+
+-- the rows of the My blueprints list: "name=state ...", and one row's button
+local function book_rows(w, player)
+  local list = w.element(player, "mp_book_list")
+  local out = {}
+  for i, row in ipairs(list.children) do
+    out[i] = row.children[1].caption .. "=" .. row.children[2].caption[1]:match("%-(%a+)$")
+  end
+  eq(list.visible, out[1] ~= nil, "hidden while it is empty")
+  return table.concat(out, " ")
+end
+local function pick_book(w, player, name)
+  for _, row in ipairs(w.element(player, "mp_book_list").children) do
+    if row.children[1].caption == name then
+      return w.raise("on_gui_click", { player_index = player.index, element = row.children[1], shift = false })
+    end
+  end
+  error("not in My blueprints: " .. name, 2)
+end
+local function own(w, name)
+  local p = w.library.get(w.library.private(1), name)
+  return p and p.source
+end
+-- A game whose player 1 has these programs, and the record of the book they get
+local function make_book(programs, records)
+  local w, _, player = editor("")
+  for name, source in pairs(programs) do w.library.save(w.library.private(1), name, source, "P1", 0) end
+  player.blueprints = records or {}
+  w.press(player, "book_save")
+  return World.record(player.cursor_stack), w, player
+end
+
+test("blueprints: the button gives a book with a blueprint for each of the player's own programs", function()
+  local w, p, player = editor(LOOP)
+  local lib = w.library
+  w.press(player, "book_save")
+  eq(w.note(player), "book-no-programs")
+  lib.save(lib.private(1), "b", "import a\nfrom shared.s import V\nx = a.A + V\nwait(1000)\n", "P1", 0)
+  lib.save(lib.private(1), "a", "A = 1\n", "P1", 0)
+  lib.save(lib.private(1), "broken", "x = = 1\n", "P1", 0)
+  lib.save(lib.private(2), "not mine", "x = 2\n", "P2", 0)
+  lib.save(lib.shared(1), "s", "V = 2\n", "P1", 0)
+  player.hand_full = true
+  w.press(player, "book_save")
+  eq(w.note(player), "book-hand-full")
+  player.hand_full = false
+  w.press(player, "book_save")
+  eq(w.element(player, "mp_code"), nil, "the editor closes")
+  eq(player.cursor_stack_temporary, true)
+  eq(player.printed[1][1], "macroprocessor.book-given")
+  local book = World.record(player.cursor_stack)
+  eq(book.type .. ": " .. book.label, "blueprint-book: Macroprocessor programs")
+  local names = {}
+  for i, r in ipairs(book.contents) do names[i] = r.label end
+  eq(table.concat(names, " "), "a b broken")
+  -- each one is a working blueprint too, also in a game without the imports
+  local tags = { macroprocessor_source = book.contents[2].get_blueprint_entity_tag(1, "macroprocessor_source"),
+    macroprocessor_imports = book.contents[2].get_blueprint_entity_tag(1, "macroprocessor_imports") }
+  local other = World.new()
+  local q = other.build({ player = 1, tags = tags })
+  other.tick(1)
+  eq(q.vm.status, "waiting")
+  eq(var(q, "x"), 3)
+  eq(p.source, LOOP, "the processor keeps its program")
+end)
+
+test("blueprints: another save lists the programs, and a click copies and loads one", function()
+  local book = make_book({ a = "A = 1\n", b = "import a\nx = a.A\n", c = "import b\n", d = "D = 1\n" })
+  local w, p, player = editor(LOOP)
+  eq(book_rows(w, player), "")
+  eq(w.element(player, "mp_book_copy").visible, false)
+  player.blueprints = { book }
+  w.open(player, p.entity)
+  eq(book_rows(w, player), "a=new b=new c=new d=new")
+  pick_book(w, player, "c") -- with what it imports, directly or not
+  eq(w.note(player), "copy-imports")
+  eq(own(w, "c") .. own(w, "b") .. own(w, "a"), "import b\nimport a\nx = a.A\nA = 1\n")
+  eq(own(w, "d"), nil)
+  eq(w.element(player, "mp_code").text .. p.lib_name, "import b\nc")
+  eq(p.source, LOOP, "it runs only after Run")
+  eq(book_rows(w, player), "a=same b=same c=same d=new")
+  pick_book(w, player, "a")
+  eq(w.note(player), "lib-loaded")
+  eq(p.lib_name, "a")
+  -- a different one of the player's own needs a second click
+  w.type(player, "A = 5\n")
+  w.press(player, "lib_save")
+  eq(book_rows(w, player), "a=older b=same c=same d=new")
+  pick_book(w, player, "a")
+  eq(w.note(player), "copy-replace-newer")
+  eq(own(w, "a"), "A = 5\n")
+  pick_book(w, player, "d") -- (anything else cancels)
+  pick_book(w, player, "a")
+  eq(own(w, "a"), "A = 5\n")
+  pick_book(w, player, "a")
+  eq(own(w, "a"), "A = 1\n")
+  eq(w.element(player, "mp_code").text, "A = 1\n")
+  -- an import that the player already has isn't replaced
+  w.type(player, "A = 7\n")
+  w.press(player, "lib_save")
+  w.library.delete(w.library.private(1), "b")
+  pick_book(w, player, "b")
+  eq(own(w, "b") .. own(w, "a"), "import a\nx = a.A\nA = 7\n")
+end)
+
+test("blueprints: unsaved code is asked about, and is never lost by Save", function()
+  local book = make_book({ a = "A = 1\n" })
+  local w, p, player = editor(LOOP)
+  player.blueprints = { book }
+  w.open(player, p.entity)
+  w.type(player, "mine = 1\n")
+  pick_book(w, player, "a")
+  eq(w.asks(player), "ask-save-as")
+  w.press(player, "ask_cancel")
+  eq(w.element(player, "mp_code").text, "mine = 1\n")
+  eq(own(w, "a"), nil)
+  pick_book(w, player, "a")
+  w.press(player, "ask_discard")
+  eq(own(w, "a") .. w.element(player, "mp_code").text, "A = 1\nA = 1\n")
+  -- the open program is the one that is clicked: what Save just wrote isn't replaced
+  w.type(player, "A = 9\n")
+  pick_book(w, player, "a")
+  eq(w.asks(player), "ask-save")
+  w.press(player, "ask_save")
+  eq(own(w, "a") .. w.element(player, "mp_code").text, "A = 9\nA = 9\n")
+  eq(w.note(player), "copy-replace-newer")
+  pick_book(w, player, "a")
+  eq(own(w, "a"), "A = 1\n")
+  -- the book button asks too: a new program goes into the book
+  w.press(player, "lib_new")
+  w.type(player, "n = 1\n")
+  w.press(player, "book_save")
+  eq(w.asks(player), "ask-save-as")
+  w.escape(player)
+  eq(w.element(player, "mp_code").text, "n = 1\n", "Escape goes back")
+  eq(player.cursor_stack.valid_for_read, false)
+  w.press(player, "book_save")
+  w.enter(player, "mp_ask_name", "new one")
+  eq(w.element(player, "mp_code"), nil)
+  eq(#World.record(player.cursor_stack).contents, 2)
+  eq(player.printed[1][1], "macroprocessor.book-given-again", "there is an old book to delete")
+end)
+
+test("blueprints: Copy all, and a second click for the ones that differ", function()
+  local book = make_book({ a = "A = 1\n", b = "B = 1\n", c = "C = 1\n" })
+  local w, p, player = editor(LOOP)
+  w.library.save(w.library.private(1), "b", "B = 2\n", "P1", 0)
+  player.blueprints = { book }
+  w.open(player, p.entity)
+  w.pick(player, "b")
+  w.press(player, "book_copy_all")
+  eq(w.note(player), "copy-differ")
+  eq(own(w, "a") .. own(w, "b") .. own(w, "c"), "A = 1\nB = 2\nC = 1\n")
+  w.press(player, "book_copy_all")
+  eq(w.note(player), "copy-done")
+  eq(own(w, "b") .. w.element(player, "mp_code").text, "B = 1\nB = 1\n", "the open one shows the new text")
+  w.press(player, "book_copy_all")
+  eq(w.note(player), "copy-none")
+  -- no room
+  local lib = w.library
+  for i = 1, lib.MAX_PROGRAMS do lib.save(lib.private(1), "p" .. i, "", "P1", 0) end
+  lib.delete(lib.private(1), "a")
+  lib.save(lib.private(1), "last", "", "P1", 0)
+  w.press(player, "book_copy_all")
+  eq(w.note(player), "lib-err-full")
+end)
+
+test("blueprints: the newest book counts, names and places don't, and other blueprints do no harm", function()
+  local old = make_book({ a = "A = 1\n", gone = "G = 1\n" })
+  local new = make_book({ a = "A = 2\n" }, { old })
+  new.label, new.contents[1].label = "something else", "x"
+  local w, p, player = editor(LOOP)
+  local function record(o) return setmetatable(o, { __index = function(_, k) error("no " .. k) end }) end
+  local function odd(tags)
+    return record({ valid = true, is_preview = false, type = "blueprint", get_blueprint_entity_count = function() return 1 end,
+      get_blueprint_entity_tag = function(_, t) return tags[t] end })
+  end
+  local tiles = record({ valid = true, is_preview = false, type = "blueprint", get_blueprint_entity_count = function() return 0 end,
+    get_blueprint_entity_tag = function() error("Index out of bounds: 1 > 0.") end })
+  local outer = record({ valid = true, is_preview = false, type = "blueprint-book", contents = { [2] = new, [7] = tiles } })
+  player.blueprints = { tiles, record({ valid = false }), record({ valid = true, is_preview = false, type = "upgrade-planner" }),
+    odd({}), odd({ macroprocessor_source = "x = 1\n" }), odd({ macroprocessor_program = "bad [name]", macroprocessor_source = "" }),
+    odd({ macroprocessor_program = "no text" }), odd({ macroprocessor_program = 5, macroprocessor_source = "" }), outer, old }
+  w.open(player, p.entity)
+  eq(book_rows(w, player), "a=new gone=new")
+  pick_book(w, player, "a")
+  eq(own(w, "a"), "A = 2\n")
+  player.blueprints = { old, outer } -- in the other order
+  w.open(player, p.entity)
+  eq(book_rows(w, player), "a=same gone=new")
+end)
+
+test("blueprints: the list says which one is newer", function()
+  local function save_own(w, name, source) w.library.save(w.library.private(1), name, source, "P1", 0) end
+  local function see(w, p, player, record)
+    player.blueprints = { record }
+    w.open(player, p.entity)
+    return book_rows(w, player)
+  end
+  -- save 1 makes a book, save 2 copies from it
+  local book1, w1, player1 = make_book({ a = "A = 1\n", b = "B = 1\n", c = "C = 1\n" })
+  local p1 = w1.build({ player = 1, source = LOOP })
+  local w2, p2, player2 = editor(LOOP)
+  eq(see(w2, p2, player2, book1), "a=new b=new c=new")
+  w2.press(player2, "book_copy_all")
+  -- each changes some
+  save_own(w1, "a", "A = 2\n")
+  save_own(w1, "c", "C = 2\n")
+  save_own(w2, "b", "B = 5\n")
+  save_own(w2, "c", "C = 5\n")
+  eq(see(w1, p1, player1, book1), "a=older b=same c=older")
+  eq(see(w2, p2, player2, book1), "a=same b=older c=older")
+  w1.press(player1, "book_save")
+  local book2 = World.record(player1.cursor_stack)
+  eq(see(w1, p1, player1, book2), "a=same b=same c=same")
+  eq(see(w1, p1, player1, book1), "a=older b=same c=older", "an old book")
+  eq(see(w2, p2, player2, book2), "a=newer b=older c=differs")
+  -- Copy all: only the newer one at once, but not over changes in the editor
+  w2.pick(player2, "a")
+  w2.type(player2, "A = 77\n")
+  w2.press(player2, "book_copy_all")
+  eq(own(w2, "a"), "A = 1\n")
+  w2.type(player2, "A = 1\n")
+  w2.open(player2, p2.entity) -- (so that the next click isn't the second one)
+  w2.press(player2, "book_copy_all")
+  eq(w2.note(player2), "copy-differ")
+  eq(own(w2, "a") .. own(w2, "b") .. own(w2, "c"), "A = 2\nB = 5\nC = 5\n")
+  eq(w2.element(player2, "mp_code").text, "A = 2\n")
+  eq(book_rows(w2, player2), "a=same b=older c=differs")
+  -- a third save, two books behind: one click updates it
+  local w3, p3, player3 = editor(LOOP)
+  see(w3, p3, player3, book1)
+  w3.press(player3, "book_copy_all")
+  save_own(w1, "a", "A = 3\n")
+  w1.open(player1, p1.entity)
+  w1.press(player1, "book_save")
+  local book3 = World.record(player1.cursor_stack)
+  eq(see(w3, p3, player3, book3), "a=newer b=same c=newer")
+  pick_book(w3, player3, "a")
+  eq(own(w3, "a") .. w3.note(player3), "A = 3\ncopy-one")
+  -- back to an earlier text: it can't tell
+  save_own(w3, "a", "A = 1\n")
+  eq(see(w3, p3, player3, book3), "a=differs b=same c=newer")
+end)
+
+test("blueprints: a book without history still tells what changed since it was seen", function()
+  local old = make_book({ a = "A = 1\n" })
+  local tag = old.contents[1].get_blueprint_entity_tag
+  old.contents[1].get_blueprint_entity_tag = function(i, t) return t ~= "macroprocessor_program_history" and tag(i, t) or nil end
+  local w, p, player = editor(LOOP)
+  w.library.save(w.library.private(1), "a", "A = 1\n", "P1", 0)
+  player.blueprints = { old }
+  w.open(player, p.entity)
+  eq(book_rows(w, player), "a=same")
+  w.library.save(w.library.private(1), "a", "A = 2\n", "P1", 0)
+  w.open(player, p.entity)
+  eq(book_rows(w, player), "a=older")
+end)
+
+test("blueprints: the history of a program has a limit, and the newest texts stay", function()
+  local w, p, player = editor(LOOP)
+  local lib = w.library
+  local books = {}
+  for i = 1, 105 do
+    lib.save(lib.private(1), "a", "A = " .. i .. "\n", "P1", 0)
+    w.open(player, p.entity)
+    w.press(player, "book_save")
+    books[i] = World.record(player.cursor_stack)
+  end
+  local n = 0
+  for _ in lib.get(lib.private(1), "a").history:gmatch("%S+") do n = n + 1 end
+  eq(n, 100)
+  for i, state in pairs({ [105] = "same", [104] = "older", [6] = "older", [5] = "differs" }) do
+    player.blueprints = { books[i] }
+    w.open(player, p.entity)
+    eq(book_rows(w, player), "a=" .. state, i)
+  end
+end)
+
+test("blueprints: ones that the game hasn't sent yet appear by themselves", function()
+  local book = make_book({ a = "A = 1\n" })
+  local w, p, player = editor(LOOP)
+  book.is_preview = true
+  player.blueprints = { book }
+  w.open(player, p.entity)
+  eq(book_rows(w, player), "")
+  w.tick(60)
+  eq(book_rows(w, player), "")
+  book.is_preview = false
+  w.tick(60)
+  eq(book_rows(w, player), "a=new")
+  w.escape(player)
+  eq(w.storage.blueprint_programs[1], nil, "kept only while the editor is open")
+end)
+
+test("blueprints: a new book keeps what only the old one has, and what is newer there", function()
+  local function save_own(w, name, source) w.library.save(w.library.private(1), name, source, "P1", 0) end
+  local function texts(book)
+    local out = {}
+    for i, r in ipairs(book.contents) do
+      out[i] = r.label .. ":" .. r.get_blueprint_entity_tag(1, "macroprocessor_source"):gsub("%s+$", "")
+    end
+    return table.concat(out, " ")
+  end
+  -- save 1 and save 2 both start from book 1, then save 1 makes book 2
+  local book1, w1, player1 = make_book({ a = "A = 1\n", b = "B = 1\n", c = "C = 1\n", only = "import a\nx = a.A\n" })
+  local w2, p2, player2 = editor(LOOP)
+  player2.blueprints = { book1 }
+  w2.open(player2, p2.entity)
+  w2.press(player2, "book_copy_all")
+  save_own(w1, "a", "A = 2\n")
+  save_own(w1, "c", "C = 2\n")
+  player1.blueprints = { book1 }
+  w1.open(player1, w1.entities[next(w1.storage.processors)])
+  w1.press(player1, "book_save")
+  local book2 = World.record(player1.cursor_stack)
+  eq(texts(book2), "a:A = 2 b:B = 1 c:C = 2 only:import a\nx = a.A")
+  eq(#player1.printed, 2, "nothing differs: no more than the note for each book")
+  -- save 2: a is newer in the book, b in the save, c changed in both, and `only` isn't in the save
+  save_own(w2, "b", "B = 5\n")
+  save_own(w2, "c", "C = 5\n")
+  save_own(w2, "mine", "M = 1\n")
+  w2.library.delete(w2.library.private(1), "only")
+  player2.blueprints = { book2 }
+  w2.open(player2, p2.entity)
+  eq(book_rows(w2, player2), "a=newer b=older c=differs only=new")
+  w2.press(player2, "book_save")
+  local book3 = World.record(player2.cursor_stack)
+  eq(texts(book3), "a:A = 2 b:B = 5 c:C = 5 mine:M = 1 only:import a\nx = a.A")
+  eq(book3.contents[5].get_blueprint_entity_tag(1, "macroprocessor_imports").a, "A = 2\n", "with the import it had")
+  eq(player2.printed[1][1], "macroprocessor.book-given-again")
+  eq(table.concat(player2.printed[2], "|"), "macroprocessor.book-given-differ|c")
+  eq(own(w2, "a") .. tostring(own(w2, "only")), "A = 1\nnil", "the save's own programs don't change")
+  -- save 1 sees all of it in the new book alone, and c still isn't replaced without a question
+  player1.blueprints = { book3 }
+  w1.open(player1, w1.entities[next(w1.storage.processors)])
+  eq(book_rows(w1, player1), "a=same b=newer c=differs mine=new only=same")
+end)
+
+test("blueprints: a book made before all blueprints are there asks first, and says to keep the old one", function()
+  local book = make_book({ a = "A = 1\n" })
+  local w, p, player = editor(LOOP)
+  w.library.save(w.library.private(1), "b", "B = 1\n", "P1", 0)
+  book.is_preview = true
+  player.blueprints = { book }
+  w.open(player, p.entity)
+  w.press(player, "book_save")
+  eq(w.note(player), "book-waiting")
+  eq(player.cursor_stack.valid_for_read, false)
+  w.press(player, "book_copy_all") -- (anything else cancels)
+  w.press(player, "book_save")
+  eq(w.note(player), "book-waiting")
+  w.press(player, "book_save")
+  eq(player.printed[1][1], "macroprocessor.book-given-waiting")
+  eq(#World.record(player.cursor_stack).contents, 1)
+  -- it arrives between the two clicks: the book has everything
+  w.open(player, p.entity)
+  w.press(player, "book_save")
+  book.is_preview = false
+  w.press(player, "book_save")
+  eq(player.printed[2][1], "macroprocessor.book-given-again")
+  eq(#World.record(player.cursor_stack).contents, 2)
+end)
+
+test("blueprints: while some aren't there yet, the list is only made anew when it changes", function()
+  local one, two = make_book({ a = "A = 1\n" }), make_book({ b = "B = 1\n" })
+  local w, p, player = editor(LOOP)
+  local reads, count = 0, one.contents[1].get_blueprint_entity_count
+  one.contents[1].get_blueprint_entity_count = function() reads = reads + 1 return count() end
+  two.is_preview = true
+  local same = make_book({ a = "A = 1\n" })
+  same.is_preview = true
+  player.blueprints = { one, two, two, same }
+  w.open(player, p.entity)
+  local row, before = w.element(player, "mp_book_list").children[1], reads
+  w.tick(300)
+  eq(row.valid, true, "the same rows")
+  eq(reads, before, "and the blueprints aren't read again")
+  same.is_preview = false
+  w.tick(60)
+  assert(reads > before, "read again")
+  eq(row.valid, true, "but it changes no row")
+  two.is_preview = false
+  w.tick(60)
+  eq(book_rows(w, player), "a=new b=new")
+  pick_book(w, player, "a")
+  eq(book_rows(w, player), "a=same b=new", "a new state shows")
+end)
+
+test("blueprints: a first click that only asks copies no imports either", function()
+  local book = make_book({ main = "import alarms\nx = 1\n", alarms = "A = 1\n" })
+  local w, p, player = editor(LOOP)
+  w.library.save(w.library.private(1), "main", "x = 2\n", "P1", 0)
+  player.blueprints = { book }
+  w.open(player, p.entity)
+  pick_book(w, player, "main")
+  eq(w.note(player), "copy-replace")
+  eq(own(w, "alarms"), nil)
+  pick_book(w, player, "main")
+  eq(own(w, "main") .. own(w, "alarms"), "import alarms\nx = 1\nA = 1\n")
+  -- the same program, but without its import: that is still copied
+  w.library.delete(w.library.private(1), "alarms")
+  w.open(player, p.entity)
+  pick_book(w, player, "main")
+  eq(own(w, "alarms"), "A = 1\n")
+end)
+
+test("library: the copy button copies shared programs to the player's own", function()
+  local w, p, player = editor(LOOP)
+  local lib = w.library
+  w.press(player, "lib_copy_shared")
+  eq(w.note(player), "lib-pick-shared")
+  for _, n in ipairs({ "a", "b", "c" }) do lib.save(lib.shared(1), n, n .. " = 1\n", "P2", 0) end
+  w.open(player, p.entity)
+  w.pick(player, "a", true)
+  w.press(player, "lib_copy_shared")
+  eq(w.note(player), "copy-one")
+  eq(own(w, "a"), "a = 1\n")
+  eq(lib.get(lib.shared(1), "a").source, "a = 1\n", "the shared one stays")
+  eq(p.lib_private, nil, "and stays open")
+  w.press(player, "lib_copy_shared")
+  eq(w.note(player), "copy-same")
+  lib.save(lib.private(1), "a", "a = 2\n", "P1", 0)
+  w.press(player, "lib_copy_shared")
+  eq(w.note(player), "copy-replace")
+  eq(own(w, "a"), "a = 2\n")
+  -- a click in My blueprints cancels that, also one that waits for its own second click
+  player.blueprints = { (make_book({ a = "a = 3\n" })) }
+  w.open(player, p.entity)
+  w.pick(player, "a", true)
+  w.press(player, "lib_copy_shared")
+  pick_book(w, player, "a")
+  eq(w.note(player), "copy-replace")
+  w.press(player, "lib_copy_shared")
+  eq(w.note(player), "copy-replace")
+  eq(own(w, "a"), "a = 2\n")
+  -- Shift: all of them. A click on one doesn't confirm that
+  w.press(player, "lib_copy_shared", nil, true)
+  eq(w.note(player), "copy-differ")
+  eq(own(w, "a") .. own(w, "b") .. own(w, "c"), "a = 2\nb = 1\nc = 1\n")
+  w.press(player, "lib_copy_shared", nil, true)
+  eq(own(w, "a"), "a = 1\n")
+  eq(w.note(player), "copy-done")
+end)
+
 -- Alerts for failed programs ----------------------------------------------------------------------------------
 
 test("alerts: a program that fails tells its force, once", function()

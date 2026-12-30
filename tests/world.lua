@@ -265,6 +265,79 @@ function M.lua_globals()
   return env
 end
 
+-- Blueprints and books --------------------------------------------------------------
+
+-- An item stack that can hold a blueprint or a book, as far as the mod uses one.
+local function item_stack()
+  local item -- { name, label, entities, slots }
+  local s = {}
+  local methods = {
+    clear = function() item = nil end,
+    set_stack = function(spec)
+      item = { name = spec.name }
+      if spec.name == "blueprint-book" then item.slots = {} end
+      return true
+    end,
+    is_blueprint_setup = function() return item.entities ~= nil end,
+    set_blueprint_entities = function(list)
+      assert(item.name == "blueprint" and list[1].entity_number == 1 and list[1].position.x)
+      item.entities = {}
+      fill(item.entities, list)
+      for i, e in ipairs(list) do -- (tags are copied, and hold only plain values)
+        item.entities[i] = M.deserialize(M.serialize(e, function() end), function() end)
+      end
+    end,
+    get_inventory = function(id)
+      assert(id == "item_main" and item.slots)
+      return setmetatable({}, {
+        __len = function() return #item.slots + 1 end, -- (a book has an empty slot at the end)
+        __index = function(_, k)
+          if type(k) == "number" then return item.slots[k] or item_stack() end
+          assert(k == "insert", "LuaInventory doesn't contain key " .. tostring(k))
+          return function(spec)
+            local new = item_stack()
+            new.set_stack(spec)
+            item.slots[#item.slots + 1] = new
+            return 1
+          end
+        end,
+      })
+    end,
+  }
+  return setmetatable(s, {
+    __index = function(_, k)
+      if k == "valid_for_read" then return item ~= nil end
+      if k == "_item" then return item end
+      if k == "is_blueprint" then return item.name == "blueprint" end
+      if k == "is_blueprint_book" then return item.name == "blueprint-book" end
+      if k == "label" then return item.label end
+      return methods[k] or error("LuaItemStack doesn't contain key " .. tostring(k), 2)
+    end,
+    __newindex = function(_, k, v)
+      assert(k == "label" or k == "preview_icons", "LuaItemStack key " .. tostring(k) .. " can't be written")
+      item[k] = v
+    end,
+  })
+end
+
+-- The record of an item in the blueprint library (read-only, as in My blueprints).
+function M.record(stack)
+  local item = stack._item
+  local r = { valid = true, is_preview = false, type = item.name, label = item.label }
+  if item.slots then
+    r.contents = {}
+    for i, slot in ipairs(item.slots) do r.contents[i] = M.record(slot) end
+  else
+    local entities = item.entities or {}
+    r.get_blueprint_entity_count = function() return #entities end
+    r.get_blueprint_entity_tag = function(i, tag)
+      assert(entities[i], "Index out of bounds")
+      return (entities[i].tags or {})[tag]
+    end
+  end
+  return strict("LuaRecord", r)
+end
+
 -- The world ---------------------------------------------------------------------
 
 function M.new(opts)
@@ -278,7 +351,7 @@ function M.new(opts)
   local env = M.lua_globals()
 
   -- defines, prototypes and settings
-  local defines = { events = {}, wire_connector_id = CONNECTORS, entity_status = {}, wire_origin = { player = 1, script = 2 } }
+  local defines = { events = {}, wire_connector_id = CONNECTORS, entity_status = {}, wire_origin = { player = 1, script = 2 }, inventory = { item_main = "item_main" } }
   for i, name in ipairs(EVENTS) do defines.events[name] = i - 1 end
   for i, name in ipairs(STATUS) do defines.entity_status[name] = i end
   for k, v in pairs(defines) do
@@ -687,8 +760,14 @@ function M.new(opts)
     o = o or {}
     local p = strict("LuaPlayer", { index = i, name = o.name or "P" .. i, force = forces[o.force or 1], admin = o.admin or false, valid = true,
       gui = { screen = gui_element({ type = "frame", name = "screen" }, nil, i) }, printed = {}, alerts = {}, sounds = {},
-      mod_settings = {}, blueprint_to_setup = false, cursor_stack = false })
+      mod_settings = {}, blueprint_to_setup = false, cursor_stack = item_stack(), cursor_stack_temporary = false, blueprints = {} })
     fill(p.mod_settings, settings.player)
+    p.clear_cursor = function()
+      if p.hand_full then return false end
+      p.cursor_stack.clear()
+      return true
+    end
+    rawset(p, "hand_full", false)
     p.print = function(m) p.printed[#p.printed + 1] = m end
     p.add_custom_alert = function(entity, icon, message, on_map)
       assert(state[entity] and entity.valid and icon.type == "item" and icon.name and on_map == true)
@@ -811,7 +890,7 @@ function M.new(opts)
   end
   -- Clicks the button with this action; line: the line number to click (action "breakpoint"). False
   -- if it is grey. (The mod redraws an open editor every 10 ticks: here just before the click.)
-  function w.press(player, action, line)
+  function w.press(player, action, line, shift)
     env.require("script.gui").refresh(player, env.storage.processors[env.storage.open_guis[player.index]])
     local function walk(e)
       local t = e.tags
@@ -823,7 +902,7 @@ function M.new(opts)
     end
     local el = assert(walk(player.gui.screen), "no button " .. action)
     if not el.enabled then return false end
-    w.raise("on_gui_click", { player_index = player.index, element = el })
+    w.raise("on_gui_click", { player_index = player.index, element = el, shift = shift or false })
     return true
   end
   function w.type(player, text)

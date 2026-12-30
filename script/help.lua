@@ -61,7 +61,9 @@ help(list), help(f), help(for) ...
 Each processor runs a fixed number of steps per tick (a map setting),
 and wait() ends the tick early. The Library sidebar in the editor saves
 programs by name. The top list is your own programs, and the Shared
-library is shared with your force. Both are kept with the map.]]
+library is shared with your force. Both are kept with the map. The book
+button puts your own programs in a blueprint book. Drop it into My
+blueprints to have them in your other saves too.]]
 
 local TOPICS = {
   input = [[

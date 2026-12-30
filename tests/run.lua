@@ -4322,14 +4322,14 @@ test("library sidebar: no My programs title, and header rows can't overflow", fu
   local ok, e = pcall(gui.build_sidebar, element(), { index = 1 })
   _G.log = saved_log
   assert(ok, e)
-  eq(#heads, 2)
+  eq(#heads, 3)
   for _, h in ipairs(heads) do eq(h.style.width, 200 - 24) end
   for _, l in ipairs(labels) do
     local key = type(l.spec.caption) == "table" and l.spec.caption[1]
     assert(key ~= "macroprocessor.library-heading", "My programs still has a title")
     assert(l.style.horizontally_squashable, "a header caption can push the buttons out: " .. tostring(key))
   end
-  eq(#labels, 1) -- only "Shared library"
+  eq(#labels, 2) -- only "Shared library" and "My blueprints"
 end)
 
 test("library: a teammate can't import the owner's other programs", function()
@@ -5705,7 +5705,7 @@ end
 
 local MOD_FILES = { "control.lua", "data.lua", "settings.lua" }
 for _, name in ipairs({ "builtins", "compiler", "cost", "gui", "help", "int32", "lexer", "library", "parser",
-    "display", "signals", "text", "undo", "usage", "values", "vm" }) do MOD_FILES[#MOD_FILES + 1] = "script/" .. name .. ".lua" end
+    "blueprints", "display", "signals", "text", "undo", "usage", "values", "vm" }) do MOD_FILES[#MOD_FILES + 1] = "script/" .. name .. ".lua" end
 for _, name in ipairs({ "entity", "graphics", "gui", "item", "model", "recipe", "signals", "technology" }) do
   MOD_FILES[#MOD_FILES + 1] = "prototypes/" .. name .. ".lua"
 end
