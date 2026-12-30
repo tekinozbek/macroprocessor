@@ -676,14 +676,13 @@ with open(os.path.join(OUT, "meta.json"), "w") as f:
 # ---------------------------------------------------------------- icon
 if RENDER:
     setup("body")
-    for (end, v), objs in POST_OBJS.items():
-        for o in objs:
-            o.hide_render = v == "tall"
+    for o in ALL:             # only the terminal: without the base plate and wire posts it fills the icon
+        if o.parent is chassis:
+            o.hide_render = True
     for o in GLOW:            # icon shows the screen lit
         o.hide_render = False
         o.is_holdout = False
-    chassis.rotation_euler = (0, 0, math.radians(-90))
-    cam_data.ortho_scale = 1.75
+    cam_data.ortho_scale = 1.35
     cam.location = Vector((0, 0.0, 0.32)) - view * 20
     r.resolution_x = r.resolution_y = 512
     scene.cycles.samples = SAMPLES

@@ -21,3 +21,6 @@ The terminal always faces the camera, so the screen reads in every direction. Th
 turns with the entity and carries the wire terminals: inputs on the south end, outputs on the north
 end, marked with painted arrows (input points in, output points out). The end that is at the back
 gets its posts raised on masts so the terminal does not hide them.
+
+The icon shows only the terminal. The base plate and the wire terminals are left out, so that the
+screen and keyboard are as large as possible.
