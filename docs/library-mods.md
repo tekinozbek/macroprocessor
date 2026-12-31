@@ -16,7 +16,6 @@ data:extend({ {
     programs = {
       loader = {
         source = require("programs.loader"),
-        description = "Loads a train evenly.",
       },
     },
   },
@@ -49,7 +48,6 @@ In `info.json`, make your mod depend on `macroprocessor`.
 | `data.prefix` | The name that programs import from: up to 40 letters, digits and `_`, not starting with a digit. `shared`, `math`, `random`, reserved words and most builtins can't be used: the game says so while it loads. |
 | `data.programs` | Your programs by name. A name can have up to 40 letters, digits and `_`. |
 | `source` | The text of the program, up to 65,536 characters. |
-| `description` | Optional. It shows in the tooltip of the program, and can be a localised string. |
 
 If something is wrong, or if two mods use the same prefix, the game stops while it loads and says why. Two mistakes
 only put a line in `factorio-current.log`: a field that Macroprocessor doesn't know, and a program that doesn't

@@ -922,6 +922,7 @@ function M.new(opts)
   end
   function w.type(player, text)
     local el = assert(w.element(player, "mp_code"), "no editor is open")
+    assert(not el.read_only, "the code is read-only")
     el.text = text
     w.raise("on_gui_text_changed", { player_index = player.index, element = el, text = text })
   end

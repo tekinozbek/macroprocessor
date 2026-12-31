@@ -3916,7 +3916,7 @@ test("library mods: mistakes are found when the game starts", function()
     return pcall(assert(loadfile("data-final-fixes.lua", "t", env)))
   end
   local function lib(data) return { data_type = "macroprocessor-library", data = data } end
-  local good = { prefix = "std", programs = { a = { source = "import own\n", description = "text" } } }
+  local good = { prefix = "std", programs = { a = { source = "import own\n" } } }
   assert(start(nil))
   assert(start({ x = lib(good), other = { data_type = "something", data = {} }, plain = { data = {} } }))
   local function fails(data, want)
@@ -3938,17 +3938,15 @@ test("library mods: mistakes are found when the game starts", function()
   fails({ prefix = "std", programs = { a = "x = 1" } }, "needs a source")
   fails({ prefix = "std", programs = { a = { source = ("#"):rep(compiler.MAX_SOURCE + 1) } } }, "is longer than")
   fails({ prefix = ("a"):rep(41), programs = ok }, "up to 40")
-  fails({ prefix = "std", programs = { a = { source = "", description = true } } }, "description of the program")
-  assert(start({ x = lib({ prefix = "std", programs = { a = { source = "", description = { "my.text" } } } }) }))
   -- what a newer version may know, and what only breaks one program, goes in the log
   local logged, old = {}, rawget(_G, "log")
   _G.log = function(line) logged[#logged + 1] = line end
   local started, why = start({ mylib = lib({ prefix = "std", extra = {}, programs = {
-    a = { source = "x = = 1\n", descripton = "" }, b = { source = "x = 1\n" } } }) })
+    a = { source = "x = = 1\n", extra = "" }, b = { source = "x = 1\n" } } }) })
   _G.log = old
   assert(started, why)
   eq(#logged, 3, table.concat(logged, "\n"))
-  for _, want in ipairs({ 'library "mylib": it has an unknown field "extra"', 'program "a" has an unknown field "descripton"',
+  for _, want in ipairs({ 'library "mylib": it has an unknown field "extra"', 'program "a" has an unknown field "extra"',
     'program "a" doesn\'t compile: 1:5' }) do
     assert(table.concat(logged, "\n"):find(want, 1, true), want .. " in " .. table.concat(logged, "\n"))
   end

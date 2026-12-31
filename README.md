@@ -49,7 +49,7 @@ while True:
 - The Library can put your own programs in a blueprint book. Drop it into My blueprints, and you can copy
   the programs into any other save.
 - Other mods can add programs to the Library. They are in one list, **Library mods**, and
-  `import std.network` uses the program `network` of the mod called `std`. The programs can't be changed, but you can
+  `import std.network` uses the program `network` of the mod called `std`. They are read-only, but you can
   copy them to your own list. [`docs/library-mods.md`](docs/library-mods.md) shows how to make such a mod.
 - `import hysteresis`, `import shared.hysteresis` or `from hysteresis import setup` uses another
   library program as a module. Save and deploy updates every processor that imports it.

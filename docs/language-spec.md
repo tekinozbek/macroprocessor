@@ -690,8 +690,10 @@ fade after a few seconds.
   refuses if the Shared library already has a program with that name.
 - The copy button of the Shared library copies the highlighted program to your own list. Shift-click
   copies all of them. The shared ones stay as they are.
-- The copy button of a library mod does the same with its programs. To change one, copy it first, or
-  change it in the editor and press Save, which asks for a name.
+- The programs of library mods are read-only: you can read and run their code, but not type in it. To change one,
+  press the copy button of that section. It copies the highlighted program to your own list and opens the copy.
+  Shift-click copies all programs of the same mod. If a processor has a changed or an older version of such a
+  program, you can still edit it there, and Save asks for a name.
 - The first two sections have their own delete button.
 
 The number at the right of each row is how many processors on your force are running that program now,

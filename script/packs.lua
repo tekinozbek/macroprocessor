@@ -1,7 +1,7 @@
 -- Programs that other mods add: library mods. docs/library-mods.md explains it to their authors.
 --
 -- A library mod has a mod-data prototype with data_type = "macroprocessor-library" and
---   data = { prefix = "std", programs = { control = { source = "...", description = LocalisedString|nil } } }
+--   data = { prefix = "std", programs = { control = { source = "..." } } }
 -- Programs import them as std.network, and the editor lists them under the prototype's localised_name.
 -- Nothing of them is in the save: like all prototypes, they are the same until the game is started again.
 -- data-final-fixes.lua checks them with M.problem, so what is read here is right.
@@ -14,7 +14,7 @@ M.DATA_TYPE = "macroprocessor-library"
 
 local cache
 
--- { [prefix] = { prefix, title, tooltip = LocalisedString, programs = { [name] = { source, description } } } }
+-- { [prefix] = { prefix, title, tooltip = LocalisedString, programs = { [name] = { source } } } }
 function M.all()
   if cache then return cache end
   local packs = {}
@@ -64,10 +64,6 @@ function M.problem(data, compiler)
     if #program.source > compiler.MAX_SOURCE then
       return "the program \"" .. name .. "\" is longer than " .. compiler.MAX_SOURCE .. " characters"
     end
-    local about = program.description
-    if about ~= nil and type(about) ~= "string" and type(about) ~= "table" then
-      return "the description of the program \"" .. name .. "\" must be a string or a localised string"
-    end
     -- (reserved words and builtins: the compiler knows them)
     local path = prefix .. "." .. name
     for _, line in ipairs({ "import " .. path .. "\n", "from " .. prefix .. " import " .. name .. "\n" }) do
@@ -82,7 +78,7 @@ end
 -- version doesn't know are allowed, so that a mod can use new ones and still work with an older Macroprocessor.
 -- parses(source) -> true, or nil and an error.
 local FIELDS = { prefix = true, programs = true }
-local PROGRAM_FIELDS = { source = true, description = true }
+local PROGRAM_FIELDS = { source = true }
 function M.warnings(data, parses)
   local out = {}
   for field in pairs(data) do

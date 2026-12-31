@@ -205,6 +205,14 @@ function M.open(player, unit, proc)
   ptitle.style.horizontally_squashable = true
   local pgap = phead.add({ type = "empty-widget" })
   pgap.style.horizontally_stretchable = true
+  -- says that the code can't be changed (see lock_code), while there is no note
+  local locked = phead.add({ type = "label", name = "mp_read_only", caption = { "macroprocessor.read-only" },
+    tooltip = { "macroprocessor.read-only-tooltip" } })
+  locked.style.font_color = { 255, 230, 192 }
+  locked.style.horizontally_squashable = true
+  locked.style.minimal_width = 0
+  locked.style.right_margin = 8
+  locked.visible = false
   -- short notes from the Library (saved, loaded, ...) that fade after a few seconds
   local note = phead.add({ type = "label", name = "mp_note", caption = "" })
   note.style.maximal_width = 372
@@ -1269,6 +1277,8 @@ function M.library_message(player, text, sticky)
   end
   local note = el(player, "mp_note")
   if not note then return end
+  local locked = el(player, "mp_read_only")
+  if locked then locked.visible = false end -- (they share the place, and the note goes first)
   note.caption = text or ""
   note.tooltip = text or "" -- the whole note when it is cut short
   note.style.font_color = NOTE_COLOR
@@ -1339,16 +1349,13 @@ function M.refresh_counts(player)
     for _, row in ipairs(l[1].children) do
       local cells = row.children
       local name, from = cells[1].tags.name, cells[1].tags.shared
-      local pack = by_pack[from]
-      local counts = pack or from and shared or own
+      local counts = by_pack[from] or from and shared or own
       local n = counts[name] or 0
       local text = tostring(n)
       if cells[2].caption ~= text then
         cells[2].caption = text
         cells[1].style.right_padding = 12 + 8 * #text -- a long name is cut short before the number
-        local about = pack and packs.programs(from)[name].description
-        cells[1].tooltip = about and { "macroprocessor.pack-row-tooltip", cells[1].caption, n, about }
-          or { "macroprocessor.lib-row-tooltip", cells[1].caption, n }
+        cells[1].tooltip = { "macroprocessor.lib-row-tooltip", cells[1].caption, n }
       end
     end
   end
@@ -1396,6 +1403,20 @@ function M.set_library_current(player, name, shared)
   M.refresh_title(player)
 end
 
+-- The code of a library mod can only be read, as long as it is the mod's own: a processor can also have
+-- a changed or an older one, and that one stays editable.
+local function lock_code(player, locked)
+  local code, label, note = el(player, "mp_code"), el(player, "mp_read_only"), el(player, "mp_note")
+  if not (code and label and note) then return end
+  if (code.read_only or false) ~= locked then code.read_only = locked end
+  local show = locked and note.caption == ""
+  if label.visible ~= show then label.visible = show end
+  for _, name in ipairs({ "mp_lib_save", "mp_lib_deploy" }) do
+    local b = el(player, name)
+    if b and b.enabled == locked then b.enabled = not locked end
+  end
+end
+
 -- "Program: name", with "(shared)" for a shared one, "(std)" for one of the library mod std, and a dot
 -- when the editor text differs from the saved copy.
 function M.refresh_title(player)
@@ -1403,8 +1424,9 @@ function M.refresh_title(player)
   if not (title and list) then return end
   local name, shared = list.tags.current, list.tags.current_shared
   local caption = { "macroprocessor.program-untitled" }
+  local entry = name and library.get(shelf_of(player, shared), name)
+  lock_code(player, entry ~= nil and type(shared) == "string" and entry.source == M.source_text(player))
   if name then
-    local entry = library.get(shelf_of(player, shared), name)
     local unsaved = entry and entry.source ~= M.source_text(player)
     local shown = shared == true and { "", name, " ", { "macroprocessor.shared-tag" } }
       or shared and name .. " (" .. shared .. ")" or name

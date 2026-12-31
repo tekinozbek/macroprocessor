@@ -2346,7 +2346,7 @@ local function std(programs, more)
   for k, v in pairs(more or {}) do mods[k] = v end
   return { mod_data = mods }
 end
-local STD = { one = { source = "# First line\n# More\n\ndef f():\n    return 1\n", description = "What it is" },
+local STD = { one = { source = "# First line\n# More\n\ndef f():\n    return 1\n" },
   two = { source = "from std import one\nV = one.f() + 1\nwait(1000)\n" } }
 
 test("library mods: without one the sidebar is as before", function()
@@ -2365,8 +2365,11 @@ test("library mods: load, run, count and copy a program, but never change it", f
   w.tick(60)
   eq(w.library_row(player, "one", "std").children[2].caption, "1", "an import counts")
   eq(w.library_row(player, "two", "std").children[2].caption, "0")
-  eq(w.library_row(player, "one", "std").children[1].tooltip[4], "What it is")
-  eq(#w.library_row(player, "two", "std").children[1].tooltip, 3)
+  for _, name in ipairs({ "one", "two" }) do -- the same tooltip as the player's own programs have
+    local tooltip = w.library_row(player, name, "std").children[1].tooltip
+    eq(tooltip[1], "macroprocessor.lib-row-tooltip")
+    eq(tooltip[2], "std." .. name)
+  end
   -- its copy button needs a program of this library
   w.press(player, "lib_copy_pack")
   eq(w.note(player), "lib-pick-pack")
@@ -2387,7 +2390,16 @@ test("library mods: load, run, count and copy a program, but never change it", f
     w.press(player, action)
     eq(w.note(player), note, action)
   end
-  -- Save makes a program of the player's own
+  -- its code can only be read
+  eq(w.element(player, "mp_code").read_only, true)
+  eq(pcall(w.type, player, "V = 5\n"), false)
+  eq(w.press(player, "lib_save"), false)
+  eq(w.press(player, "lib_deploy"), false)
+  -- a changed one, such as from an older version of the mod, can be edited. Save makes a program of the player's own
+  w.escape(player)
+  p.draft = "V = 4\n"
+  w.open(player, e)
+  eq(w.element(player, "mp_code").read_only or false, false)
   w.type(player, "V = 5\n")
   for _, action in ipairs({ "lib_deploy", "lib_save" }) do
     w.press(player, action)
@@ -2405,7 +2417,13 @@ test("library mods: load, run, count and copy a program, but never change it", f
   eq(w.note(player), "copy-one")
   eq(own(w, "two"), STD.two.source)
   eq(own(w, "std.one"), nil)
-  lib.save(lib.private(1), "two", "V = 9\n", "P1", 0)
+  -- the copy is open, to edit it
+  eq(p.lib_name, "two") eq(p.lib_pack, nil) eq(p.lib_private, true)
+  eq(w.element(player, "mp_code").read_only or false, false)
+  w.type(player, "V = 9\n")
+  w.press(player, "lib_save")
+  eq(own(w, "two"), "V = 9\n")
+  w.pick(player, "two", "std")
   w.press(player, "lib_copy_pack")
   eq(w.note(player), "copy-replace")
   w.press(player, "lib_copy_shared")
@@ -2450,8 +2468,12 @@ test("library mods: closing with changes to one of its programs asks for a name"
   w.pick(player, "one", "std")
   w.escape(player)
   eq(w.asks(player), nil, "nothing was changed")
-  local w2, _, two = editor("", std(STD))
+  -- (only one that is changed already can be edited)
+  local w2, p2, two, e2 = editor("", std(STD))
   w2.pick(two, "one", "std")
+  w2.escape(two)
+  p2.draft = "V = 0\n"
+  w2.open(two, e2)
   w2.type(two, "V = 1\n")
   w2.escape(two)
   eq(w2.asks(two), "ask-save-as")
@@ -3304,4 +3326,57 @@ test("stats: players see the processors of their own force, and admins see all",
   has(text, " 1 processors of your force") has(text, "theirs") has_not(text, "ours")
   text = stats(w.player(3, { admin = true }))
   has(text, " 2 processors.") has(text, "ours") has(text, "theirs")
+end)
+
+test("library mods: read-only code, with the note, Undo, and the copy button", function()
+  local w, p, player, e = editor("", std(STD))
+  local function locked() return w.element(player, "mp_code").read_only or false end
+  local function label() return w.element(player, "mp_read_only").visible end
+  eq(locked(), false) eq(label(), false)
+  w.type(player, "a = 1\n")
+  w.pick(player, "one", "std")
+  w.press(player, "ask_discard")
+  eq(locked(), true)
+  eq(label(), false, "the note that it was loaded goes first")
+  w.tick(400)
+  eq(label(), true)
+  -- it stays locked while it runs, and after the editor was closed
+  w.press(player, "run")
+  w.tick(30)
+  eq(p.compile_error, nil) eq(locked(), true)
+  w.escape(player)
+  w.open(player, e)
+  eq(locked(), true) eq(label(), true)
+  -- an empty program, and a program of the player's own, can be edited
+  w.press(player, "lib_new")
+  eq(locked(), false) eq(label(), false)
+  w.type(player, "b = 2\n")
+  w.press(player, "lib_save")
+  w.enter(player, "mp_lib_name", "mine")
+  w.pick(player, "two", "std")
+  eq(locked(), true)
+  -- Undo brings back what was there before
+  w.press(player, "undo")
+  eq(w.element(player, "mp_code").text, "b = 2\n")
+  eq(locked(), false) eq(p.lib_name, "mine")
+  w.press(player, "redo")
+  eq(locked(), true)
+  -- a different program of the player with that name is only replaced by a second click
+  w.library.save(w.library.private(1), "two", "V = 9\n", "P1", 0)
+  w.press(player, "lib_copy_pack")
+  eq(w.note(player), "copy-replace")
+  eq(locked(), true) eq(own(w, "two"), "V = 9\n")
+  w.press(player, "lib_copy_pack")
+  eq(own(w, "two"), STD.two.source)
+  eq(locked(), false) eq(p.lib_private, true)
+  -- the same one is opened too
+  w.pick(player, "two", "std")
+  w.press(player, "lib_copy_pack")
+  eq(w.note(player), "copy-same")
+  eq(locked(), false)
+  -- Shift copies all, and leaves the editor as it is
+  w.pick(player, "two", "std")
+  w.press(player, "lib_copy_pack", nil, true)
+  eq(locked(), true) eq(p.lib_pack, "std")
+  eq(own(w, "one"), STD.one.source)
 end)

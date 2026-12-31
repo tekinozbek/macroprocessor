@@ -1745,8 +1745,8 @@ local function copied_note(player, copied, differ)
 end
 
 -- The copy button of the Shared library (shared = true) or a library mod (its prefix): the highlighted
--- program, or all of them with Shift.
-local function copy_shared(player, all, shared)
+-- program, or all of them with Shift. A copied program of a library mod is loaded, to edit it.
+local function copy_shared(player, proc, all, shared)
   local from = shelf_of(player, shared)
   local name, current_shared = gui.library_current(player)
   if not all and not (name and current_shared == shared and library.get(from, name)) then
@@ -1758,6 +1758,10 @@ local function copy_shared(player, all, shared)
   if not copied then return end
   if all then return copied_note(player, copied, differ) end
   if differ > 0 then return gui.library_message(player, { "macroprocessor.copy-replace", name }, true) end
+  -- (not over code that the player changed)
+  if shared ~= true and gui.source_text(player) == library.get(from, name).source then
+    load_program(player, proc, name, false)
+  end
   gui.library_message(player, { copied > 0 and "macroprocessor.copy-one" or "macroprocessor.copy-same", name })
 end
 
@@ -1944,10 +1948,10 @@ local function on_gui_click(event)
   if action == "lib_delete" then return lib_delete(player, false) end
   if action == "lib_delete_shared" then return lib_delete(player, true) end
   if action == "lib_share" then return lib_share(player) end
-  if action == "lib_copy_shared" then return copy_shared(player, event.shift, true) end
+  if action == "lib_copy_shared" then return copy_shared(player, proc, event.shift, true) end
   if action == "lib_copy_pack" then
     local _, from = gui.library_current(player) -- the library mod of the highlighted program
-    if type(from) == "string" then return copy_shared(player, event.shift, from) end
+    if type(from) == "string" then return copy_shared(player, proc, event.shift, from) end
     gui.disarm_library(player)
     return gui.library_message(player, { "macroprocessor.lib-pick-pack" })
   end

@@ -540,8 +540,8 @@ If the program is in the Shared library, write `from shared.alarms import alarm`
 library program, press **Save and deploy** to update every processor that imports it. If the new
 version changes a processor's code, its program starts again from the top.
 
-Some mods add programs to the Library too. They are in the list **Library mods**. Point at a program to see
-what it does, and type `help(std)` in the console to see what a library called `std` has. You import from
+Some mods add programs to the Library too. They are in the list **Library mods**. Type `help(std)` in
+the console to see what a library called `std` has. You import from
 it by that name: `from std.network import send`.
 
 The console explains your own programs too. Write a comment at the top of a program, and one right above each
