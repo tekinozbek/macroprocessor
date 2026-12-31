@@ -1398,8 +1398,8 @@ local function link(main_ast, main_source, opts, info)
       -- (a processor can carry a copy of a library mod that isn't there any more)
       local of_mod = from and from ~= SHARED and (libraries[from] or get and get(path) ~= nil)
       if path:find(".", 1, true) and from ~= SHARED and not of_mod then
-        err_at(n, "'" .. path .. "': only shared.name can have a dot"
-          .. (from and ", and no mod adds a library called '" .. from .. "'" or ""))
+        err_at(n, "'" .. path .. "': " .. (from and "no mod adds a library called '" .. from .. "'. "
+          or "") .. "Only shared.name and library.name can have a dot, where library is the name of a library mod")
       end
       if home == SHARED and not from then
         err_at(n, "a program in the Shared library can only import shared programs and programs of library mods, e.g. import shared."

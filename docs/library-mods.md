@@ -46,12 +46,15 @@ In `info.json`, make your mod depend on `macroprocessor`.
 | `localised_name` | The name of your library. It shows in the tooltip of the **Library mods** heading. |
 | `localised_description` | What your library is for. It shows below the name. |
 | `data.prefix` | The name that programs import from: up to 40 letters, digits and `_`, not starting with a digit. `shared`, `math`, `random`, reserved words and most builtins can't be used: the game says so while it loads. |
-| `data.programs` | Your programs by name. A name can have up to 40 letters, digits and `_`. |
+| `data.programs` | Your programs by name. A name can have up to 40 letters, digits and `_`, not starting with a digit. Reserved words such as `for` can't be used. |
 | `source` | The text of the program, up to 65,536 characters. |
 
 If something is wrong, or if two mods use the same prefix, the game stops while it loads and says why. Two mistakes
-only put a line in `factorio-current.log`: a field that Macroprocessor doesn't know, and a program that doesn't
-compile. So a mod can use fields of a newer Macroprocessor and still work with an older one.
+only put a line in `factorio-current.log`: a field that Macroprocessor doesn't know, and a program with a syntax
+error. So a mod can use fields of a newer Macroprocessor and still work with an older one.
+
+Other mistakes, such as an import of a program that doesn't exist, only show when a player runs a program that
+imports yours. So try each of your programs in the game.
 
 ## Help
 

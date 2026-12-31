@@ -3463,6 +3463,23 @@ test("library mods: help() shows a library that has the name of a help topic", f
   end
 end)
 
+test("help: a function of the player's own program shows after a library mod's program of that name", function()
+  local w, p, player = editor("", std(STD))
+  w.library.save(w.library.private(1), "std", "# Mine.\n\n# My function.\ndef one(n):\n    pass\n", "P1", 0)
+  local text = console(w, player, p, "help(std.one)")
+  has(text, "First line")
+  has(text, "In your own program std:")
+  has(text, "My function.")
+  assert(text:find("First line", 1, true) < text:find("My function.", 1, true))
+  assert(not console(w, player, p, "help(std.two)"):find("own program", 1, true))
+  -- without the mod there is only the player's own
+  w, p, player = editor("")
+  w.library.save(w.library.private(1), "std", "# My function.\ndef one(n):\n    pass\n", "P1", 0)
+  text = console(w, player, p, "help(std.one)")
+  has(text, "My function.")
+  assert(not text:find("In your own program", 1, true))
+end)
+
 test("cost: after a load, the time is divided by the ticks that were really timed", function()
   -- a profiler that counts 1 for each processor's tick
   local function profiler()

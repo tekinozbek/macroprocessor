@@ -704,7 +704,12 @@ local function lookup(topic, library)
   found[#found + 1] = of_mod
   local own, wrong
   if library and topic == "shared" then own = shared_library(library)
-  elseif library and not (of_mod and topic:find(".", 1, true)) then own, wrong = doc.find(topic, library.get) end
+  elseif library and of_mod and topic:find(".", 1, true) then
+    -- std.network: also the function network of a program of the player called std, which "from std import network" gives
+    local name = topic:match("^([%a_][%w_]*)%.[%a_][%w_]*$")
+    own = doc.find(topic, function(n) return n == name and library.get(n) or nil end)
+    if own then own = "In your own program " .. name .. ":\n" .. own end
+  elseif library then own, wrong = doc.find(topic, library.get) end
   found[#found + 1] = own
   if found[1] then return table.concat(found, "\n\n") end
   if wrong or wrong_mod then return wrong or wrong_mod end

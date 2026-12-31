@@ -3863,7 +3863,7 @@ test("imports: shared programs", function()
   -- only the shared programs that were imported are under shared.
   assert(lib_err("import shared.hyst\nx = shared.util.g()\n", lib):find("shared.util isn't imported here"))
   assert(lib_err("import shared\n", lib):find("import shared.name"))
-  assert(lib_err("import a.b\n", lib):find("only shared.name can have a dot"))
+  assert(lib_err("import a.b\n", lib):find("no mod adds a library called 'a'. Only shared.name and library.name can have a dot"))
   assert(lib_err("import shared.bad\n", lib):find("can only import shared programs"))
   assert(lib_err("import shared.nope\n", lib):find("no program called 'nope' in the Shared library"))
   -- shared is an ordinary name in a program that doesn't import it
@@ -3918,7 +3918,7 @@ test("imports: programs of a library mod", function()
   fails("import std.worse\n", "can only import programs of library mods")
   fails("import std.a\n", "no mod adds a library called 'std'", {}, {})
   fails("from std import a\n", "no program called 'std' in your programs", {}, {})
-  fails("import std.a.f\n", "only shared.name can have a dot")
+  fails("import std.a.f\n", "'std.a.f': Only shared.name and library.name can have a dot")
 end)
 
 test("library mods: mistakes are found when the game starts", function()
