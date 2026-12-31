@@ -929,6 +929,17 @@ test("console text box shows the log", function()
   vm_mod.append(lines, "\1Heading")
   gui.render_console(player, pane, lines)
   eq(box.text, "Heading", "help headings lose their marker")
+  -- the box is as tall as its text, also with line breaks in a text: otherwise it gets a scroll bar of its own
+  for i = 1, 30 do vm_mod.append(lines, "line " .. i) end
+  gui.render_console(player, pane, lines)
+  local plain = box.style.height
+  vm_mod.append(lines, "one\ntwo\n\nfour")
+  gui.render_console(player, pane, lines)
+  eq(box.style.height, plain + 4 * 20)
+  vm_mod.append(lines, string.rep("y", 60) .. "\n" .. string.rep("y", 60))
+  gui.render_console(player, pane, lines)
+  eq(box.style.height, plain + 6 * 20)
+  assert(box.style.width < gui.VIEW_W, "only the longest line counts for the width")
   storage.console_follow[1] = nil
   storage.pending_scroll = nil
   vm_mod.append(lines, "e")

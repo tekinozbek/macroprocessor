@@ -873,12 +873,15 @@ function M.render_console(player, pane, lines)
   local mode = M.time_mode(player)
   if t.seq == seq and t.clears == clears and t.n == #lines and (t.edits or 0) == edits
     and t.time == mode then return end
-  local out, longest = {}, 0
+  local out, longest, height = {}, 0, 0
   for i = 1, #lines do
     local text = vm_mod.show_line(lines[i], mode)
     if text:sub(1, 1) == "\1" then text = text:sub(2) end -- help() heading
     out[i] = text
-    if #text > longest then longest = #text end
+    for line in (text .. "\n"):gmatch("([^\n]*)\n") do -- print("a\nb") is one line of the log, but two here
+      height = height + 1
+      if #line > longest then longest = #line end
+    end
   end
   local text = table.concat(out, "\n")
   -- New: lines were added (seq also counts when the log is full and old lines drop off), the console
@@ -887,7 +890,7 @@ function M.render_console(player, pane, lines)
   local new = t.seq ~= seq or t.clears ~= clears or ((t.edits or 0) ~= edits and box.text ~= text)
   box.text = text
   box.style.width = math.max(LOG_INNER_W, math.ceil(longest * CHAR_WIDTH) + PAD_H)
-  box.style.height = math.max(LOG_INNER_H, #lines * LINE_HEIGHT + PAD_V)
+  box.style.height = math.max(LOG_INNER_H, height * LINE_HEIGHT + PAD_V)
   box.tags = { seq = seq, clears = clears, n = #lines, edits = edits, time = mode }
   if new and M.following(player) then M.request_scroll(player) end
 end
