@@ -2093,10 +2093,10 @@ local function stats_command(cmd)
     player.print("Macroprocessor stats are already being measured. That can take up to 5 minutes.")
     return
   end
-  player.print(string.format("Timing every Macroprocessor for %d ticks (%.1f seconds)...", ticks, ticks / 60))
+  player.print(string.format("Timing Macroprocessors for %d ticks (%.1f seconds)...", ticks, ticks / 60))
 end
 commands.add_command("macroprocessor-stats",
-  "[ticks] - Times every Macroprocessor for a while (default 300 ticks, 5 seconds) and lists the busiest.",
+  "[ticks] - Times the Macroprocessors of your force for a while (default 300 ticks, 5 seconds) and lists the busiest. Admins see those of all forces.",
   stats_command)
 
 -- Console lines for the remote interface: stamps as plain "[tick]" text.

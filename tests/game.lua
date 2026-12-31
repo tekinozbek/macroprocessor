@@ -3251,7 +3251,7 @@ test("cost: after a load, the time is divided by the ticks that were really time
   end
   local storage, printed = { open_guis = { 7 } }, {}
   local env = setmetatable({ storage = storage, helpers = { create_profiler = profiler }, game = { tick = 0,
-    get_player = function() return { valid = true, print = function(m) printed[#printed + 1] = m end } end } }, { __index = _G })
+    get_player = function() return { valid = true, admin = true, force = { index = 1 }, print = function(m) printed[#printed + 1] = m end } end } }, { __index = _G })
   local function load_cost() return assert(load(World.read_file("script/cost.lua"), "cost", "t", env))() end
   local cost = load_cost()
   local function tick(now)
@@ -3276,4 +3276,32 @@ test("cost: after a load, the time is divided by the ticks that were really time
   eq(time[2].n, 1, "the window that the load was in")
   eq(printed[1][#printed[1]].n, 1, "all processors")
   eq(printed[2][#printed[2]].n, 1, "one processor")
+end)
+
+test("stats: players see the processors of their own force, and admins see all", function()
+  local w = World.new()
+  w.build({ player = 1, source = "ours = 1\nwhile True: wait()\n" })
+  w.build({ player = 2, force = 2, source = "theirs = 1\nwhile True: wait()\n" })
+  local function stats(player)
+    local from = #player.printed
+    w.commands["macroprocessor-stats"]({ player_index = player.index, parameter = "10" })
+    w.tick(15)
+    local out = {}
+    for i = from + 1, #player.printed do
+      local line = player.printed[i]
+      if type(line) == "table" then
+        local parts = {}
+        for _, x in ipairs(line) do parts[#parts + 1] = type(x) == "table" and "" or tostring(x) end
+        line = table.concat(parts)
+      end
+      out[#out + 1] = line
+    end
+    return table.concat(out, "\n")
+  end
+  local text = stats(w.players[1])
+  has(text, " 1 processors of your force") has(text, "ours") has_not(text, "theirs")
+  text = stats(w.players[2])
+  has(text, " 1 processors of your force") has(text, "theirs") has_not(text, "ours")
+  text = stats(w.player(3, { admin = true }))
+  has(text, " 2 processors.") has(text, "ours") has(text, "theirs")
 end)

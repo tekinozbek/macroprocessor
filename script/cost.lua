@@ -161,9 +161,11 @@ function M.tick_stats(now, processors, describe)
   c.stats = nil
   local player = game.get_player(st.player)
   if not (player and player.valid) then sample = {} return end
+  -- the list shows where processors are and what they run, so only admins see those of other forces
+  local all, force = player.admin, player.force.index
   local rows = {}
   for unit, proc in pairs(processors) do
-    if proc.entity and proc.entity.valid then
+    if proc.entity and proc.entity.valid and (all or proc.entity.force.index == force) then
       rows[#rows + 1] = { unit = unit, proc = proc, steps = st.steps[unit] or 0 }
     end
   end
@@ -175,10 +177,10 @@ function M.tick_stats(now, processors, describe)
     return a.unit < b.unit
   end)
   local total = profiler()
-  for _, p in pairs(sample) do total.add(p) end
+  for _, r in ipairs(rows) do total.add(get(sample, r.unit)) end
   total.divide(sample_ticks)
   player.print({ "", "Macroprocessor stats over ", tostring(st.ticks), " ticks, ", tostring(#rows),
-    " processors. Script time per tick for all of them: ", total })
+    all and " processors" or " processors of your force", ". Script time per tick for all of them: ", total })
   for i = 1, math.min(M.TOP, #rows) do
     local r = rows[i]
     local p = get(sample, r.unit)

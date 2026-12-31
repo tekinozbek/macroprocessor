@@ -641,9 +641,9 @@ time it takes per tick, averaged over the last second while the editor is open, 
 uses, in items (see the size limits in section 1). Point at a row to see what it means. Last, Owner names the player whose own programs
 the program's plain imports come from (6.5), or says "(none yet)".
 
-The `/macroprocessor-stats [ticks]` chat command times every processor for 300 ticks (or the given
-number, up to 18000) and lists the ten that run the most steps, with their time per tick and a map
-link. The times are measured on your computer and differ between players, so the list is ranked by
+The `/macroprocessor-stats [ticks]` chat command times the processors of your force for 300 ticks
+(or the given number, up to 18000) and lists the ten that run the most steps, with their time per tick
+and a map link. Admins see the processors of all forces. The times are measured on your computer and differ between players, so the list is ranked by
 steps.
 
 The buttons grey out when they would do nothing: Run while the editor's code is already running,
