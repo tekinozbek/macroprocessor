@@ -210,7 +210,8 @@ per 16 signals).
 ## Cost (steps per tick while waiting, out of the processor's budget)
   0                     wait_signal, wait_lt/gt/lte/gte/eq/neq, wait_any
                         (named signals), wait_power
-  1 per 16 signals      wait_empty, wait_nonempty
+  1 per 16 signals      wait_empty, wait_nonempty. When wait_nonempty
+                        ends, it costs 1 per 4 signals more, once.
   1 per 4 signals       wait_change, ANY_SIGNAL, EVERY_SIGNAL: they read
                         the whole wire. Over a tick's budget, they check
                         less often than every tick.
@@ -296,7 +297,8 @@ Pausing the processor also pauses its timers.
 - A program that reaches its end keeps running while handlers are
   installed. halt() ends it and its handlers.
 - Checks cost what the matching wait costs (see help(events)), and the
-  handler's own code spends steps like any other code.]],
+  handler's own code spends steps like any other code. on_nonempty costs
+  1 step per 4 signals more in the check that calls its function.]],
   control = [[
 ## Run, Pause, Stop, Reset
 The editor's buttons and the Macroprocessor signals of the same names

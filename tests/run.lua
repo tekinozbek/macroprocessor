@@ -2136,6 +2136,78 @@ test("event handlers: whole-wire checks pay from the budget", function()
   assert(reads < 41, "reads " .. reads)
 end)
 
+test("event handlers: a condition that stays true costs only its check, and fires again after it was false", function()
+  local values = require("script.values")
+  local all = "[('x1', 1), ('x2', 2), ('x3', 3), ('x4', 4), ('x5', 5), ('x6', 6), ('x7', 7), ('x8', 8), ('x9', 9),"
+    .. " ('signal-A', 30)]"
+  -- handler, the steps of a check of 16 signals while it's true, what is printed each time it fires,
+  -- and whether it is also true on an empty wire
+  for _, c in ipairs({ { "on_nonempty(WIRE, print)", 1, all }, { "on_empty(input.green, lambda: print('empty'))", 0, "empty" },
+      { "on_gt(EVERY_SIGNAL, 0, WIRE, print)", 4, all, true }, { "on_gt(ANY_SIGNAL, 25, WIRE, print)", 4, "signal-A 30" },
+      { "on_gt('A', 25, WIRE, print)", 0, "signal-A 30" }, { "on_any('A', WIRE, print)", 0, "signal-A 30" } }) do
+    for _, wire in ipairs({ "input.red", "input" }) do
+      local src = c[1]:gsub("WIRE", wire)
+      local vm, host = vm_mod.new(assert(compiler.compile(src, resolve))), make_host()
+      local function fill(n)
+        host.red = { ["virtual:signal-A"] = 30 }
+        for i = 1, n - 1 do host.red["item:x" .. i] = i end
+      end
+      local sorts, sorted_keys = 0, values.sorted_keys
+      values.sorted_keys = function(...) sorts = sorts + 1 return sorted_keys(...) end
+      local names = 0
+      host.signal_name = function(key) names = names + 1 return values.short_signal(key) end
+      local work, touch = 0, values.touch
+      values.touch = function(n) work = work + n return touch(n) end
+      local t = -1
+      local function tick() -- returns the steps of the check
+        t = t + 1
+        host.now = t
+        work = 0
+        vm_mod.wake(vm, t, host, 1000)
+        local cost = math.floor(work / 4)
+        if vm.status == "running" then vm_mod.run(vm, host, 1000) end
+        return cost
+      end
+      local function fired() -- what was printed since the last call
+        local list = {}
+        for _, line in ipairs(vm.log) do
+          line = line:gsub("^\2%[%d+%] ", "")
+          if not line:find("end of program", 1, true) then list[#list + 1] = line end
+        end
+        vm.log = {}
+        return table.concat(list, "|")
+      end
+      local ok, e = pcall(function()
+        fill(10)
+        for _ = 1, 5 do tick() end
+        eq(fired(), c[3], src .. ": the first time")
+        fill(16)
+        sorts, names = 0, 0
+        for _ = 1, 100 do eq(tick(), c[2], src .. ": steps") end
+        eq(fired() .. sorts .. names, "00", src .. ": while it stays true")
+        if c[1]:find("on_empty", 1, true) then return end
+        -- red and green that cancel out are an empty wire
+        if wire == "input" then
+          for k, v in pairs(host.red) do host.green[k] = -v end
+        elseif c[4] then host.red = { ["virtual:signal-A"] = 0, ["item:x1"] = -1 }
+        else host.red = {} end
+        for _ = 1, 3 do tick() end
+        eq(fired(), "", src .. ": no signals")
+        host.green = {}
+        if c[4] then -- (true on an empty wire too, so it needs a signal that fails)
+          host.red = { ["item:x1"] = -1 }
+          tick()
+        end
+        fill(10)
+        for _ = 1, 3 do tick() end
+        eq(fired(), c[3], src .. ": the second time")
+      end)
+      values.sorted_keys, values.touch = sorted_keys, touch
+      if not ok then error(e, 0) end
+    end
+  end
+end)
+
 test("event handlers: steady signals whose checks cost all the steps don't stop the program", function()
   -- signals on the wire, steps per tick, steps that a check costs, the most ticks it may take
   for _, c in ipairs({ { 124, 32, 31, 700 }, { 128, 32, 32, 60 }, { 200, 32, 50, 60 }, { 252, 32, 63, 90 },
@@ -3553,7 +3625,7 @@ wait_nonempty() => 1233 175
 wait_empty(timeout=2) => 1217 174
 on_change(input.red,lambda c:c); wait(3); halt() => 1232 183
 on_change(input.red,sorted); wait(5); halt() => 1230 185
-on_nonempty(input.red,sorted); wait(5); halt() => 1215 207
+on_nonempty(input.red,sorted); wait(5); halt() => 1215 204
 wait_until(lambda: len(xs+xs)>999,timeout=3) => 1335 177
 x=1 => 1213 173
 x=-5 => 1213 173

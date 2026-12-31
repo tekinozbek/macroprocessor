@@ -452,7 +452,8 @@ To wait for a rising edge, use `wait_eq(s, 0)` and then `wait_neq(s, 0)`.
 
 Choosing a wait: while waiting, the single-signal waits (`wait_signal`, `wait_lt` / `gt` / `lte` /
 `gte` / `eq` / `neq`, and `wait_any` with named signals) and `wait_power` cost 0 steps. `wait_empty` and
-`wait_nonempty` cost 1 step per 16 signals on the wire. `wait_change`, `ANY_SIGNAL` and
+`wait_nonempty` cost 1 step per 16 signals on the wire. When `wait_nonempty` ends, it costs 1 step per 4
+signals more, once. `wait_change`, `ANY_SIGNAL` and
 `EVERY_SIGNAL` read the whole wire, which costs 1 step per 4 signals a tick from that tick's budget.
 `wait_until(f)` costs all of `f()` every tick, and a `while` loop with `wait()` costs its whole
 body every tick. Often several of these can express the same condition, for example `wait_nonempty()`, `wait_neq(ANY_SIGNAL, 0)` and
@@ -567,7 +568,8 @@ on_change(input.red, print)         # log every change on the red wire
   runs out of steps continues on the next tick, and the main program waits for it. The checks cost what
   the matching waits cost while waiting (see "Choosing a wait" in 6.1): 0 steps for one named
   signal, `on_power` and `on_timer`, 1 step per 16 signals for `on_empty` and `on_nonempty`, and 1 step per 4
-  signals for `on_change`, `ANY_SIGNAL` and `EVERY_SIGNAL`. If one check of all handlers costs all the
+  signals for `on_change`, `ANY_SIGNAL` and `EVERY_SIGNAL`. `on_nonempty` costs 1 step per 4 signals more
+  in the check that calls its function. If one check of all handlers costs all the
   steps of a tick or more, the program gets one or two ticks for itself before the next check. A change that
   comes and goes in that time is missed. In game time, a one-signal handler costs
   one circuit read per tick. A processor with an input wire already makes four (for the run, pause,

@@ -829,7 +829,7 @@ local function check_handlers(vm, host)
   for i = 1, #hs do
     local h = hs[i]
     if h and not h.pending then
-      local r = M.check_wait(vm, host, h, false)
+      local r = M.check_wait(vm, host, h, false, h.prev)
       local hit
       if h.kind == "change" or h.kind == "signal" or h.kind == "timer" then
         hit = r ~= nil
@@ -2005,7 +2005,7 @@ end
 -- Checks an event wait. Returns the value wait_*() gives back when it fires,
 -- or nil to keep waiting. `first` is the check made when the call starts:
 -- thresholds, wait_any and wait_power can fire at once, changes can't.
-local function check_any(host, w, first)
+local function check_any(host, w, first, held)
   local kind = w.kind
   if kind == "signal" then
     if first then return nil end
@@ -2023,18 +2023,20 @@ local function check_any(host, w, first)
     if (kind == "any" or cmp(value, w.value)) and (first_key == nil or k < first_key) then first_key = k end
   end
   if not first_key then return nil end
+  if held then return true end
   return sig_result(host, first_key, wire_signals(v, entries, ekeys).s[first_key], v[first_key])
 end
 
 -- EVERY_SIGNAL: fires when every signal on the wire passes the comparison, and
 -- (like vanilla Everything) at once on an empty wire. Returns the list of
 -- (sig, v) on the wire, in iteration order ([] when it was empty).
-local function check_every(host, w)
+local function check_every(host, w, held)
   local v, entries, ekeys = wire_values(host, w.chan)
   local cmp = CMP[w.kind]
   for _, value in pairs(v) do
     if not cmp(value, w.value) then return nil end
   end
+  if held then return true end
   local now = wire_signals(v, entries, ekeys)
   local keys = V.sorted_keys(v)
   local out = {}
@@ -2042,10 +2044,12 @@ local function check_every(host, w)
   return V.list(out, #keys)
 end
 
-function M.check_wait(vm, host, w, first)
+-- `held`: w is a handler whose condition was true at the last check too. It can't fire, so instead of the
+-- value for its call (a sorted list of the whole wire, for some) this returns only true.
+function M.check_wait(vm, host, w, first, held)
   local kind = w.kind
-  if w.any then return check_any(host, w, first) end
-  if w.every then return check_every(host, w) end
+  if w.any then return check_any(host, w, first, held) end
+  if w.every then return check_every(host, w, held) end
   if kind == "empty" or kind == "nonempty" then
     -- cheap while waiting: only looks for the first non-zero entry, no per-signal work, but the
     -- engine still hands over the whole wire, so a check costs 1 step per 16 signals
@@ -2069,6 +2073,7 @@ function M.check_wait(vm, host, w, first)
     end
     if kind == "empty" then return (not has) or nil end
     if not has then return nil end
+    if held then return true end
     -- fired: return the wire, like wait_change (V.touch is only paid now)
     local now = vec_read(vm, host, w.chan)
     local out = {}
@@ -2110,13 +2115,13 @@ function M.check_wait(vm, host, w, first)
   elseif kind == "any" then
     for _, s in ipairs(w.sigs) do
       local v = host.read(w.chan, s.sig) or 0
-      if v ~= 0 then return sig_result(host, s.key, s.sig, v) end
+      if v ~= 0 then return held or sig_result(host, s.key, s.sig, v) end
     end
     return nil
   else
     local s = w.sigs[1]
     local v = host.read(w.chan, s.sig) or 0
-    if CMP[kind](v, w.value) then return sig_result(host, s.key, s.sig, v) end
+    if CMP[kind](v, w.value) then return held or sig_result(host, s.key, s.sig, v) end
     return nil
   end
 end

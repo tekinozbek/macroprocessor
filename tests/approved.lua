@@ -16,4 +16,14 @@ local BYTECODE = "the bytecode is different, so running programs restart"
 local NO_COMPILE = "doesn't compile any more"
 
 return {
+  ["v1.4.1"] = {
+    {
+      changelog = "on_nonempty costs 1 step per 16 signals while the wire keeps its signals",
+      programs = function(kind, source, before, now)
+        if not source:find("\non_nonempty(", 1, true) then return false end
+        return kind == TIMING or kind == RESULT and before:find("^running\n") and now:find("^running\n") -- (it gets further)
+      end,
+      saves = function(name) return name == "handlers_only" end, -- (it has an on_nonempty)
+    },
+  },
 }
