@@ -856,7 +856,9 @@ local function on_settings_pasted(event)
     local lib, owner_name
     if sp.import_owner then lib, owner_name = library_owner(sp, event.player_index) end
     local shown, editors, before = shown_text(dp)
-    start_program(dp, sp.source, copy_runs(sp), nil, carried(imports_of(sp), dst.force.index, lib), owner_name)
+    local imports = imports_of(sp)
+    set_imports(dp, imports) -- (also when it doesn't compile, for the next try)
+    start_program(dp, sp.source, copy_runs(sp), nil, carried(imports, dst.force.index, lib), owner_name)
     dp.import_owner = sp.import_owner
     dp.lib_name, dp.lib_private, dp.lib_owner = sp.lib_name, sp.lib_private, sp.lib_owner
     dp.lib_pack, dp.lib_unrun = sp.lib_pack, sp.lib_unrun

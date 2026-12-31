@@ -391,6 +391,38 @@ test("game: a mod update restarts, rewinds or keeps a program whose bytecode cha
   eq(m.storage.processors[units.paused].vm.status, "halted")
 end)
 
+test("game: a pasted program that doesn't compile brings its imports", function()
+  local main = "import m\nprint(m.x)\n"
+  -- the processor it is pasted on: with an m of its own, with another import, or empty
+  for _, before in ipairs({ { macroprocessor_source = main, macroprocessor_imports = { m = "x = 2\n" } },
+      { macroprocessor_source = "import other\n", macroprocessor_imports = { other = "x = 3\n" } }, {} }) do
+    local w = World.new()
+    local _, from = w.build({ player = 1, tags = { macroprocessor_source = main .. "bad =", macroprocessor_imports = { m = "x = 1\n" } } })
+    local p, e = w.build({ player = 1, tags = before })
+    w.raise("on_entity_settings_pasted", { player_index = 1, source = from, destination = e })
+    assert(p.compile_error)
+    -- after a save, and copied once more
+    local l = World.load(w.save())
+    local q, f = l.build({ player = 1, source = "" })
+    l.raise("on_entity_settings_pasted", { player_index = 1, source = l.entities[e.unit_number], destination = f })
+    for _, proc in ipairs({ l.storage.processors[e.unit_number], q }) do
+      eq(l.storage.import_texts[proc.import_ids.m], "x = 1\n")
+      eq(proc.import_ids.other, nil)
+      l.open(l.players[1], proc.entity)
+      l.type(l.players[1], main)
+      l.press(l.players[1], "run")
+      l.tick(2)
+      has(l.log(proc), "\n1\nfinished")
+    end
+  end
+  -- and without imports, the ones from before go
+  local w = World.new()
+  local _, from = w.build({ player = 1, source = "bad =" })
+  local p, e = w.build({ player = 1, tags = { macroprocessor_source = main, macroprocessor_imports = { m = "x = 2\n" } } })
+  w.raise("on_entity_settings_pasted", { player_index = 1, source = from, destination = e })
+  eq(p.import_ids, nil)
+end)
+
 -- The editor ------------------------------------------------------------------------------------------
 
 local function editor(src, opts)
