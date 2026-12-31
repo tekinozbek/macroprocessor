@@ -1,4 +1,31 @@
 ---------------------------------------------------------------------------------------------------
+Version: 1.4.1
+Date: 2026-12-31
+  Features:
+    - Other mods can now add programs to the Library. They are in the new list Library mods, and your
+      programs can import them. You can read and run them, and copy one to change it. Without such a mod
+      the list isn't there. docs/library-mods.md explains how to make one.
+    - on_timer(60, f) calls the function f every 60 ticks, while the program does its own work. Programs
+      that already use the name on_timer for something of their own keep working.
+    - help() now explains your own programs too. help(alarms) shows the comment at the top of your program
+      alarms and a list of its functions, and help(alarms.ring) shows the comment above one function. It
+      also works for shared programs, such as help(shared.alarms). help(shared) lists all of them.
+  Changes:
+    - Every program has its own undo steps, so Undo no longer goes back to another program. If you load
+      another program and come back, you can still undo your edits. If you left without saving, Undo
+      brings your changes back.
+    - The editor is as wide as the train stop window.
+    - The Debug pane is easier to read. Variables are in two columns, and memory is shown in percent.
+    - /macroprocessor-stats shows only the processors of your own force. Admins still see all of them.
+    - Some errors and texts are clearer, for example about what the limit is.
+  Bugfixes:
+    - The console no longer gets a second scroll bar when a printed text has a line break in it.
+    - Blueprints and copies of a Macroprocessor no longer lose their imports when one of the imported
+      programs is called entity. A changed blueprint could also stop the game with an error.
+    - Save and deploy of your own program called shared.m, for example, no longer replaces the shared
+      program m in the processors that import it.
+    - The script time is now right in the first second after you load a save.
+---------------------------------------------------------------------------------------------------
 Version: 1.4.0
 Date: 2026-12-30
   Features:
