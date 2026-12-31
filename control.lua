@@ -513,8 +513,10 @@ local function recompile_after_update(proc)
   local vm = proc.vm
   if vm and carry_on(vm, prog) then return end
   local was_running = vm and not vm.paused and (vm.status == "running" or vm.status == "waiting")
+  local lines = gui.console_lines(proc) -- keep the console, also of a program that didn't compile before
   proc.vm = vm_mod.new(prog)
-  if vm then proc.vm.log = vm.log end -- keep the console
+  proc.vm.log = lines
+  proc.console = nil
   if not was_running then
     proc.vm.status = "halted"
     proc.vm.stopped = true

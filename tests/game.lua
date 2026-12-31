@@ -391,6 +391,23 @@ test("game: a mod update restarts, rewinds or keeps a program whose bytecode cha
   eq(m.storage.processors[units.paused].vm.status, "halted")
 end)
 
+test("game: a program that compiles again after a mod update keeps its console", function()
+  local w = World.new()
+  local p, e = w.build({ player = 1, source = "import shared.m\nprint(shared.m.x)\n" })
+  assert(p.compile_error)
+  local player = w.players[1]
+  w.open(player, e)
+  w.enter(player, "mp_console_input", "print(42)")
+  w.library.save(w.library.shared(1), "m", "x = 2\n", "P1", 0)
+  w.configuration_changed()
+  eq(p.compile_error, nil)
+  eq(w.log(p), ">>> print(42)\n42\nprogram reloaded after mod update")
+  eq(p.console, nil)
+  local l = World.load(w.save())
+  l.configuration_changed()
+  eq(l.log(l.storage.processors[e.unit_number]), w.log(p))
+end)
+
 test("game: a pasted program that doesn't compile brings its imports", function()
   local main = "import m\nprint(m.x)\n"
   -- the processor it is pasted on: with an m of its own, with another import, or empty
