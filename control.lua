@@ -1006,8 +1006,9 @@ end
 -- turns non-zero (holding it does nothing more). When several turn on in the
 -- same tick, only the strongest acts: reset, then stop, then pause, then run.
 -- A processor's first ticks after it's built only record what is on the wire (PRIME_TICKS).
+local NO_CTL = {} -- (never written to)
 local function circuit_control(proc, entity)
-  local prev = proc.ctl or {}
+  local prev = proc.ctl or NO_CTL
   local prime = prev.prime == true and 1 or prev.prime -- (true: a save from 1.3.1 or older)
   local left = prime and prime > 1 and prime - 1 or nil
   if not (entity.get_circuit_network(W.combinator_input_red) or entity.get_circuit_network(W.combinator_input_green)) then
@@ -1045,16 +1046,18 @@ local function read_power(proc, entity)
   proc.frozen = entity.is_freezable and entity.frozen or false
 end
 
+-- Asleep in wait(n) with no wait_until timeout to watch: nothing to do until wake_tick, with or
+-- without power.
+local function asleep(vm, now)
+  return vm.status == "waiting" and not vm.wait and vm.wake_tick and now < vm.wake_tick
+    and not (vm.untils and vm.untils[1]) and not (vm.handlers and vm.handlers[1])
+end
+
 -- Returns the number of program steps run.
 local function step(proc, unit, entity, now, budget)
   local vm = proc.vm
   if not vm or vm.paused or (vm.status ~= "running" and vm.status ~= "waiting") then return 0 end
-  -- asleep in wait(n) with no wait_until timeout to watch: nothing to do until wake_tick, with or
-  -- without power (checked first: most programs sleep most of the time)
-  if vm.status == "waiting" and not vm.wait and vm.wake_tick and now < vm.wake_tick
-      and not (vm.untils and vm.untils[1]) and not (vm.handlers and vm.handlers[1]) then
-    return 0
-  end
+  if asleep(vm, now) then return 0 end
   read_power(proc, entity)
   if proc.no_power or proc.frozen then
     vm_mod.unpowered(vm)
@@ -1122,10 +1125,12 @@ end
 
 -- step() for one processor, turning a Lua error into a program error.
 local function step_safely(proc, unit, entity, now, budget)
+  local vm = proc.vm
+  -- (checked first: most programs sleep most of the time. After an upgrade its outputs are still to be written)
+  if vm and not vm.dirty and asleep(vm, now) then return 0 end
   local failed = failure(proc)
   local ok, e = pcall(step, proc, unit, entity, now, budget)
   local steps = ok and e or 0
-  local vm = proc.vm
   if not ok and vm then
     vm.status = "error"
     vm.error = "internal: " .. tostring(e)
