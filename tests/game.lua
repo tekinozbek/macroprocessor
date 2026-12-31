@@ -3584,3 +3584,28 @@ test("library mods: read-only code, with the note, Undo, and the copy button", f
   eq(locked(), true) eq(p.lib_pack, "std")
   eq(own(w, "one"), STD.one.source)
 end)
+
+test("deploy: an own program named like one of a library mod or the Shared library changes no processor", function()
+  for _, name in ipairs({ "std.one", "shared.m" }) do
+    local w, _, player = editor("x = 1\n", std(STD))
+    local lib = w.library
+    lib.save(lib.shared(1), "m", "def f():\n    return 1\n", "P1", 0)
+    local q, e = w.build({ player = 1, source = "import " .. name .. "\nprint(" .. name .. ".f())\nwait(9999)\n" })
+    w.tick(30)
+    eq(q.compile_error, nil)
+    local vm, log = q.vm, w.log(q)
+    w.type(player, "def f():\n    return 99\n")
+    w.press(player, "lib_save")
+    w.enter(player, "mp_lib_name", name)
+    eq(own(w, name), "def f():\n    return 99\n", "it can still be saved")
+    w.press(player, "lib_deploy")
+    w.tick(30)
+    eq(q.vm, vm, name)
+    eq(w.log(q), log)
+    -- also not on its next Run
+    w.open(player, e)
+    w.press(player, "reset")
+    w.tick(30)
+    assert(not w.log(q):find("99", 1, true), w.log(q))
+  end
+end)

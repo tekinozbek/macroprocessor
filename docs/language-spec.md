@@ -690,7 +690,8 @@ fade after a few seconds.
 - Save (to the right of that line) writes the editor text back to the loaded program, mine or
   shared, or asks for a name (a new program of your own) if none is loaded or you can't change it. Processors that
   import it keep the version they were compiled with.
-- Save and deploy saves the same way, then updates every processor that imports the program (6.5).
+- Save and deploy saves the same way, then updates every processor that imports the program (6.5). Nothing imports a
+  program with a dot in its name: `std.network` always means the one of the library mod.
 - + starts a new, empty program in the editor. The processor keeps running its program until you press
   Run. If the code in the editor isn't saved, it first asks if you want to save it.
 - The copy button next to + saves the text in the editor under a new name in your own list. The program that

@@ -1399,6 +1399,8 @@ end
 -- (proc.import_error, shown in its editor).
 -- Returns updated (processors whose program changed), failed.
 local function update_importers(shelf, name, source, force_index)
+  -- (a player's own std.network or shared.m can't be imported: those names mean programs of others)
+  if name:find(".", 1, true) then return 0, 0 end
   local key = shelf.shared and ("shared." .. name) or name
   local units = {}
   for unit, proc in pairs(storage.processors) do
