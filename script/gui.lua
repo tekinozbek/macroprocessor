@@ -1301,8 +1301,9 @@ function M.disarm_library(player)
   M.clear_note(player, true)
 end
 
--- Copying over a different program of the player needs a second click. what: a name, or "*" for all.
+-- Copying over a different program of the player needs a second click. what: a name, or M.COPY_ALL.
 -- shared: from the Shared library or a library mod (its prefix), else from My blueprints.
+M.COPY_ALL = "[all]" -- (no program can have this name)
 local function copy_tags(player, shared)
   if type(shared) == "string" then return el(player, "mp_lib_pack_copy") end
   return el(player, shared and "mp_lib_shared_copy" or "mp_book_list")

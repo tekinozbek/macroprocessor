@@ -2242,6 +2242,35 @@ test("blueprints: ones that the game hasn't sent yet appear by themselves", func
   eq(w.storage.blueprint_programs[1], nil, "kept only while the editor is open")
 end)
 
+test("blueprints: a program called * isn't all programs", function()
+  local book = make_book({ ["*"] = "x = 1\n", b = "x = 1\n" })
+  local w, p, player = editor(LOOP)
+  local lib = w.library
+  for _, name in ipairs({ "*", "b" }) do lib.save(lib.private(1), name, "x = 2\n", "P1", 0) end
+  player.blueprints = { book }
+  w.open(player, p.entity)
+  local function mine() return (own(w, "*") .. own(w, "b")):gsub("%s", "") end
+  pick_book(w, player, "*")
+  eq(w.note(player), "copy-replace")
+  w.press(player, "book_copy_all")
+  eq(w.note(player), "copy-differ")
+  eq(mine(), "x=2x=2")
+  pick_book(w, player, "*")
+  eq(w.note(player), "copy-replace", "and the other way round")
+  eq(mine(), "x=2x=2")
+  pick_book(w, player, "*")
+  eq(mine(), "x=1x=2")
+  -- the same for the Shared library
+  for _, name in ipairs({ "*", "b" }) do lib.save(lib.shared(1), name, "x = 3\n", "P1", 0) end
+  w.open(player, p.entity)
+  w.pick(player, "*", true)
+  w.press(player, "lib_copy_shared")
+  eq(w.note(player), "copy-replace")
+  w.press(player, "lib_copy_shared", nil, true)
+  eq(w.note(player), "copy-differ")
+  eq(mine(), "x=1x=2")
+end)
+
 test("blueprints: a new book keeps the shared programs that this save doesn't have", function()
   local w1, _, player1 = editor(LOOP)
   local lib = w1.library

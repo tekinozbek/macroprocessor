@@ -1715,7 +1715,7 @@ local function copy_programs(player, names, find, shared, what)
   -- (for one program the player was asked about unsaved code, but not for all of them)
   local function outdated(name, own)
     return not shared and blueprints.state(player, name) == "newer"
-      and not (what == "*" and open == name and not open_shared and gui.source_text(player) ~= own.source)
+      and not (what == gui.COPY_ALL and open == name and not open_shared and gui.source_text(player) ~= own.source)
   end
   for _, name in ipairs(names) do
     local from, own = find(name), library.get(shelf, name)
@@ -1765,7 +1765,7 @@ local function copy_shared(player, proc, all, shared)
     return gui.library_message(player, { "macroprocessor.lib-pick-shared" })
   end
   local copied, differ = copy_programs(player, all and library.names(from) or { name },
-    function(n) return library.get(from, n) end, shared, all and "*" or name)
+    function(n) return library.get(from, n) end, shared, all and gui.COPY_ALL or name)
   if not copied then return end
   if all then return copied_note(player, copied, differ) end
   if differ > 0 then return gui.library_message(player, { "macroprocessor.copy-replace", name }, true) end
@@ -1807,7 +1807,7 @@ end
 
 local function book_copy_all(player)
   local programs = blueprints.get(player).programs
-  local copied, differ = copy_programs(player, blueprints.names(player), function(n) return programs[n] end, false, "*")
+  local copied, differ = copy_programs(player, blueprints.names(player), function(n) return programs[n] end, false, gui.COPY_ALL)
   if copied then copied_note(player, copied, differ) end
 end
 
