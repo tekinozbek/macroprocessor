@@ -52,6 +52,19 @@ function M.remember(program, from)
   end
 end
 
+-- The imported texts in a blueprint's tag, without anything that isn't text (anyone can make a
+-- blueprint with other things in it). nil: none.
+function M.texts_only(imports)
+  local texts
+  for name, s in pairs(type(imports) == "table" and imports or {}) do
+    if type(name) == "string" and type(s) == "string" then
+      texts = texts or {}
+      texts[name] = s
+    end
+  end
+  return texts
+end
+
 local function read_blueprint(record, into)
   if record.get_blueprint_entity_count() == 0 then return end -- (only floor tiles)
   local name = record.get_blueprint_entity_tag(1, TAG_NAME)
@@ -64,7 +77,7 @@ local function read_blueprint(record, into)
   if other and other.version >= version then return end
   local imports = record.get_blueprint_entity_tag(1, TAG_IMPORTS)
   local history = record.get_blueprint_entity_tag(1, TAG_HISTORY)
-  into.programs[name] = { source = source, version = version, imports = type(imports) == "table" and imports or nil,
+  into.programs[name] = { source = source, version = version, imports = M.texts_only(imports),
     history = type(history) == "string" and history or nil }
 end
 

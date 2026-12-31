@@ -2314,6 +2314,26 @@ test("blueprints: a new book keeps the shared programs that this save doesn't ha
   eq(imports(World.record(player4.cursor_stack), "main")["shared.s"], "x = 7\n")
 end)
 
+test("blueprints: imports in a book that aren't text are left out", function()
+  local function record(imports)
+    local tags = { macroprocessor_source = "x = 1\n", macroprocessor_imports = imports, macroprocessor_program = "a",
+      macroprocessor_program_version = 1 }
+    return { valid = true, type = "blueprint", get_blueprint_entity_count = function() return 1 end,
+      get_blueprint_entity_tag = function(_, name) return tags[name] end }
+  end
+  for _, imports in ipairs({ { "x = 1", "x = 2" }, { b = "y = 1\n", "x = 2" }, { b = "y = 1\n", c = 5, d = {}, [2.5] = "x" }, 5, "b" }) do
+    for _, button in ipairs({ "one", "all" }) do
+      local w, p, player = editor(LOOP)
+      player.blueprints = { record(imports) }
+      w.open(player, p.entity)
+      if button == "one" then pick_book(w, player, "a") else w.press(player, "book_copy_all") end
+      eq(own(w, "a"), "x = 1\n")
+      eq(own(w, "b"), type(imports) == "table" and imports.b or nil)
+      eq(#w.library.names(w.library.private(1)), type(imports) == "table" and imports.b and 2 or 1)
+    end
+  end
+end)
+
 test("blueprints: a new book keeps what only the old one has, and what is newer there", function()
   local function save_own(w, name, source) w.library.save(w.library.private(1), name, source, "P1", 0) end
   local function texts(book)

@@ -636,18 +636,6 @@ local function take_over(proc)
   return true
 end
 
--- The imported texts in a blueprint's tag, without anything that isn't text. nil: none.
-local function texts_only(imports)
-  local texts
-  for name, s in pairs(type(imports) == "table" and imports or {}) do
-    if type(name) == "string" and type(s) == "string" then
-      texts = texts or {}
-      texts[name] = s
-    end
-  end
-  return texts
-end
-
 local function on_built(event)
   local entity = event.entity or event.destination
   if not (entity and entity.valid) then return end
@@ -676,7 +664,7 @@ local function on_built(event)
     -- Keep the carried texts even if the program doesn't compile here (a signal from a mod
     -- that isn't loaded, say): a later Run, or a blueprint of it, still has them. A
     -- compile that works replaces them with what it used.
-    imports = texts_only(imports)
+    imports = blueprints.texts_only(imports)
     if imports then set_imports(proc, imports) end
     -- It runs the imported text it carries (a copy runs what the original ran); the
     -- library is only asked for an import it doesn't carry. A copy (clone) is owned like
@@ -878,7 +866,7 @@ local function on_blueprint_settings_pasted(event)
   if type(source) ~= "string" or source == "" then return end
   local proc = storage.processors[entity.unit_number] or register(entity)
   if source == proc.source and proc.vm then return end
-  local imports = texts_only(tags[TAG_IMPORTS])
+  local imports = blueprints.texts_only(tags[TAG_IMPORTS])
   local shown, editors, before = shown_text(proc)
   local owner = event.player_index
   proc.import_owner = owner -- whoever pastes it owns it, also when it doesn't compile yet
