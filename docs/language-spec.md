@@ -647,7 +647,8 @@ their wire's colour, with the value in the corner and the name as the tooltip. W
 (globals, plus the locals of each function call in progress), read-only. Its Cost section shows the
 program steps the processor runs per tick (out of the Instructions per tick setting) and the script
 time it takes per tick, averaged over the last second while the editor is open, and the memory it
-uses, in items (see the size limits in section 1). Point at a row to see what it means. Last, Owner names the player whose own programs
+uses, as a percentage of the most it can hold (see the size limits in section 1). Point at a row to see what it
+means, and at Memory for the number of items. Last, Owner names the player whose own programs
 the program's plain imports come from (6.5), or says "(none yet)".
 
 The `/macroprocessor-stats [ticks]` chat command times the processors of your force for 300 ticks

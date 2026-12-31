@@ -776,8 +776,11 @@ function M.render_debug(player, pane, proc)
     out[#out + 1] = { "line", "measuring..." }
   end
   if vm and vm.mem then -- last counted at a memory check (script/vm.lua)
-    out[#out + 1] = { "row", "Memory", with_commas(math.min(vm.mem, vm_mod.MAX_MEMORY + 1)) .. " of "
-      .. with_commas(vm_mod.MAX_MEMORY), "Items that the program's variables hold, such as the values in a list." }
+    local most = vm_mod.MAX_MEMORY
+    local percent = math.floor(math.min(vm.mem, most) / most * 100) -- (rounded down: 100% is really full)
+    local items = vm.mem > most and "More than " .. with_commas(most) or with_commas(vm.mem) .. " of " .. with_commas(most)
+    out[#out + 1] = { "row", "Memory", percent < 1 and "< 1%" or percent .. "%", items .. " items. List values, dict "
+      .. "entries and long texts count as items. The program stops with an error when it holds more than that." }
   end
   -- whose My programs its plain imports come from (control.lua, proc.import_owner)
   out[#out + 1] = { "h", "Owner" }
@@ -789,7 +792,7 @@ function M.render_debug(player, pane, proc)
     if e[1] == "tiles" then
       for _, s in ipairs(e[2]) do parts[#parts + 1] = s.wire .. s.sprite .. s.number end
     else
-      parts[#parts + 1] = e[1] .. e[2] .. "\0" .. (e[1] ~= "time" and e[3] or "")
+      parts[#parts + 1] = e[1] .. e[2] .. "\0" .. (e[1] ~= "time" and e[3] or "") .. "\0" .. (e[1] == "row" and e[4] or "")
     end
   end
   local key = table.concat(parts, "\n")

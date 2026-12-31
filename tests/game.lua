@@ -2372,12 +2372,27 @@ test("editor: the Debug pane shows Cost and Variables as rows, with the names in
     return out, widths
   end
   w.tick(200)
-  p.vm.mem = 1234567 -- (more than the limit is shown as just over it)
-  w.tick(61)
+  local function memory(n) -- the row, and how its tooltip starts
+    p.vm.mem = n
+    w.tick(61)
+    for _, c in ipairs(w.element(player, "mp_debug").children) do
+      local cells = c.children or {}
+      if #cells == 2 and cells[1].caption == "Memory" then
+        return cells[2].caption .. " | " .. (cells[2].tooltip or cells[1].tooltip):match("^(.-) items%.")
+      end
+    end
+  end
+  eq(memory(0), "< 1% | 0 of 1,000,000")
+  eq(memory(447), "< 1% | 447 of 1,000,000")
+  eq(memory(9999), "< 1% | 9,999 of 1,000,000", "the tooltip changes when the percentage doesn't")
+  eq(memory(10000), "1% | 10,000 of 1,000,000")
+  eq(memory(999999), "99% | 999,999 of 1,000,000")
+  eq(memory(1000000), "100% | 1,000,000 of 1,000,000")
+  eq(memory(1234567), "100% | More than 1,000,000")
   local out = rows()
   has(out[1], "Steps=")
   eq(out[2], "Time=0.0041 ms")
-  eq(out[3], "Memory=1,000,001")
+  eq(out[3], "Memory=100%")
   -- the time comes in the player's language, once per second
   local before = w.translations
   for text, want in pairs({ ["Dauer: 1,5 ms"] = "1.5000 ms", ["Süre: 0.012345ms"] = "0.0123 ms", ["soon"] = "soon" }) do
