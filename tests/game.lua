@@ -3369,7 +3369,7 @@ test("in-game board: every program passes on the stand-in game", function()
     ["13_quality"] = { quality = true, feedback = true, red = plates() },
     ["14_limits"] = { feedback = true },
     ["16_library_mods"] = { imports = { "boardlib.first", "boardlib.second" } },
-    ["18_import_names"] = { imports = { "entity" } },
+    ["18_import_names"] = { imports = { "entity" } }, ["19_busy_wire"] = { feedback = true },
   }
   local read = World.read_file
   local listed = read("tests/ingame/make_board.py"):match("\nEXTRAS = {\n(.-)\n}\n")

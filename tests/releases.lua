@@ -29,7 +29,8 @@ local LAST = TAGS[#TAGS]
 local NEWER = { ["v1.3.3"] = { ["tests/ingame/15_assert_display.py"] = true, ["tests/ingame/16_library_mods.py"] = true,
   ["tests/ingame/17_timer.py"] = true },
   ["v1.4.0"] = { ["tests/ingame/16_library_mods.py"] = true, ["tests/ingame/17_timer.py"] = true,
-  ["tests/ingame/18_import_names.py"] = true } } -- (it compiles there, but not from a blueprint)
+  ["tests/ingame/18_import_names.py"] = true }, -- (it compiles there, but not from a blueprint)
+  ["v1.4.1"] = { ["tests/ingame/19_busy_wire.py"] = true } } -- (it never ends there)
 
 local function number(tag)
   local a, b, c = tag:match("(%d+)%.(%d+)%.(%d+)")

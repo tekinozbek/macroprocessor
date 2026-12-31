@@ -2136,6 +2136,55 @@ test("event handlers: whole-wire checks pay from the budget", function()
   assert(reads < 41, "reads " .. reads)
 end)
 
+test("event handlers: steady signals whose checks cost all the steps don't stop the program", function()
+  -- signals on the wire, steps per tick, steps that a check costs, the most ticks it may take
+  for _, c in ipairs({ { 124, 32, 31, 700 }, { 128, 32, 32, 60 }, { 200, 32, 50, 60 }, { 252, 32, 63, 90 },
+      { 1000, 32, 250, 300 }, { 4, 1, 1, 2000 }, { 40, 1, 10, 9000 } }) do
+    local name = c[1] .. " signals at " .. c[2] .. " steps"
+    local vm = vm_mod.new(assert(compiler.compile("fired = 0\ndef f():\n    global fired\n    fired += 1\n"
+      .. "on_change(input.red, f)\nfor i in range(100):\n    pass\ndone = tick()\nwait(100000)", resolve)))
+    local host = make_host()
+    for i = 1, c[1] do host.red["item:x" .. i] = 1 end
+    local reads, steps, read_all = 0, 0, host.read_all
+    host.read_all = function(w) reads = reads + 1 return read_all(w) end
+    local t = 0
+    local function tick()
+      t = t + 1
+      host.now = t
+      vm_mod.wake(vm, t, host, c[2])
+      if vm.status == "running" then steps = steps + vm_mod.run(vm, host, c[2]) end
+    end
+    while vm.status ~= "waiting" and t < 10000 do tick() end
+    eq(vm.status, "waiting", name)
+    assert(t <= c[4], name .. ": " .. t .. " ticks")
+    -- it still pays for every check in full
+    assert(steps + (reads - 1) * c[3] <= t * c[2] + c[3] + 10, name .. ": " .. steps .. " steps, " .. reads .. " reads")
+    -- a change still calls the handler, which gets to its end although the signals stay
+    for n = 1, 2 do
+      host.red["item:x1"] = n + 1
+      for _ = 1, 400 do tick() end
+      eq(var(vm, "fired"), n, name)
+      eq(vm.status, "waiting", name)
+    end
+  end
+end)
+
+test("event handlers: checks that cost less than the steps are done every tick", function()
+  local vm = vm_mod.new(assert(compiler.compile("on_change(input.red, print)\nwhile True:\n    pass", resolve)))
+  local host = make_host()
+  for i = 1, 100 do host.red["item:x" .. i] = 1 end
+  local reads, read_all = 0, host.read_all
+  host.read_all = function(w) reads = reads + 1 return read_all(w) end
+  vm_mod.run(vm, host, 32)
+  reads = 0
+  for t = 1, 50 do
+    host.now = t
+    vm_mod.wake(vm, t, host, 32)
+    vm_mod.run(vm, host, 32)
+    eq(reads, t)
+  end
+end)
+
 test("output.set writes outputs as an expression", function()
   local vm = run("f = lambda v: output.set('signal-E', v)\nprint(f(3))\noutput.red.set('signal-R', 4)\n"
     .. "output.green.set('iron-plate', 5)\nn = 'signal-D'\nx = [output.set(n, 6)]\noutput.set('signal-E', 0)")
@@ -3343,7 +3392,7 @@ end)
 test("steps: every operation costs the steps it always did, on the same ticks", function()
   -- Programs rely on how long they take. Each line: a program (after the setup below), the steps
   -- it takes in all, and the tick it ends on with 7 steps
-  -- per tick (never: checking its handlers takes them all). These are the counts from
+  -- per tick (never: it waits for something that doesn't happen). These are the counts from
   -- before the charging was moved to one place (script/values.lua, touch and charge). If one has
   -- to change, the timing of players' programs changes: ask first, and say so in the changelog.
   local setup = "xs=list(range(40))\nys=[str(i) for i in xs]\nfs=[i*1.5 for i in xs]\nd={i:i for i in xs}\n"
@@ -3502,9 +3551,9 @@ wait_gt(EVERY_SIGNAL,300,timeout=3) => 1231 177
 wait_any(ANY_SIGNAL) => 1230 174
 wait_nonempty() => 1233 175
 wait_empty(timeout=2) => 1217 174
-on_change(input.red,lambda c:c); wait(3); halt() => 1232 never
-on_change(input.red,sorted); wait(5); halt() => 1230 never
-on_nonempty(input.red,sorted); wait(5); halt() => 1215 never
+on_change(input.red,lambda c:c); wait(3); halt() => 1232 183
+on_change(input.red,sorted); wait(5); halt() => 1230 185
+on_nonempty(input.red,sorted); wait(5); halt() => 1215 207
 wait_until(lambda: len(xs+xs)>999,timeout=3) => 1335 177
 x=1 => 1213 173
 x=-5 => 1213 173

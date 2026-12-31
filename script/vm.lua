@@ -2267,6 +2267,11 @@ end
 -- ...) pay 1 step per 4 signals out of this tick's `budget`: a check that
 -- costs more than the budget leaves debt, and checks are skipped until it is
 -- paid off. Without `budget` (tests) checks are free.
+-- A check of the handlers that costs a whole tick's budget leaves a running
+-- program no steps. If that happens at two checks in a row (vm.heavy: the last
+-- one did), a steady input could stop the program forever. So from then on the
+-- next check waits until the program had a tick with all of its steps, or two
+-- ticks with some (vm.starved: how many ticks are left).
 function M.wake(vm, now, host, budget)
   if vm.paused or (vm.status ~= "running" and vm.status ~= "waiting") then return end
   local hs = vm.handlers
@@ -2276,6 +2281,14 @@ function M.wake(vm, now, host, budget)
     paying = true -- still paying for earlier checks: skip them this tick
     -- a VM that runs this tick pays in run() (run_inner takes the debt off its budget)
     if vm.status ~= "running" then vm.debt = vm.debt - budget end
+  end
+  if vm.starved and not paying then
+    if vm.status == "running" and has_handlers then
+      paying = true
+      vm.starved = (vm.debt or 0) > 0 and vm.starved > 1 and vm.starved - 1 or nil
+    else
+      vm.starved = nil
+    end
   end
   local checked = false
   if not vm.hmain then expire_untils(vm, now) end
@@ -2297,7 +2310,14 @@ function M.wake(vm, now, host, budget)
       fail(vm, vm.pc, msg, host)
       return
     end
-    if budget then vm.debt = (vm.debt or 0) + cost end
+    if budget then
+      vm.debt = (vm.debt or 0) + cost
+      if cost < budget then vm.heavy = nil
+      elseif vm.status == "running" then
+        if vm.heavy then vm.starved = 2 end
+        vm.heavy = true
+      end
+    end
     checked = true
   end
   if host and not paying and not vm.hmain and vm.status == "waiting" and vm.hq and vm.hq[1] then
