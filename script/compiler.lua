@@ -360,7 +360,7 @@ local function compile_ast(ast, resolve_signal, opts)
   local function call(n)
     local f = n.func
     local args, kwargs = n.args, n.kwargs
-    if #args + #kwargs > M.MAX_ARGS then err_at(n, "too many arguments") end
+    if #args + #kwargs > M.MAX_ARGS then err_at(n, "too many arguments (a call can have up to " .. M.MAX_ARGS .. ")") end
 
     if f.k == "name" then
       local name = f.name
@@ -1402,7 +1402,7 @@ local function link(main_ast, main_source, opts, info)
           .. (from and ", and no mod adds a library called '" .. from .. "'" or ""))
       end
       if home == SHARED and not from then
-        err_at(n, "a program in the Shared library can only import shared programs, e.g. import shared."
+        err_at(n, "a program in the Shared library can only import shared programs and programs of library mods, e.g. import shared."
           .. path)
       elseif home and home ~= SHARED and not of_mod then
         err_at(n, "a program of a library mod can only import programs of library mods, e.g. import "

@@ -1285,6 +1285,17 @@ test("compile errors", function()
   eq(compile_err("wait = 1\n"), "1:1: 'wait' is a built-in function; call it with wait(...)")
   eq(compile_err("x = 1.5.2\n"), "1:5: invalid number literal")
   eq(compile_err("x = 99999999999\n"), "1:5: integer literal too large: 99999999999")
+  -- also when it is too large for a 64-bit integer
+  for _, s in ipairs({ "4294967296", "18446744073709551616", "0x100000000", "0x8000000000000000", "0x1" .. ("0"):rep(40),
+    "0b1" .. ("0"):rep(64), "0o1" .. ("0"):rep(30), "1_0000_0000_0000_0000_0000" }) do
+    -- (not compile_err: with Lua 5.4, 1.4.0 took these, and tests/releases.lua compares what is compiled here)
+    local ok, e = pcall(require("script.lexer").tokenize, "x = " .. s .. "\n")
+    assert(not ok)
+    eq(type(e) == "table" and e.msg or e, "integer literal too large: " .. s)
+  end
+  for _, s in ipairs({ "4294967295", "0xFFFF_FFFF", "0x" .. ("0"):rep(30) .. "ffffffff", "0b" .. ("1"):rep(32), "0o37777777777" }) do
+    eq(var(run("x = " .. s .. "\n"), "x"), -1, s)
+  end
   eq(compile_err("class A:\n    pass\n"), "1:1: classes is not supported")
   eq(compile_err("def f(a, a):\n    pass\n"), "1:10: duplicate parameter 'a'")
   eq(compile_err("def f(a):\n    pass\nf()\n"), "3:1: f() missing argument 'a'")
@@ -2857,6 +2868,9 @@ t.add(2)
   eq(gshow(vm, "s1") .. gshow(vm, "s2") .. gshow(vm, "s3"), "['a', 'bb', 'ccc']['ccc', 'bb', 'a']['a', 'bb', 'ccc']")
   eq(gshow(vm, "r") .. gshow(vm, "s"), "None{1}")
   assert(run("x = {}.sort(key=len)\n").error:find("'dict' object has no method 'sort'", 1, true))
+  for _, value in ipairs({ "False", "True" }) do
+    eq(run("x = " .. value .. "\nx.foo()\n").error, "line 2: 'bool' object has no method 'foo'")
+  end
 end)
 
 test("methods: wrong arguments are errors, never ignored", function()

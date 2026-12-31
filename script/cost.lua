@@ -23,6 +23,10 @@ local timer             -- one running clock, reset around each processor
 local acc = {}          -- unit -> profiler: time in the current pane window
 local last = {}         -- unit -> profiler: average time per tick, last window
 local sample = {}       -- unit -> profiler: time in the /macroprocessor-stats sample
+-- How many ticks the profilers of acc and sample have timed. After a load, that is less than the
+-- window or the sample. Local like them, so only the shown times may depend on it.
+local acc_ticks = {}    -- unit -> ticks
+local sample_ticks = 0
 
 local function profiler()
   return helpers.create_profiler(true)
@@ -80,6 +84,7 @@ function M.stop(unit, steps, pane, stats)
   if pane then
     local c = data()
     get(acc, unit).add(timer)
+    acc_ticks[unit] = (acc_ticks[unit] or 0) + 1
     c.steps[unit] = (c.steps[unit] or 0) + steps
     if not c.begun[unit] then c.begun[unit] = game.tick end
   end
@@ -99,12 +104,12 @@ function M.end_window(watched, now)
     local begun = c.begun[unit]
     if begun and now - begun >= M.WINDOW - 1 then
       local p = get(acc, unit)
-      p.divide(M.WINDOW)
+      p.divide(acc_ticks[unit] or 1)
       last[unit] = p
       c.per_tick[unit] = (c.steps[unit] or 0) / M.WINDOW
       c.ready[unit] = true
     end
-    acc[unit] = profiler()
+    acc[unit], acc_ticks[unit] = profiler(), nil
     c.steps[unit] = nil
     c.begun[unit] = begun and now + 1 or nil
   end
@@ -117,7 +122,7 @@ end
 function M.forget(unit)
   local c = data()
   c.steps[unit], c.per_tick[unit], c.ready[unit], c.begun[unit] = nil, nil, nil, nil
-  acc[unit], last[unit] = nil, nil
+  acc[unit], last[unit], acc_ticks[unit] = nil, nil, nil
 end
 
 -- The Debug pane's readout: nil while the first window is still being measured,
@@ -125,6 +130,12 @@ end
 function M.readout(unit)
   local c = data()
   if not c.ready[unit] then return nil end
+  if not last[unit] and acc_ticks[unit] then -- the game was just loaded: the time since then
+    local p = profiler()
+    p.add(acc[unit])
+    p.divide(acc_ticks[unit])
+    return c.per_tick[unit] or 0, { "", p }, c.ended or 0
+  end
   return c.per_tick[unit] or 0, { "", get(last, unit) }, c.ended or 0
 end
 
@@ -136,7 +147,7 @@ function M.start_stats(player, ticks, now)
   local c = data()
   if c.stats then return false end
   c.stats = { player = player.index, ticks = ticks, start = now, steps = {} }
-  sample = {}
+  sample, sample_ticks = {}, 0
   return true
 end
 
@@ -144,7 +155,9 @@ end
 function M.tick_stats(now, processors, describe)
   local c = data()
   local st = c.stats
-  if not st or now - st.start < st.ticks then return end
+  if not st then return end
+  sample_ticks = sample_ticks + 1
+  if now - st.start < st.ticks then return end
   c.stats = nil
   local player = game.get_player(st.player)
   if not (player and player.valid) then sample = {} return end
@@ -163,13 +176,13 @@ function M.tick_stats(now, processors, describe)
   end)
   local total = profiler()
   for _, p in pairs(sample) do total.add(p) end
-  total.divide(st.ticks)
+  total.divide(sample_ticks)
   player.print({ "", "Macroprocessor stats over ", tostring(st.ticks), " ticks, ", tostring(#rows),
     " processors. Script time per tick for all of them: ", total })
   for i = 1, math.min(M.TOP, #rows) do
     local r = rows[i]
     local p = get(sample, r.unit)
-    p.divide(st.ticks)
+    p.divide(sample_ticks)
     player.print({ "", tostring(i), ". ", describe(r.unit, r.proc), ": ",
       string.format("%.1f", r.steps / st.ticks), " steps per tick. ", p })
   end

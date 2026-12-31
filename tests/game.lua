@@ -3226,3 +3226,54 @@ test("game: imports called entity and import_ids are carried like any other", fu
     has(w.log(q), "ok")
   end
 end)
+
+test("library mods: help() shows a library that has the name of a help topic", function()
+  for _, prefix in ipairs({ "control", "events", "handlers" }) do
+    local mods = std(STD)
+    mods.mod_data["std-mod"].data.prefix = prefix
+    mods.mod_data["std-mod"].data.programs = { one = STD.one }
+    local w, p, player = editor("", mods)
+    local text = console(w, player, p, "help(" .. prefix .. ")")
+    has(text, prefix .. ".one: First line")
+    assert(#text > 300, "the help topic is there too")
+  end
+end)
+
+test("cost: after a load, the time is divided by the ticks that were really timed", function()
+  -- a profiler that counts 1 for each processor's tick
+  local function profiler()
+    local p = { n = 0 }
+    function p.reset() p.n = 1 end
+    function p.stop() end
+    function p.add(o) p.n = p.n + o.n end
+    function p.divide(d) p.n = p.n / d end
+    return p
+  end
+  local storage, printed = { open_guis = { 7 } }, {}
+  local env = setmetatable({ storage = storage, helpers = { create_profiler = profiler }, game = { tick = 0,
+    get_player = function() return { valid = true, print = function(m) printed[#printed + 1] = m end } end } }, { __index = _G })
+  local function load_cost() return assert(load(World.read_file("script/cost.lua"), "cost", "t", env))() end
+  local cost = load_cost()
+  local function tick(now)
+    env.game.tick = now
+    local watched, sampling = cost.watched(now)
+    cost.start()
+    cost.stop(7, 5, watched[7], sampling)
+    if now % cost.WINDOW == 0 then cost.end_window(watched, now) end
+    if sampling then cost.tick_stats(now, { [7] = { entity = { valid = true } } }, function() return "x" end) end
+  end
+  for now = 1, 150 do tick(now) end
+  local _, time = cost.readout(7)
+  eq(time[2].n, 1)
+  cost.start_stats({ index = 1 }, 100, 150)
+  for now = 151, 200 do tick(now) end
+  cost = load_cost() -- save and load: storage stays, and the profilers are gone
+  tick(201)
+  _, time = cost.readout(7)
+  eq(time[2].n, 1, "right after the load")
+  for now = 202, 250 do tick(now) end
+  _, time = cost.readout(7)
+  eq(time[2].n, 1, "the window that the load was in")
+  eq(printed[1][#printed[1]].n, 1, "all processors")
+  eq(printed[2][#printed[2]].n, 1, "one processor")
+end)

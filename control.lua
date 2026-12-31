@@ -2090,7 +2090,7 @@ local function stats_command(cmd)
     end
   end
   if not cost.start_stats(player, ticks, game.tick) then
-    player.print("Macroprocessor stats are already being measured. Try again in a few seconds.")
+    player.print("Macroprocessor stats are already being measured. That can take up to 5 minutes.")
     return
   end
   player.print(string.format("Timing every Macroprocessor for %d ticks (%.1f seconds)...", ticks, ticks / 60))

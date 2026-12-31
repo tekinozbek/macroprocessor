@@ -282,7 +282,7 @@ outputs with output.set("E", 1) (see help(output)).
 ## Timers
   on_timer(60, lambda: print(input.A))      once a second
 The first call comes after n ticks. If the program is busy or has no power,
-the late calls become one call, and the next ones are on time again.
+it makes up for the missed calls with one call. Then it is on time again.
 Pausing the processor also pauses its timers.
 
 ## How they run
@@ -700,8 +700,7 @@ local function lookup(topic, library)
   if not topic then return OVERVIEW end
   -- everything that has that name: a player can call a program like a topic, such as control
   local found = { TOPICS[topic] }
-  local of_mod, wrong_mod = nil, nil
-  if not found[1] then of_mod, wrong_mod = packs.help(topic) end
+  local of_mod, wrong_mod = packs.help(topic)
   found[#found + 1] = of_mod
   local own, wrong
   if library and topic == "shared" then own = shared_library(library)

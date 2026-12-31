@@ -582,7 +582,7 @@ local function parse_spec(spec)
     f.type, i = spec:sub(i, i), i + 1
   end
   if i <= #spec then return nil, "invalid format specifier '" .. spec .. "'" end
-  if (f.width or 0) > 200 or (f.prec or 0) > 50 then return nil, "format width or precision too large" end
+  if (f.width or 0) > 200 or (f.prec or 0) > 50 then return nil, "format width or precision too large (up to 200 and 50)" end
   return f
 end
 

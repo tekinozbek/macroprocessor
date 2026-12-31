@@ -35,21 +35,33 @@ local function err(line, col, msg)
 end
 M.err = err
 
+-- The number that the digits are in this base, or nil. At most MAX_LITERAL + 1: Lua 5.4 has 64-bit
+-- integers, so there tonumber(s, base) wraps for a long number.
+local function digits(s, base)
+  local v = s ~= "" and 0 or nil
+  for c in s:gmatch(".") do
+    local d = tonumber(c, base)
+    if not d then return nil end
+    v = math.min(v * base + d, MAX_LITERAL + 1)
+  end
+  return v
+end
+
 local function parse_int(raw, line, col)
   local s = raw:gsub("_", "")
   local v
   local prefix = s:sub(1, 2):lower()
   if prefix == "0x" then
-    v = tonumber(s:sub(3), 16)
+    v = digits(s:sub(3), 16)
   elseif prefix == "0b" then
-    v = tonumber(s:sub(3), 2)
+    v = digits(s:sub(3), 2)
   elseif prefix == "0o" then
-    v = tonumber(s:sub(3), 8)
+    v = digits(s:sub(3), 8)
   else
     if #s > 1 and s:sub(1, 1) == "0" and s:find("[1-9]") then
       err(line, col, "leading zeros are not allowed in integers (use 0o for octal)")
     end
-    v = tonumber(s, 10)
+    v = digits(s, 10)
   end
   if not v or raw:find("__") or raw:sub(-1) == "_" then
     err(line, col, "invalid integer literal '" .. raw .. "'")

@@ -1568,7 +1568,8 @@ run_inner = function(vm, host, budget)
       local args = {}
       local first = sp - nkw - argc
       for i = 1, argc do args[i] = stack[first + i] end
-      local obj = op == "CALLM" and stack[first] or nil
+      local obj -- (can be False)
+      if op == "CALLM" then obj = stack[first] end
       local r, e
       ctx.kw_order = kwnames -- dict(a=1, b=2) and d.update(a=1, b=2) keep the order they were written in
       if op == "CALL" then
