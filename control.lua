@@ -269,10 +269,9 @@ end
 -- Where a processor's imports come from when it compiles its own program again
 -- (Run / Reset with unchanged text, a copy, a rebuild): the texts it carries,
 -- so only Save and deploy moves it to a newer library version. The library
--- only for an import it doesn't carry.
-local function carried(proc_or_imports, force_index, owner)
-  local imports = proc_or_imports
-  if type(imports) == "table" and imports.entity then imports = imports_of(imports) end
+-- only for an import it doesn't carry. imports: { [name] = text } or nil, as imports_of gives
+-- it. (Not a processor: a program can have any name, so the two can't be told apart.)
+local function carried(imports, force_index, owner)
   return from_saved(imports, from_library(force_index, owner))
 end
 
@@ -376,7 +375,7 @@ local function rerun_imports(proc, text, player_index)
   local owner = proc.import_owner or player_index
   local lib, owner_name = library_owner(proc, player_index)
   if text == proc.source then
-    return owner, carried(proc, force_of(proc), lib), owner_name
+    return owner, carried(imports_of(proc), force_of(proc), lib), owner_name
   end
   return owner, library_then(force_of(proc), lib, imports_of(proc)), owner_name
 end
@@ -481,7 +480,7 @@ end
 local function recompile_after_update(proc)
   if not proc.vm and not proc.compile_error then return end
   -- (no player compiles it: the texts it carries, and the Shared library, never anyone's My programs)
-  local prog, err = compile(proc.source, { modules = carried(proc, force_of(proc), nil) })
+  local prog, err = compile(proc.source, { modules = carried(imports_of(proc), force_of(proc), nil) })
   if not prog then
     proc.console = gui.console_lines(proc) -- keep the console
     proc.vm = nil
@@ -671,7 +670,8 @@ local function on_built(event)
     -- Keep the carried texts even if the program doesn't compile here (a signal from a mod
     -- that isn't loaded, say): a later Run, or a blueprint of it, still has them. A
     -- compile that works replaces them with what it used.
-    if type(imports) == "table" then set_imports(proc, texts_only(imports)) end
+    imports = texts_only(imports)
+    if imports then set_imports(proc, imports) end
     -- It runs the imported text it carries (a copy runs what the original ran); the
     -- library is only asked for an import it doesn't carry. A copy (clone) is owned like
     -- the original, no owner included, and takes nothing from anyone's My programs; a
@@ -849,7 +849,7 @@ local function on_settings_pasted(event)
     local lib, owner_name
     if sp.import_owner then lib, owner_name = library_owner(sp, event.player_index) end
     local shown, editors, before = shown_text(dp)
-    start_program(dp, sp.source, copy_runs(sp), nil, carried(sp, dst.force.index, lib), owner_name)
+    start_program(dp, sp.source, copy_runs(sp), nil, carried(imports_of(sp), dst.force.index, lib), owner_name)
     dp.import_owner = sp.import_owner
     dp.lib_name, dp.lib_private, dp.lib_owner = sp.lib_name, sp.lib_private, sp.lib_owner
     dp.lib_pack, dp.lib_unrun = sp.lib_pack, sp.lib_unrun
@@ -980,7 +980,7 @@ local function restart_by_circuit(proc, what)
     rewind(proc) -- (compiled from proc.source: a pulsing reset signal must not compile on every pulse)
   else
     -- (a circuit isn't a player: only the texts it carries and the Shared library)
-    start_program(proc, proc.source, false, proc.import_owner, carried(proc, force_of(proc), nil))
+    start_program(proc, proc.source, false, proc.import_owner, carried(imports_of(proc), force_of(proc), nil))
   end
   proc.draft = draft
   if proc.vm then
@@ -1404,7 +1404,7 @@ local function update_importers(shelf, name, source, force_index)
   for _, unit in ipairs(units) do
     local proc = storage.processors[unit]
     -- (My programs only when the owner deploys one of theirs, never for a shared deploy)
-    local others = carried(proc, force_of(proc), not shelf.shared and proc.import_owner or nil)
+    local others = carried(imports_of(proc), force_of(proc), not shelf.shared and proc.import_owner or nil)
     local prog, err = compile(proc.source, { modules = function(n)
       if n == key then return source end
       return others(n)

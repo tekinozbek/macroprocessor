@@ -24,6 +24,13 @@ end
 local TAGS = released()
 local LAST = TAGS[#TAGS]
 
+-- Programs of the test board and the examples that use something newer than a release, by that release.
+-- They aren't compared with it, so new things go in a file of their own.
+local NEWER = { ["v1.3.3"] = { ["tests/ingame/15_assert_display.py"] = true, ["tests/ingame/16_library_mods.py"] = true,
+  ["tests/ingame/17_timer.py"] = true },
+  ["v1.4.0"] = { ["tests/ingame/16_library_mods.py"] = true, ["tests/ingame/17_timer.py"] = true,
+  ["tests/ingame/18_import_names.py"] = true } } -- (it compiles there, but not from a blueprint)
+
 local function number(tag)
   local a, b, c = tag:match("(%d+)%.(%d+)%.(%d+)")
   return a * 1000000 + b * 1000 + c
@@ -85,6 +92,8 @@ for _, path in ipairs(T.py_files("tests/ingame")) do -- the test board's program
   if path:match("/%d%d_[^/]+$") then
     PROGRAMS[#PROGRAMS + 1] = { path, World.read_file(path), feedback = true, since = "any", imports = {
       testlib = World.read_file("tests/ingame/lib/testlib.py"), counter = World.read_file("tests/ingame/lib/counter.py"),
+      -- (1.4.0 and older lose all imports of a blueprint that has this one)
+      entity = path:find("18_import_names", 1, true) and World.read_file("tests/ingame/lib/entity.py") or nil,
       ["boardlib.first"] = World.read_file("tests/ingame/lib/boardlib.first.py"),
       ["boardlib.second"] = World.read_file("tests/ingame/lib/boardlib.second.py") } }
   end
@@ -121,7 +130,7 @@ local function saved_games(tag, save_at)
   local g = { red = red.unit_number, green = green.unit_number, own = lib.private ~= nil, saves = {}, procs = {} }
   for _, prog in ipairs(PROGRAMS) do
     -- (1.3.1 and older never finish compiling a default that calls its own function)
-    local compiles = prog.since ~= "any" or tag == LAST and T.limited(2e7, function()
+    local compiles = prog.since ~= "any" or tag == LAST and not (NEWER[tag] or {})[prog[1]] and T.limited(2e7, function()
       assert(w.require("script.compiler").compile(prog[2], w.require("script.signals").resolve, {
         modules = function(name) return prog.imports[name] end, quality_level = w.require("script.signals").quality_level }))
     end)
@@ -346,12 +355,6 @@ local function run_in(e, prog)
   e.V.deref = nil
   return table.concat(out, "\n"), table.concat(timing, "\n")
 end
-
--- Programs of the test board and the examples that use something newer than a release, by that release.
--- They aren't compared with it, so new things go in a file of their own.
-local NEWER = { ["v1.3.3"] = { ["tests/ingame/15_assert_display.py"] = true, ["tests/ingame/16_library_mods.py"] = true,
-  ["tests/ingame/17_timer.py"] = true },
-  ["v1.4.0"] = { ["tests/ingame/16_library_mods.py"] = true, ["tests/ingame/17_timer.py"] = true } }
 
 test("releases: every program the last release compiles does the same here", function()
   local old, new = engine(last_release), engine()

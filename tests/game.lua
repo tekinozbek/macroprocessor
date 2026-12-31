@@ -3145,6 +3145,7 @@ test("in-game board: every program passes on the stand-in game", function()
     ["13_quality"] = { quality = true, feedback = true, red = plates() },
     ["14_limits"] = { feedback = true },
     ["16_library_mods"] = { imports = { "boardlib.first", "boardlib.second" } },
+    ["18_import_names"] = { imports = { "entity" } },
   }
   local read = World.read_file
   local listed = read("tests/ingame/make_board.py"):match("\nEXTRAS = {\n(.-)\n}\n")
@@ -3194,4 +3195,34 @@ test("in-game board: every program passes on the stand-in game", function()
   l.configuration_changed()
   l.tick(5)
   eq(l.out(l.entities[s.unit_number]), "red: signal-green=1 green: signal-green=1")
+end)
+
+-- Programs can have any name --------------------------------------------------------------------------------------
+
+test("game: imports called entity and import_ids are carried like any other", function()
+  local both = "import entity\nimport import_ids\nprint(entity.x, import_ids.x)\n"
+  local texts = { entity = "x = 42\n", import_ids = "x = 1\n" }
+  local tags = { macroprocessor_source = both, macroprocessor_imports = texts }
+  local w = World.new()
+  -- the builder has other programs with these names
+  local player = w.player(1)
+  for name in pairs(texts) do w.library.save(w.library.private(player.index), name, "x = 'mine'\n", "P1", 0) end
+  local p, e = w.build({ player = 1, tags = tags })
+  w.tick(20)
+  eq(p.compile_error, nil)
+  has(w.log(p), "42 1")
+  -- a copy of it, and a blueprint pasted over another processor
+  local copy = w.build({ event = "on_entity_cloned", from = e })
+  w.tick(20)
+  has(w.log(copy), "42 1")
+  local other, oe = w.build({ player = 1, source = "a = 1\n" })
+  w.raise("on_blueprint_settings_pasted", { entity = oe, player_index = 1, tags = tags })
+  w.tick(20)
+  has(w.log(other), "42 1")
+  -- only text is taken from the tags of a blueprint
+  for _, imports in ipairs({ { entity = "x = 1\n", import_ids = 5 }, { entity = {}, import_ids = { "x" } }, { entity = true }, "text" }) do
+    local q = w.build({ player = 1, tags = { macroprocessor_source = "print('ok')\n", macroprocessor_imports = imports } })
+    w.tick(20)
+    has(w.log(q), "ok")
+  end
 end)

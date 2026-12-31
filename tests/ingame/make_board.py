@@ -61,6 +61,7 @@ EXTRAS = {
     },
     "14_limits": {"feedback": True},
     "16_library_mods": {"imports": ["boardlib.first", "boardlib.second"]},
+    "18_import_names": {"imports": ["entity"]},
 }
 
 BOARDS = {"blueprint.txt": False, "blueprint_quality.txt": True}
