@@ -145,7 +145,8 @@ end
 
 -- Puts a book in the player's hand, which must be empty. It replaces the one in My blueprints, so it has
 -- the player's own programs, and from My blueprints the ones that are only there or are newer there.
--- imports_of(source): the texts that a program imports ({ [name] = source }), or nil. Raises errors.
+-- imports_of(source, saved): the texts that a program imports ({ [name] = source }), or nil. saved: the ones
+-- that the program in My blueprints has, for those that aren't in this save. Raises errors.
 -- Returns whether there is an older book, and the names of the programs that differ there (the new book has
 -- the player's own).
 function M.give_book(player, label, imports_of)
@@ -169,7 +170,7 @@ function M.give_book(player, label, imports_of)
       source, imports = program.source, program.imports
       history = add_history(program.history, fingerprint(source))
     else
-      source, imports = program.source, imports_of(program.source)
+      source, imports = program.source, imports_of(program.source, there[name] and there[name].imports)
       program.history = add_history(program.history, fingerprint(source))
       history = program.history
     end

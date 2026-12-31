@@ -2242,6 +2242,49 @@ test("blueprints: ones that the game hasn't sent yet appear by themselves", func
   eq(w.storage.blueprint_programs[1], nil, "kept only while the editor is open")
 end)
 
+test("blueprints: a new book keeps the shared programs that this save doesn't have", function()
+  local w1, _, player1 = editor(LOOP)
+  local lib = w1.library
+  local main = "import shared.s\nprint(shared.s.x)\n"
+  lib.save(lib.private(1), "main", main, "P1", 0)
+  lib.save(lib.private(1), "half", main .. "bad =", "P1", 0)
+  lib.save(lib.shared(1), "s", "x = 42\n", "P1", 0)
+  w1.press(player1, "book_save")
+  local book = World.record(player1.cursor_stack)
+  local function imports(b, name)
+    for _, r in ipairs(b.contents) do
+      if r.label == name then return r.get_blueprint_entity_tag(1, "macroprocessor_imports") end
+    end
+  end
+  eq(imports(book, "main")["shared.s"], "x = 42\n")
+  -- another save, where the player also changes the program
+  for _, change in ipairs({ "", "# changed\n", "bad =" }) do
+    local w2, p2, player2 = editor(LOOP)
+    player2.blueprints = { book }
+    w2.open(player2, p2.entity)
+    pick_book(w2, player2, "main")
+    if change ~= "" then w2.library.save(w2.library.private(1), "main", main .. change, "P1", 0) end
+    w2.press(player2, "book_save")
+    local again = World.record(player2.cursor_stack)
+    eq(imports(again, "main")["shared.s"], "x = 42\n", change)
+    -- a third, empty one builds it
+    if change ~= "bad =" then
+      local w3 = World.new()
+      local q = w3.build({ player = 1, tags = { macroprocessor_source = main .. change, macroprocessor_imports = imports(again, "main") } })
+      w3.tick(2)
+      has(w3.log(q), "\n42\nfinished")
+    end
+  end
+  -- a save with a shared s of its own uses that one, as before
+  local w4, p4, player4 = editor(LOOP)
+  w4.library.save(w4.library.shared(1), "s", "x = 7\n", "P1", 0)
+  player4.blueprints = { book }
+  w4.open(player4, p4.entity)
+  pick_book(w4, player4, "main")
+  w4.press(player4, "book_save")
+  eq(imports(World.record(player4.cursor_stack), "main")["shared.s"], "x = 7\n")
+end)
+
 test("blueprints: a new book keeps what only the old one has, and what is newer there", function()
   local function save_own(w, name, source) w.library.save(w.library.private(1), name, source, "P1", 0) end
   local function texts(book)

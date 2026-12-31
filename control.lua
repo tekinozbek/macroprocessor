@@ -1823,10 +1823,10 @@ local function give_book(player, sure)
   if not player.clear_cursor() then
     return gui.library_message(player, { "macroprocessor.book-hand-full" })
   end
-  local modules = from_library(player.force.index, player.index)
-  local ok, again, differ = pcall(blueprints.give_book, player, "Macroprocessor programs", function(source)
-    local prog = compile(source, { modules = modules })
-    return prog and next(prog.imports or {}) and prog.imports or nil
+  local ok, again, differ = pcall(blueprints.give_book, player, "Macroprocessor programs", function(source, saved)
+    local prog = compile(source, { modules = library_then(player.force.index, player.index, saved) })
+    if not prog then return saved end
+    return next(prog.imports or {}) and prog.imports or nil
   end)
   if not ok then
     log("macroprocessor: can't make the blueprint book: " .. tostring(again))

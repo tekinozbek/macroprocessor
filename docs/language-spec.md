@@ -754,8 +754,10 @@ changed, or that the mod can't tell.
   programs.
 - The names of the book and its blueprints don't matter, and neither does where they are in My blueprints.
   Each blueprint in the book is also a normal one: it builds a processor that runs the program.
-- Shared programs aren't in the book. Copy them to your own list first. A program that imports
-  `shared.name` still needs that program in the Shared library of the other save.
+- Shared programs aren't in the book. Copy them to your own list first. If you load a program that imports
+  `shared.name` into the editor of another save, it needs that program in the Shared library there. A processor
+  that you build from its blueprint doesn't, because the blueprint carries the text. A new book keeps the
+  texts of imports that the save doesn't have.
 
 Some actions ask you to repeat them. Saving a new program over a different one with the same name needs a
 second Enter. Delete turns into a red "Delete?" button, and clicking that deletes the program.
