@@ -439,10 +439,24 @@ local function rewind(proc)
   clear_outputs(proc)
 end
 
+-- Can calls that go through a function value (g = m.f, a handler) go on with these functions? They read
+-- the parameters from here, not from the bytecode.
+local function same_calls(old, new)
+  for i, f in pairs(new) do
+    local o = old[i]
+    if not (o and o.nparams == f.nparams and o.entry == f.entry and (o.entry_v or o.entry) == (f.entry_v or f.entry)
+        and deep_equal(o.defaults or {}, f.defaults or {})) then
+      return false
+    end
+  end
+  return true
+end
+
 -- If prog has the same bytecode as vm's program: vm carries on, with prog's line numbers and
 -- names (errors and the Debug pane use them). Returns whether it did.
 local function carry_on(vm, prog)
-  if not (vm.version == prog.version and deep_equal(vm.code, prog.code) and deep_equal(vm.consts, prog.consts)) then
+  if not (vm.version == prog.version and deep_equal(vm.code, prog.code) and deep_equal(vm.consts, prog.consts)
+      and same_calls(vm.functions, prog.functions)) then
     return false
   end
   vm.lines, vm.functions, vm.var_names, vm.main_end = prog.lines, prog.functions, prog.var_names, prog.main_end

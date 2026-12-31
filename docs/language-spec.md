@@ -869,12 +869,18 @@ another module. For a shared program that is every such processor of the force. 
 programs it is the processors on your force whose plain imports came from your programs. Other
 players' and other forces' processors aren't affected. For each processor:
 
-- If its bytecode is unchanged (only comments or spacing changed), it keeps running as it was.
+- If its bytecode and the parameters of its functions are unchanged (only comments or spacing changed, for
+  example), it keeps running as it was.
 - Otherwise it restarts from the top with the new code: running if it was running, paused at the
   top if it was paused, and stopped if it was stopped, finished or failed. Variables, waits and
   handlers start over.
-- If it no longer compiles, it keeps running the previous version. Its console and status say why,
-  until it is compiled again.
+- If it no longer compiles, it keeps running the previous version. Its console says why, and so does its
+  status, until you press Run or Reset, or until a later deploy works for it. A mod update doesn't remove the
+  note, because the processor still has the old version.
+
+The compiler checks the arguments of a direct call, such as `m.f(1)`. It can't check a call through a variable,
+such as `g = m.f` and then `g(1)`. If `f` needs another argument in the new version, that program restarts and
+then stops with an error at the call.
 
 Sharing a program moves it, so programs that imported it as `import name` keep running their
 copy, but need `import shared.name` to compile again. Editing a library program doesn't affect a
@@ -908,7 +914,7 @@ loaded save continues mid-program exactly where it stopped. Values are Lua numbe
 booleans, or tables tagged with `t` (see `script/values.lua`).
 
 - Mod updates: `on_configuration_changed` recompiles every processor from its `source`. If the
-  bytecode changed, a running program restarts from the top, and any other is stopped. If the
+  bytecode or the parameters of a function changed, a running program restarts from the top, and any other is stopped. If the
   program no longer compiles, the editor shows the compile error.
 - Blueprints, copy-paste and clones carry the source and the imported programs' text (6.5), never
   the VM state. A copy starts from the top if the original was running or had finished (reached its

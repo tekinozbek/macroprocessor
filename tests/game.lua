@@ -1667,6 +1667,38 @@ test("deploy: a change that compiles to the same bytecode disturbs nothing", fun
   eq(w.storage.import_texts[p.running.import_ids.m]:sub(1, 11), "# a comment", "but it carries the new text")
 end)
 
+test("deploy: a function with other parameters restarts the programs that import it", function()
+  local w = World.new()
+  local lib = w.library
+  local player = w.player(1)
+  local _, e = w.build({ player = 1, source = "" })
+  local texts = { "def f(x):\n    return 1\n", "def f(x, y):\n    return 1\n" }
+  lib.save(lib.private(1), "m", texts[1], "P1", 0)
+  local src = "import m\ng = m.f\nn = 0\nwhile True:\n    n += 1\n    wait()\n"
+  local p, stopped = w.build({ player = 1, source = src }), w.build({ player = 1, source = src })
+  w.remotes.macroprocessor.stop(stopped.entity.unit_number)
+  w.tick(5)
+  w.open(player, e)
+  w.pick(player, "m")
+  local function deploy(text)
+    w.type(player, text)
+    w.press(player, "lib_deploy")
+    eq(w.note(player), "lib-deployed")
+  end
+  local vm = p.vm
+  deploy("# a comment\ndef f(x): # another\n    return 1\n")
+  eq(p.vm, vm, "the same parameters: it carries on")
+  deploy(texts[2])
+  assert(p.vm ~= vm, "it restarts")
+  eq(p.vm.status, "running")
+  eq(stopped.vm.status, "halted")
+  has(w.log(p), "restarted: library program 'm' was deployed")
+  -- from a save it is the same program again
+  local l = World.load(w.save())
+  l.configuration_changed()
+  has_not(l.log(l.storage.processors[p.entity.unit_number]), "reloaded")
+end)
+
 test("deploy: a processor that doesn't compile with it keeps running the old version", function()
   local w, p, deploy, player = importers(false)
   deploy("W = 5\ndef f():\n    return W\n") -- no V any more
