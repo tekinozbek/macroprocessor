@@ -790,7 +790,8 @@ from shared.hysteresis import (low,  # parentheses let the list run over several
   program on it (pressed Run, Step or Reset, or built it from a blueprint). A processor from an
   older version has no owner until a player presses Run, Step or Reset on it. After that, the owner
   changes only when you paste another processor's settings onto it (it takes that processor's
-  owner), when you paste a blueprint with a different program over it (you become the owner), or
+  owner), when you paste a blueprint with a different program over it (you become the owner, also if
+  the program doesn't compile yet), or
   when the owner is removed from the map. Only the owner takes plain imports from their own
   programs. A teammate who edits the program and presses Run (or types in its console) gets only the
   plain imports the processor already carries, never their own programs or the owner's others, so

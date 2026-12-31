@@ -881,7 +881,7 @@ local function on_blueprint_settings_pasted(event)
   local imports = texts_only(tags[TAG_IMPORTS])
   local shown, editors, before = shown_text(proc)
   local owner = event.player_index
-  proc.import_owner = nil -- whoever pastes it owns it, like one they build
+  proc.import_owner = owner -- whoever pastes it owns it, also when it doesn't compile yet
   set_imports(proc, imports)
   start_program(proc, source, not tags[TAG_STOPPED], owner, carried(imports, entity.force.index, owner))
   proc.lib_name, proc.lib_private, proc.lib_owner, proc.lib_pack, proc.lib_unrun = nil, nil, nil, nil, nil

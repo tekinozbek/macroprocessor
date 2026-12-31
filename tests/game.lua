@@ -423,6 +423,30 @@ test("game: a pasted program that doesn't compile brings its imports", function(
   eq(p.import_ids, nil)
 end)
 
+test("game: who pastes a blueprint over a processor owns it, also when it doesn't compile", function()
+  local w = World.new()
+  local main = "import m\nprint(m.x)\n"
+  local p, e = w.build({ player = 2, tags = { macroprocessor_source = main, macroprocessor_imports = { m = "x = 2\n" } } })
+  eq(p.import_owner, 2)
+  w.raise("on_blueprint_settings_pasted", { player_index = 1, entity = e, tags = { macroprocessor_source = main .. "bad =" } })
+  assert(p.compile_error)
+  eq(p.import_owner, 1)
+  -- a teammate who repairs it doesn't become the owner, and their own m isn't used
+  w.library.save(w.library.private(2), "m", "x = 22\n", "P2", 0)
+  local player, other = w.player(1), w.player(2)
+  w.open(other, e)
+  w.type(other, main)
+  w.press(other, "run")
+  has(tostring(p.compile_error), "m")
+  eq(p.import_owner, 1)
+  w.library.save(w.library.private(1), "m", "x = 11\n", "P1", 0)
+  w.open(player, e)
+  w.type(player, main .. "\n")
+  w.press(player, "run")
+  w.tick(2)
+  has(w.log(p), "\n11\nfinished")
+end)
+
 -- The editor ------------------------------------------------------------------------------------------
 
 local function editor(src, opts)
