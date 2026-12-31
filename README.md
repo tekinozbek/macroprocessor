@@ -39,6 +39,7 @@ while True:
   the signal and value that fired.
 - Event handlers such as `on_lt("iron-plate", 100, refill)` and `on_change(input.red, print)` call
   a function when something happens on the input, while the program does its own work.
+  `on_timer(60, report)` calls one every 60 ticks.
   `unhook(h)` removes one, and `output.set("E", 1)` writes an output from inside a lambda.
 - `display(f"Accumulator: {input.A}%")` shows a text above the processor while Alt-mode is on.
   `tag=True` also shows it as a tag on the map. `[iron-plate]` in the text becomes an icon.

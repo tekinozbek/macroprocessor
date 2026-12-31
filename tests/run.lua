@@ -2338,6 +2338,17 @@ test("event handlers: on_timer keeps its beat when it is late, and stops while p
   eq(play(src, 32), "10\n20\n30\n40")
   -- no power from 15 to 33: one late call, then on time again
   eq(play(src, 32, function(vm, t) if t >= 15 and t <= 33 then vm_mod.unpowered(vm) return true end end), "10\n34\n40")
+  -- the program was busy for several beats: one late call, then on time again
+  local out = play("on_timer(5, lambda: print(tick()))\nwait(1)\nfor i in range(200): pass\nprint('free', tick())\nwait(99)\n", 32)
+  local free, late = out:match("^free (%d+)\n(%d+)")
+  free, late = tonumber(free), tonumber(late)
+  assert(free and free > 15 and late > free and late <= free + 3, out)
+  local want = { late }
+  for t = (math.floor(late / 5) + 1) * 5, 40, 5 do want[#want + 1] = t end
+  eq(out, "free " .. free .. "\n" .. table.concat(want, "\n"))
+  -- a builtin as the handler goes the same way
+  out = play("on_timer(5, print)\nwait(1)\nfor i in range(200): pass\nprint('free')\nwait(99)\n", 32)
+  eq(select(2, out:gsub("\n", "")), #want, out)
   -- paused from 15 to 20: everything moves by 5 ticks
   eq(play(src, 32, function(vm, t)
     if t == 15 then vm_mod.pause(vm, t) elseif t == 20 then vm_mod.resume(vm, t) end

@@ -856,6 +856,7 @@ local function enter_handlers(vm, ctx)
     local item = table.remove(q, 1)
     local h = find_handler(vm, item.id)
     if h then -- else removed by unhook() while queued
+      if h.kind == "timer" then M.check_wait(vm, ctx.host, h, false) end -- this call makes up for the ones missed since
       local args, argc = handler_args(h, item.r)
       local fv = h.f
       local what = "on_" .. h.kind .. "()'s handler"
