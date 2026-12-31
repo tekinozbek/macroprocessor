@@ -35,7 +35,7 @@ return [==[
 # Loads all wagons of the train at the station.
 #   wagons: how many there are
 def load(wagons):
-    ...
+    pass    # your code
 ]==]
 ```
 
@@ -46,7 +46,7 @@ In `info.json`, make your mod depend on `macroprocessor`.
 | `name` | The name of the prototype. Use the name of your mod, so that it can't clash. |
 | `localised_name` | The name of your library. It shows in the tooltip of the **Library mods** heading. |
 | `localised_description` | What your library is for. It shows below the name. |
-| `data.prefix` | The name that programs import from: up to 40 letters, digits and `_`, not starting with a digit. `shared`, `math`, `random`, builtins and reserved words can't be used. |
+| `data.prefix` | The name that programs import from: up to 40 letters, digits and `_`, not starting with a digit. `shared`, `math`, `random`, reserved words and most builtins can't be used: the game says so while it loads. |
 | `data.programs` | Your programs by name. A name can have up to 40 letters, digits and `_`. |
 | `source` | The text of the program, up to 65,536 characters. |
 | `description` | Optional. It shows in the tooltip of the program, and can be a localised string. |

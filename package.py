@@ -2,14 +2,14 @@
 """Packages the mod into a zip that Factorio can load. Needs only Python 3.8+.
 
     python package.py                     # writes dist/macroprocessor_<version>.zip
-    python package.py --install           # builds an unstable copy and puts it in Factorio's mods folder
+    python package.py --install           # builds an experimental copy and puts it in Factorio's mods folder
     python package.py --install D:/mods   # ...or in another mods folder
     python package.py --list              # shows what would go in the zip, writes nothing
 
 The name and version come from info.json, which this script only reads. Everything in the zip sits
 under a macroprocessor_<version>/ folder. A build made with --install shows as "Macroprocessor
-(unstable)" in the game's mod list, so it can't be taken for a release. Its zip goes to
-dist/unstable/, never over the release zip in dist/. Files marked export-ignore in .gitattributes (tests,
+(experimental)" in the game's mod list, so it can't be taken for a release. Its zip goes to
+dist/experimental/, never over the release zip in dist/. Files marked export-ignore in .gitattributes (tests,
 examples, the Blender sources, the art generator...) are left out. This script and the output
 folder are always left out too, so the zip has the same files as `git archive`, minus this script.
 In a git checkout only tracked files are packed, as they are on disk, uncommitted edits included;
@@ -152,10 +152,10 @@ def zip_time(path):
     return time.localtime(max(os.path.getmtime(path), 315532800))[:6]
 
 
-UNSTABLE = " (unstable)"
+EXPERIMENTAL = " (experimental)"
 
 
-def label_unstable(path, data):
+def label_experimental(path, data):
     """Adds the label to the mod's name in info.json and in the locale files, which override it."""
     if path == "info.json":
         pattern = rb'("title"\s*:\s*"[^"]*)(")'
@@ -163,13 +163,13 @@ def label_unstable(path, data):
         pattern = rb"(\[mod-name\]\r?\nmacroprocessor=[^\r\n]*)()"
     else:
         return data
-    labelled, count = re.subn(pattern, lambda m: m.group(1) + UNSTABLE.encode() + m.group(2), data)
+    labelled, count = re.subn(pattern, lambda m: m.group(1) + EXPERIMENTAL.encode() + m.group(2), data)
     if path in ("info.json", "locale/en/locale.cfg") and count != 1:
         sys.exit("Can't find the mod's name in %s to label it" % path)
     return labelled
 
 
-def build_zip(zip_path, folder, files, unstable=False):
+def build_zip(zip_path, folder, files, experimental=False):
     tmp = zip_path + ".tmp"
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         written = set()
@@ -189,7 +189,7 @@ def build_zip(zip_path, folder, files, unstable=False):
             info.external_attr = 0o100644 << 16
             with open(src, "rb") as fh:
                 data = fh.read()
-            z.writestr(info, label_unstable(f, data) if unstable else data, compresslevel=9)
+            z.writestr(info, label_experimental(f, data) if experimental else data, compresslevel=9)
     os.replace(tmp, zip_path)
 
 
@@ -224,7 +224,7 @@ def main():
     parser.add_argument("-o", "--output", default=os.path.join(ROOT, "dist"),
                         help="folder to write the zip to (default: dist/)")
     parser.add_argument("--install", nargs="?", const="", metavar="MODS_FOLDER",
-                        help="build an unstable copy and put it in Factorio's mods folder (default: %s)"
+                        help="build an experimental copy and put it in Factorio's mods folder (default: %s)"
                         % default_mods_folder())
     parser.add_argument("--list", action="store_true",
                         help="print the files that would be packed and write nothing")
@@ -244,11 +244,11 @@ def main():
             print(folder + "/" + f)
         return
 
-    unstable = args.install is not None
-    output = os.path.join(args.output, "unstable") if unstable else args.output
+    experimental = args.install is not None
+    output = os.path.join(args.output, "experimental") if experimental else args.output
     os.makedirs(output, exist_ok=True)
     zip_path = os.path.join(output, folder + ".zip")
-    build_zip(zip_path, folder, files, unstable)
+    build_zip(zip_path, folder, files, experimental)
 
     source = "files on disk"
     if use_git:

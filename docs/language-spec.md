@@ -1,8 +1,8 @@
 # Macroprocessor language spec
 
 The Macroprocessor runs a subset of Python. Programs are compiled to a flat stack-machine bytecode
-and run a fixed number of steps per tick. That way the program state survives save/load, and one
-processor can never slow the game down. Type `help()` in the editor console for a summary of everything
+and run a fixed number of steps per tick. That way the program state survives save/load, and a long
+calculation takes more ticks and doesn't freeze the game. Type `help()` in the editor console for a summary of everything
 below.
 
 In the editor, Enter keeps the indentation (one level more after a line ending in `:`), Backspace in
@@ -59,7 +59,8 @@ Size limits:
   like `len()`).
 - Call depth is 200.
 - Nesting depth is 100 for comparing, printing and hashing. Cycles print as `[...]`.
-- `str()`/`repr()` output is cut at 100 000 characters, and console lines at 2 000.
+- `str()`/`repr()` output of lists and other collections is cut at 100 000 characters, with `...` after it. The
+  `repr()` of a string isn't cut, so with its quotes and escapes it can be longer. Console lines are cut at 2 000.
 - A program's source is at most 65 536 characters and 5 000 lines, and it can compile to at most
   500 000 instructions.
 - A call takes at most 32 arguments.
@@ -743,7 +744,7 @@ changed, or that the mod can't tell.
 Some actions ask you to repeat them. Saving a new program over a different one with the same name needs a
 second Enter. Delete turns into a red "Delete?" button, and clicking that deletes the program.
 
-Names can be up to 40 characters, and each library (yours, or your force's shared one) can keep 500
+Names can be up to 40 characters (letters such as `é` count as two or more), and each library (yours, or your force's shared one) can keep 500
 programs. When forces merge, their shared libraries merge too. If a name clashes and the text
 differs, the incoming program is kept as `name (2)`, shortened if needed to stay within 40
 characters. A merge keeps every program, even past 500, and saving new ones then waits until some

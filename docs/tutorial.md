@@ -37,8 +37,8 @@ while True:
 - An output stays on until you change it. You don't have to send it again every tick.
 - `wait()` stops until the next tick. `wait(60)` stops for 60 ticks, which is one second.
 
-Always put a wait in a loop like this. Without it the program still can't slow the game down, but it
-uses all its steps on every tick for nothing.
+Always put a wait in a loop like this. Without it the program uses all its steps on every tick
+for nothing, because the input stays the same until the next tick.
 
 **Pause** freezes the program, and **Run** continues it. **Stop** ends it and clears its outputs.
 When you change the code and press **Run**, the program starts from the top and its variables are
@@ -552,7 +552,11 @@ function:
 
 # Rings n times.
 def ring(n):
-    ...
+    for i in range(n):
+        output.A = 1
+        wait(15)
+        output.A = 0
+        wait(45)
 ```
 
 When the program is saved as `alarms`, `help(alarms)` shows the first comment and the functions, and

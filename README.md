@@ -48,8 +48,8 @@ while True:
   program now, also as an import. The editor asks before it closes or loads over unsaved code.
 - The Library can put your own programs in a blueprint book. Drop it into My blueprints, and you can copy
   the programs into any other save.
-- Other mods can add programs to the Library. Each of these mods has its own list there, and
-  `import std.network` uses a program of the one called `std`. The programs can't be changed, but you can
+- Other mods can add programs to the Library. They are in one list, **Library mods**, and
+  `import std.network` uses the program `network` of the mod called `std`. The programs can't be changed, but you can
   copy them to your own list. [`docs/library-mods.md`](docs/library-mods.md) shows how to make such a mod.
 - `import hysteresis`, `import shared.hysteresis` or `from hysteresis import setup` uses another
   library program as a module. Save and deploy updates every processor that imports it.
@@ -63,8 +63,8 @@ while True:
   inputs. `help()` and `help(name)` explain every builtin, and your own programs from their comments.
 - When a program stops on an error or a failed `assert`, your force gets an alert, like a programmable
   speaker's, with a sound. Each player can turn off the alerts, or only the sound, in the mod settings.
-- Each processor runs a fixed number of steps per tick (a map setting), so one processor can't
-  slow the game down. Everything is kept in the save, and a running program continues after loading.
+- Each processor runs at most a fixed number of steps per tick (a map setting), so a long calculation
+  takes more ticks and doesn't freeze the game. Everything is kept in the save, and a running program continues after loading.
 - Blueprints, copy/paste, clones, undo and death ghosts keep the program, and whether it was
   stopped. A copy of a running or finished program runs from the top. After a quality upgrade the
   program carries on where it was. A blueprint pasted over a Macroprocessor gives it the blueprint's
@@ -153,7 +153,7 @@ checkout it packs the tracked files as they are on disk, so commit first for a r
 Files marked `export-ignore` in `.gitattributes` are left out, as with `git archive`: `blender/`,
 `tests/`, `examples/`, the art generator and the thumbnail source. The script also leaves out itself
 and `dist/`. `--list` shows what would be packed. `--install` makes a build for testing instead: it
-is called "Macroprocessor (unstable)" in the game's mod list, its zip goes to `dist/unstable/`, and
+is called "Macroprocessor (experimental)" in the game's mod list, its zip goes to `dist/experimental/`, and
 a copy goes into Factorio's mods folder.
 
 The mod is written from scratch. It was inspired by fCPU, but fCPU's code is under a "Limited
@@ -175,8 +175,8 @@ state. Back up your save before trying it.
 3. Move any other copy of Macroprocessor out of the mods folder. The script lists the ones it
    finds.
 
-The game's mod list shows it as "Macroprocessor (unstable)". It can have the same version and file
-name as a release. To go back to the release, remove the unstable zip from the mods folder and
+The game's mod list shows it as "Macroprocessor (experimental)". It can have the same version and file
+name as a release. To go back to the release, remove the experimental zip from the mods folder and
 download the mod again from the mod portal.
 
 ## License
