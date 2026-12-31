@@ -71,29 +71,21 @@ end
 -- Output
 ---------------------------------------------------------------------------
 
--- Has the wire's hidden combinator been given exactly these values already?
-local function same_values(old, values, out_signals)
-  if not old then return false end
-  for key, value in pairs(values) do
-    if out_signals[key] and old[key] ~= value then return false end
-  end
-  for key in pairs(old) do
-    if values[key] == nil then return false end
-  end
-  return true
-end
-
 -- wire: "red" | "green". proc.written[wire] = { [signal key] = value }: what its hidden
 -- combinator holds. A write that would change nothing skips the engine; the caller still counts it.
 local function write_wire(proc, wire, output, values, out_signals)
   if not (output and output.valid) then return end
   local written = proc.written or {}
   proc.written = written
-  local n = 0
-  for key in pairs(values) do
-    if out_signals[key] then n = n + 1 end
+  local old = written[wire]
+  local n, same = 0, old ~= nil
+  for key, value in pairs(values) do
+    if out_signals[key] then
+      n = n + 1
+      if same and old[key] ~= value then same = false end
+    end
   end
-  if same_values(written[wire], values, out_signals) then return n end
+  if same and table_size(old) == n then return n end -- (the same number: none was removed)
   written[wire] = nil -- (stays unknown if the write fails)
   local cb = output.get_or_create_control_behavior()
   local section = cb.get_section(1) or cb.add_section()

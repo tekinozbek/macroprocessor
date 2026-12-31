@@ -4163,7 +4163,8 @@ end)
 -- control.lua with stand-ins for the game, for the library and processor paths.
 local function with_control(fn)
   local saved = {}
-  for _, k in ipairs({ "defines", "script", "remote", "commands", "storage", "game", "prototypes", "settings", "log", "helpers", "rendering" }) do
+  for _, k in ipairs({ "defines", "script", "remote", "commands", "storage", "game", "prototypes", "settings", "log", "helpers", "rendering",
+      "table_size" }) do
     saved[k] = _G[k]
   end
   local saved_gui = package.loaded["script.gui"]
@@ -4189,6 +4190,11 @@ local function with_control(fn)
   _G.prototypes = anything()
   _G.settings = { global = { ["macroprocessor-instructions-per-tick"] = { value = 1000 } } }
   _G.log = function() end
+  _G.table_size = function(t)
+    local n = 0
+    for _ in pairs(t) do n = n + 1 end
+    return n
+  end
   -- (helpers.create_profiler: the editor's timing, while an editor is open)
   _G.helpers = { create_profiler = function() return setmetatable({}, { __index = function() return function() end end }) end }
   local forces = { { index = 1, connected_players = {} }, { index = 2, connected_players = {} } }

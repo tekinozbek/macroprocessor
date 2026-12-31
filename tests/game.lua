@@ -77,6 +77,62 @@ test("game: outputs go to the output connector of their own wire", function()
   eq(w.out(e), "red: signal-R=1 signal-X=3 green: signal-G=2 signal-X=3", "they stay after the end of the program")
 end)
 
+test("game: an output is only written when it changed, and costs the same steps either way", function()
+  local w, p = with_inputs("wait(100000)\n", {}, {})
+  w.tick(3)
+  local function tick(green, blink) -- returns the writes of green and red in a tick, and the debt after it
+    local vm = p.vm
+    vm.outputs.green, vm.outputs.red, vm.out_signals = {}, {}, {}
+    for name, v in pairs(green) do
+      local key = "virtual:signal-" .. name .. "@normal"
+      vm.outputs.green[key], vm.out_signals[key] = v, { type = "virtual", name = "signal-" .. name, quality = "normal" }
+    end
+    if blink then
+      vm.outputs.red["virtual:signal-Z@normal"] = blink
+      vm.out_signals["virtual:signal-Z@normal"] = { type = "virtual", name = "signal-Z", quality = "normal" }
+    end
+    vm.dirty, vm.debt = true, 0
+    local g, r = w.state(p.out_green).writes or 0, w.state(p.out_red).writes or 0
+    w.tick(1)
+    return ((w.state(p.out_green).writes or 0) - g) .. " " .. ((w.state(p.out_red).writes or 0) - r) .. " " .. vm.debt
+  end
+  local function letters(n)
+    local t = {}
+    for i = 1, n do t[string.char(64 + i)] = i end
+    return t
+  end
+  local function green() return w.network(p.entity, "output_green") end
+  -- 15, 16 and 17 signals on both wires together: 1 step per 16
+  eq(tick(letters(14), 1), "1 1 0")
+  eq(tick(letters(14), 2), "0 1 0", "only red changed")
+  eq(tick(letters(15), 2), "1 0 1")
+  eq(tick(letters(15), 2), "0 0 1", "nothing changed")
+  eq(tick(letters(16), 2), "1 0 1")
+  eq(tick({ A = 1, B = 2 }, 2), "1 0 0", "signals removed")
+  eq(green(), "signal-A=1 signal-B=2")
+  eq(tick({ A = 1, C = 2 }, 2), "1 0 0", "as many signals, but another one")
+  eq(green(), "signal-A=1 signal-C=2")
+  eq(tick({ A = 1, C = 3 }, 2), "1 0 0", "another value")
+  eq(tick({}, 2), "1 0 0", "cleared")
+  eq(green(), "")
+  eq(tick({}, 2), "0 0 0", "still empty")
+  eq(tick({ A = 1 }, 2), "1 0 0")
+  -- a loaded save knows what was written
+  local l = World.load(w.save())
+  local q = l.storage.processors[p.entity.unit_number]
+  local before = l.state(q.out_green).writes or 0
+  q.vm.dirty = true
+  l.tick(1)
+  eq((l.state(q.out_green).writes or 0) - before, 0)
+  -- after a write that failed, the same values are written again
+  w.fail_outputs = true
+  tick({ A = 5 }, 2)
+  eq(p.vm.status, "error")
+  w.fail_outputs = nil
+  eq(tick({ A = 5 }, 2), "1 0 0")
+  eq(green(), "signal-A=5")
+end)
+
 test("game: an output keeps its type and quality", function()
   local w, _, e = with_inputs([[
 output.red["iron-plate@rare"] = 1
