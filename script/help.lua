@@ -591,8 +591,10 @@ The code is copied in when you press Run on new text, and the processor
 keeps that copy: Reset, blueprints and copies use it, anywhere. Blueprints
 carry the text of your own programs too. Save keeps processors on the
 version they have. Save and deploy (only for code that compiles) also
-recompiles every processor that imports the program, and restarts those
-whose code changed. One that doesn't compile keeps its old version.
+updates the processors on your force that import the program. For your own
+program, those are the ones that import it from you. If their code changed,
+running programs restart, and paused and stopped ones stay so. One that
+doesn't compile keeps its old version.
 
 Only names that are valid identifiers and not reserved words (like assert)
 can be imported, and only at the top level. import math and import random

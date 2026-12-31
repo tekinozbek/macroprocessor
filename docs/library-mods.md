@@ -46,8 +46,8 @@ In `info.json`, make your mod depend on `macroprocessor`.
 | `localised_name` | The name of your library. It shows in the tooltip of the **Library mods** heading. |
 | `localised_description` | What your library is for. It shows below the name. |
 | `data.prefix` | The name that programs import from: up to 40 letters, digits and `_`, not starting with a digit. `shared`, `math`, `random`, reserved words and most builtins can't be used: the game says so while it loads. |
-| `data.programs` | Your programs by name. A name can have up to 40 letters, digits and `_`, not starting with a digit. Reserved words such as `for` can't be used. |
-| `source` | The text of the program, up to 65,536 characters. |
+| `data.programs` | Your programs by name. A name can have up to 40 letters, digits and `_`, not starting with a digit. Reserved words such as `for` and most builtins, such as `print`, `output` and `math`, can't be used, because `from trains import print` wouldn't work. The game says so while it loads. |
+| `source` | The text of the program, up to 65,536 bytes. Letters such as `é` count as two or more. |
 
 If something is wrong, or if two mods use the same prefix, the game stops while it loads and says why. Two mistakes
 only put a line in `factorio-current.log`: a field that Macroprocessor doesn't know, and a program with a syntax
@@ -72,6 +72,9 @@ Keep the lines up to 80 characters, because longer ones are wrapped.
 
 - Your programs can import each other (`import trains.other`) and programs of other library mods, but not a
   player's own or shared programs.
+- Write `import trains.other as other`, not `from trains import other`. Players can open your program and press
+  Run. It then runs like a program of their own, and `from trains import other` would look in their own program
+  called `trains`, if they have one.
 - Processors carry a copy of what they import. After an update of your mod they keep the old version until
   the player edits the program and presses Run. So don't rename or remove functions, and don't change what
   they do: a program that a player edits must still work.

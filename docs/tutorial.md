@@ -537,8 +537,9 @@ References and imports work well together: the library function doesn't need to 
 or wires you use.
 
 If the program is in the Shared library, write `from shared.alarms import alarm`. When you change a
-library program, press **Save and deploy** to update every processor that imports it. If the new
-version changes a processor's code, its program starts again from the top.
+library program, press **Save and deploy** to update the processors on your force that import it. For one of
+your own programs, those are the ones that import it from you. If the new version changes the code of a running
+processor, its program starts again from the top. Paused and stopped ones stay paused or stopped.
 
 Some mods add programs to the Library too. They are in the list **Library mods**. Type `help(std)` in
 the console to see what a library called `std` has. You import from

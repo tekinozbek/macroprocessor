@@ -53,7 +53,8 @@ while True:
   `import std.network` uses the program `network` of the mod called `std`. They are read-only, but you can
   copy them to your own list. [`docs/library-mods.md`](docs/library-mods.md) shows how to make such a mod.
 - `import hysteresis`, `import shared.hysteresis` or `from hysteresis import setup` uses another
-  library program as a module. Save and deploy updates every processor that imports it.
+  library program as a module. Save and deploy updates the processors on your force that import it. For your
+  own program, those are the ones that import it from you.
 - Run, Pause, Stop and Reset work like a media player, from the editor's buttons or from the
   Macroprocessor signals of the same names on the input. Pause freezes the program, its outputs and
   its timers. Run continues it.

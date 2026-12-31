@@ -703,7 +703,9 @@ fade after a few seconds.
   refuses if the Shared library already has a program with that name.
 - The copy button of the Shared library copies the highlighted program to your own list. Shift-click
   copies all of them. The shared ones stay as they are.
-- The programs of library mods are read-only: you can read and run their code, but not type in it. To change one,
+- The programs of library mods are read-only: you can read and run their code, but not type in it. When you run
+  one, its imports work as in a program of your own: `from std import x` looks for your own program called `std`
+  first (see 6.5). To change one,
   press the copy button of that section. It copies the highlighted program to your own list and opens the copy.
   Shift-click copies all programs of the same mod. If a processor has a changed or an older version of such a
   program, you can still edit it there, and Save asks for a name.
