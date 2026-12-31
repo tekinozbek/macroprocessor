@@ -4057,6 +4057,7 @@ local function with_control(fn)
   end
   gui_stub.source_text = function(p) return p.text end
   gui_stub.set_source_text = function(p, text) p.text = text end
+  gui_stub.switch_program = gui_stub.set_source_text
   gui_stub.library_current = function(p) return p.cur, p.cur_shared or false end
   gui_stub.set_library_current = function(p, n, sh) p.cur, p.cur_shared = n, sh end
   gui_stub.library_message = function(p, m) p.msg = m end
@@ -6126,6 +6127,57 @@ test("undo: the history has a limit, and the newest step always stays", function
   -- a text that changed behind its back: nothing is undone
   eq(undo.step(h, "other"), nil)
   eq(#h.undo, 0)
+end)
+
+test("undo: one history after another, a copy, and the limit for all of them", function()
+  local undo = require("script.undo")
+  local function typed(...)
+    local h, list = undo.new(), { ... }
+    for i = 2, #list do undo.record(h, list[i - 1], list[i], i * 1000) end
+    return h, list[#list]
+  end
+  local a, b, text = typed("", "one\n", "two\n"), typed("x\n", "y\n", "z\n"), "z\n"
+  text = undo.step(b, text) -- (one step undone)
+  local c = undo.copy(b)
+  a.text = "two\n"
+  undo.append(a, b, text, 9000)
+  eq(undo.step(c, text), "x\n", "the copy is its own")
+  local seen = {}
+  while true do
+    local new = undo.step(a, text)
+    if not new then break end
+    text = new
+    seen[#seen + 1] = text
+  end
+  eq(table.concat(seen, "|"), "x\n|two\n|one\n|")
+  local size = 0
+  for _, s in ipairs(a.redo) do size = size + #s.old + #s.new end
+  eq(a.size, size)
+  for _ = 1, 5 do text = undo.step(a, text, true) end
+  eq(text, "z\n")
+  -- what could be redone in the first one is gone, also when its text is where the second one starts
+  a = typed("x\n", ("long "):rep(1000))
+  a.text = undo.step(a, ("long "):rep(1000))
+  b = typed("x\n", "y\n")
+  undo.append(a, b, "y\n", 9000)
+  eq(a.text, nil) eq(#a.redo, 0) eq(#a.undo, 1) eq(a.size, b.size)
+  -- steps that don't fit their text are dropped
+  a = typed("", "one\n")
+  a.text = "one\n"
+  undo.append(a, (typed("x\n", "y\n")), "other\n", 9000)
+  eq(undo.step(a, "other\n"), "one\n")
+  -- the ones that weren't used for the longest time go first, never the one to keep
+  local function old(used, bytes)
+    local h = undo.new()
+    h.text, h.used = string.rep("x", bytes), used
+    return h
+  end
+  local all = { a = old(3, 10), b = old(1, 10), c = old(2, 10), keep = old(0, undo.MAX_SIZE - 25) }
+  undo.limit(all, "keep")
+  eq((all.a and "a" or "") .. (all.b and "b" or "") .. (all.c and "c" or "") .. (all.keep and " keep" or ""), "ac keep")
+  all.keep.text = string.rep("x", undo.MAX_SIZE + 1)
+  undo.limit(all, "keep")
+  eq(next(all), "keep") eq(next(all, "keep"), nil)
 end)
 
 test("editor: setting another text shows it and clears the breakpoints (paste)", function()

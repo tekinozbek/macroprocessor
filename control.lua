@@ -328,6 +328,12 @@ local function show_text(player, text, keep_breakpoints)
   note_shown(player)
 end
 
+-- Puts another program in the editor. name = nil: code that belongs to no library program.
+local function switch_program(player, text, name, shared)
+  gui.switch_program(player, text, name, shared)
+  note_shown(player)
+end
+
 -- Unsaved editor text is kept as a draft; proc.source stays the program that
 -- last ran, which is what blueprints, copy/paste and mod updates use. An editor
 -- the player didn't type in changes nothing: another player may have left a draft since.
@@ -785,15 +791,17 @@ end
 
 -- The library program a processor is linked to, in a player's editor: header and highlight. The
 -- link is dropped if the program is gone. Another player's own program isn't shown to this
--- player, but the link stays.
-local function show_link(player, proc)
+-- player, but the link stays. text: the program to put in the editor, if it isn't there yet.
+local function show_link(player, proc, text)
   if proc.lib_name and proc.lib_private and proc.lib_owner ~= player.index then
+    if text then switch_program(player, text) end
     return gui.set_library_current(player, nil, false)
   end
   local shared = proc.lib_pack or not proc.lib_private
   if proc.lib_name and not library.get(library.shelf_of(player, shared), proc.lib_name) then
     proc.lib_name, proc.lib_private, proc.lib_owner, proc.lib_pack = nil, nil, nil, nil
   end
+  if text then switch_program(player, text, proc.lib_name, proc.lib_name ~= nil and shared) end
   gui.set_library_current(player, proc.lib_name, proc.lib_name ~= nil and shared)
 end
 
@@ -821,10 +829,9 @@ local function after_paste(proc, shown, editors, before)
   end
   for _, player in ipairs(editors) do -- open editors show the new program
     proc.breakpoints = points -- each editor's Undo remembers them
-    show_text(player, proc.source)
-    show_link(player, proc)
+    show_link(player, proc, proc.source)
   end
-  if shown ~= proc.source then proc.breakpoints = nil end -- another program: its lines differ
+  proc.breakpoints = shown == proc.source and points or nil -- (another program: its lines differ)
   gui.redraw_gutters(proc)
 end
 
@@ -1449,7 +1456,7 @@ local function load_program(player, proc, name, shared)
   end
   gui.disarm_library(player)
   gui.show_library_name(player, nil)
-  show_text(player, entry.source)
+  switch_program(player, entry.source, name, shared)
   proc.draft = entry.source ~= proc.source and entry.source or nil
   set_current(player, name, shared)
   gui.library_message(player, { "macroprocessor.lib-loaded", name })
@@ -1662,7 +1669,7 @@ end
 local function start_empty(player, proc)
   gui.disarm_library(player)
   gui.show_library_name(player, nil)
-  show_text(player, "")
+  switch_program(player, "")
   proc.draft = proc.source ~= "" and "" or nil
   set_current(player, nil)
   gui.library_message(player, { "macroprocessor.lib-new-started" })
@@ -1897,7 +1904,7 @@ end
 
 local function undo_edit(player, proc, redo)
   gui.disarm_library(player)
-  gui.undo(player, redo, set_current)
+  gui.undo(player, redo)
   gui.refresh(player, proc)
 end
 

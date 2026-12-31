@@ -8,12 +8,17 @@
 --   short     true for a few typed or deleted characters, which join the step before (see joins)
 --   tick      when it last changed
 -- The editor adds fields of its own (script/gui.lua). open: the newest step can still grow.
+--
+-- Every program has its own history. One that isn't in the editor also has
+--   text      the program's text when the player left it: what the steps fit
+--   used      the tick when that was
 
 local text_util = require("script.text")
 local M = {}
 
 M.MAX_STEPS = 500
 M.MAX_SIZE = 512 * 1024 -- bytes; the newest step is kept whatever its size
+M.MAX_ALL_STEPS = 2000 -- in all histories of a player; MAX_SIZE is for all of them too
 M.JOIN_TICKS = 120 -- a longer break in typing starts a new step
 
 function M.new() return { undo = {}, redo = {}, size = 0 } end
@@ -31,6 +36,13 @@ local function joined(last, step)
   if step.new == "" and last.new == "" then
     if step.at + #step.old == last.at then return step.old .. last.old, "", step.at end -- Backspace
     if step.at == last.at then return last.old .. step.old, "", last.at end -- Delete
+  end
+end
+
+-- Forget the oldest steps of a history that is too long.
+local function trim(h)
+  while #h.undo > 1 and (#h.undo > M.MAX_STEPS or h.size > M.MAX_SIZE) do
+    h.size = h.size - size_of(table.remove(h.undo, 1))
   end
 end
 
@@ -57,9 +69,7 @@ function M.record(h, before, after, tick, fields)
     h.size = h.size + size_of(step)
   end
   h.open = true
-  while #h.undo > 1 and (#h.undo > M.MAX_STEPS or h.size > M.MAX_SIZE) do
-    h.size = h.size - size_of(table.remove(h.undo, 1))
-  end
+  trim(h)
 end
 
 -- Undo the last step on `text`, or redo the last undone one. Returns the new text, the caret (bytes
@@ -80,6 +90,56 @@ function M.step(h, text, redo)
   to[#to + 1] = step
   h.open = nil
   return text:sub(1, step.at) .. there .. text:sub(step.at + #here + 1), step.at + #there, step
+end
+
+-- A copy that shares nothing that changes later.
+function M.copy(h)
+  local new = {}
+  for k, v in pairs(h) do new[k] = v end
+  for _, list in ipairs({ "undo", "redo" }) do
+    new[list] = {}
+    for i, step in ipairs(h[list]) do
+      local s = {}
+      for k, v in pairs(step) do s[k] = v end
+      new[list][i] = s
+    end
+  end
+  return new
+end
+
+-- Puts history b, which fits `text`, after history a, with a step from a.text to the text that b
+-- starts from. Undo then goes back through b and on through a. fields: for that step.
+function M.append(a, b, text, tick, fields)
+  local start, back = text, M.copy(b)
+  while #back.undo > 0 do
+    start = M.step(back, start)
+    if not start then b, start = M.new(), text break end -- (the steps don't fit)
+  end
+  for _, step in ipairs(a.redo) do a.size = a.size - size_of(step) end
+  a.redo = {} -- (record() does nothing when the texts are the same)
+  M.record(a, a.text, start, tick, fields)
+  a.redo = b.redo
+  for _, step in ipairs(b.undo) do a.undo[#a.undo + 1] = step end
+  a.size = a.size + b.size
+  a.text, a.open = nil, nil
+  trim(a)
+end
+
+-- all: { [key] = history }. Forgets the histories that were not used for the longest time until the
+-- rest is small enough, but never the one of `keep`.
+function M.limit(all, keep)
+  while true do
+    local size, steps, oldest = 0, 0, nil
+    for key, h in pairs(all) do
+      size, steps = size + h.size + #(h.text or ""), steps + #h.undo + #h.redo
+      if key ~= keep then
+        local other = oldest and all[oldest]
+        if not other or h.used < other.used or h.used == other.used and key < oldest then oldest = key end
+      end
+    end
+    if not oldest or size <= M.MAX_SIZE and steps <= M.MAX_ALL_STEPS then return end
+    all[oldest] = nil
+  end
 end
 
 return M

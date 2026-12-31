@@ -23,7 +23,7 @@ local GUTTER_WIDTH, GUTTER_TOP = 52, 4
 local SIDEBAR_WIDTH = 260
 local DEBUG_WIDTH = SIDEBAR_WIDTH
 local LINE_HEIGHT, CHAR_WIDTH -- set below
-local icon_button, el_, record_undo -- defined below
+local icon_button, el_, record_undo, undo_history -- defined below
 
 -- Found elements are remembered per player, so the refresh every few ticks doesn't
 -- walk the whole tree again. Only a lookup cache: not saved, and an invalid or
@@ -101,7 +101,17 @@ function M.ask_save(player, after, name, load_name, load_shared)
     field.style.width = 400
     field.style.top_margin = 12
   end
-  local note = label({ (after == "close" or after == "book") and "macroprocessor.ask-close-note" or "macroprocessor.ask-new-note" })
+  local current, shared = M.library_current(player)
+  local note
+  if after == "close" or after == "book" then
+    note = label({ "macroprocessor.ask-close-note" })
+  elseif after == "new" and not current or current and current == load_name and shared == (load_shared or false) then
+    note = label({ "macroprocessor.ask-new-note" }) -- (Undo works right there)
+  elseif current then
+    note = label({ "macroprocessor.ask-changes-note", current })
+  else
+    note = label({ "macroprocessor.ask-code-note" })
+  end
   note.style.top_margin = name and 20 or 12 -- (20: an empty line)
   local problem = label("", "mp_ask_problem")
   problem.style.top_margin = 12
@@ -535,7 +545,7 @@ end
 
 -- Grey out Undo and Redo while there is nothing to undo or redo.
 function M.refresh_undo_buttons(player)
-  local h = storage.editor_undo and storage.editor_undo[player.index]
+  local h = undo_history(player)
   for _, k in ipairs({ "undo", "redo" }) do
     local b = el_(player, "mp_" .. k)
     local on = h ~= nil and #h[k] > 0
@@ -1015,6 +1025,44 @@ function M.edit_assist(old, new, width)
   return nil
 end
 
+local function all_breakpoints(proc)
+  local list = {}
+  for l in pairs(proc.breakpoints or {}) do list[#list + 1] = l end
+  table.sort(list)
+  return list
+end
+
+local function set_breakpoints(proc, list)
+  proc.breakpoints = nil
+  for _, l in ipairs(list or {}) do
+    proc.breakpoints = proc.breakpoints or {}
+    proc.breakpoints[l] = true
+  end
+end
+
+-- Undo histories: storage.editor_undo[player_index] = { key = the program in the editor, all = { [key] =
+-- history } }. Every program has its own, so Undo never goes to another program. The history of a
+-- program that isn't in the editor also has the breakpoints it had there (points).
+local function undo_key(name, shared)
+  if not name then return "" end -- code that belongs to no library program
+  return (shared == true and "s:" or shared and "m:" .. shared .. ":" or "p:") .. name
+end
+
+local function undo_set(player)
+  storage.editor_undo = storage.editor_undo or {}
+  local set = storage.editor_undo[player.index]
+  if not set then
+    set = { key = undo_key(M.library_current(player)), all = {} }
+    storage.editor_undo[player.index] = set
+  end
+  return set
+end
+
+function undo_history(player)
+  local set = storage.editor_undo and storage.editor_undo[player.index]
+  return set and set.all[set.key]
+end
+
 -- Remember an edit for Undo. fields (see script/undo.lua), what the editor keeps in a step:
 --   lost     list of the lines that lost their breakpoint when the text last changed over this step,
 --            numbered as before that. They get it back when it changes back.
@@ -1022,12 +1070,12 @@ end
 --            changed the text too, so that old and new don't show it
 --   whole    true when another program replaced the text: it lost all its breakpoints
 --   replaced true when the mod put the text there, not the player
---   name, shared  with replaced: the library program that was loaded on the other side of the step
 function record_undo(player, old, new, fields)
-  storage.editor_undo = storage.editor_undo or {}
-  local h = storage.editor_undo[player.index] or undo.new()
-  storage.editor_undo[player.index] = h
+  local set = undo_set(player)
+  local h = set.all[set.key] or undo.new()
+  set.all[set.key] = h
   undo.record(h, old, new, game.tick, fields)
+  undo.limit(set.all, set.key)
   M.refresh_undo_buttons(player)
 end
 
@@ -1393,10 +1441,37 @@ function M.refresh_blueprints(player)
   end
 end
 
+-- The text in the editor now belongs to another program (it was saved under a new name, renamed, shared or
+-- deleted), so its history goes there too.
+local function move_history(player, name, shared)
+  local set, key = storage.editor_undo and storage.editor_undo[player.index], undo_key(name, shared)
+  if not set or set.key == key then return end
+  local all, h = set.all, set.all[set.key] or undo.new()
+  local proc = open_proc(player)
+  local points = proc and all_breakpoints(proc)
+  local old, old_shared = M.library_current(player)
+  all[set.key] = nil
+  if old and undo_key(old, old_shared) == set.key and library.get(shelf_of(player, old_shared), old) then
+    local left = undo.copy(h) -- the old program is still there, and keeps its history
+    left.text, left.points, left.used, left.open = M.source_text(player), points, game.tick, nil
+    all[set.key] = left
+  end
+  local there = key == "" and all[key]
+  if there then -- the player's other code without a name comes before it
+    undo.append(there, h, M.source_text(player), game.tick, { replaced = true, whole = true, lost = there.points })
+    there.points = nil
+  else
+    all[key] = h
+  end
+  set.key = key
+  undo.limit(all, key)
+end
+
 function M.set_library_current(player, name, shared)
   local all = lists(player)
   if not all then return end
   shared = name ~= nil and shared or nil
+  move_history(player, name, shared)
   set_tag(all[1][1], "current", name)
   set_tag(all[1][1], "current_shared", shared)
   for _, l in ipairs(all) do highlight(l[1], name, shared or false) end
@@ -1498,13 +1573,6 @@ function M.arm_library_name(player, name)
   if f then set_tag(f, "armed", name) end
 end
 
-local function all_breakpoints(proc)
-  local list = {}
-  for l in pairs(proc.breakpoints or {}) do list[#list + 1] = l end
-  table.sort(list)
-  return list
-end
-
 -- Show this text in the editor, with its line numbers and title.
 local function put_text(player, code, text, proc)
   code.text = text
@@ -1518,15 +1586,14 @@ local function put_text(player, code, text, proc)
   M.refresh_title(player)
 end
 
--- keep_breakpoints: the breakpoints already belong to this text (another player ran it).
+-- New text for the program in the editor. keep_breakpoints: the breakpoints already belong to this text (another player ran it).
 function M.set_source_text(player, text, keep_breakpoints)
   local code = el(player, "mp_code")
   if not code then return end
   local proc = open_proc(player)
   local old = code.text
   if old ~= text then
-    local name, shared = M.library_current(player)
-    local step = { replaced = true, name = name, shared = shared }
+    local step = { replaced = true }
     if not keep_breakpoints then
       step.whole = true
       step.lost = proc and all_breakpoints(proc)
@@ -1537,16 +1604,47 @@ function M.set_source_text(player, text, keep_breakpoints)
   put_text(player, code, text, proc)
 end
 
--- Undo the last edit in this player's editor, or redo the last undone one. set_current(player,
--- name, shared) links the editor to a library program: undoing a load goes back to the program
--- that was loaded before, so that Save can't write the old text over the wrong one.
-function M.undo(player, redo, set_current)
+-- Puts another program in the editor (name = nil: code that belongs to no library program), with its own
+-- history. If the player left that program with other text, Undo brings that text back.
+-- The caller then links the editor to it (set_library_current).
+function M.switch_program(player, text, name, shared)
+  local code = el(player, "mp_code")
+  if not code then return end
+  local proc, set = open_proc(player), undo_set(player)
+  local before = storage.editor_prev and storage.editor_prev[player.index]
+  if before and code.text ~= before then record_undo(player, before, code.text) end -- (its event is still to come)
+  -- the program that was there
+  local h = set.all[set.key] or undo.new()
+  local shown, now = code.text, proc and all_breakpoints(proc)
+  h.text, h.points, h.used, h.open = shown, now, game.tick, nil
+  local old, old_shared = M.library_current(player)
+  local entry = old and library.get(shelf_of(player, old_shared), old)
+  local plain = entry and entry.source == h.text and #h.undo + #h.redo == 0 and not (h.points and h.points[1])
+  set.all[set.key] = not plain and h or nil
+  -- the new one
+  set.key = undo_key(name, shared)
+  h = set.all[set.key]
+  local left, points = h and h.text, h and h.points
+  local lost = points
+  if h then h.text, h.points = nil, nil end
+  if not h and shown == text then points = now elseif left ~= text then points = nil end -- (the same code keeps them)
+  if proc then set_breakpoints(proc, points) end
+  if left and left ~= text then
+    record_undo(player, left, text, { replaced = true, whole = true, lost = lost })
+  end
+  undo.limit(set.all, set.key)
+  put_text(player, code, text, proc)
+  M.refresh_undo_buttons(player)
+end
+
+-- Undo the last edit of the program in this player's editor, or redo the last undone one.
+function M.undo(player, redo)
   local code, proc = el(player, "mp_code"), open_proc(player)
   if not (code and proc) then return end
   if code.text ~= (storage.editor_prev and storage.editor_prev[player.index]) then
     M.on_text_changed(player, code) -- typed just now, and its event is still to come
   end
-  local h = storage.editor_undo and storage.editor_undo[player.index]
+  local h = undo_history(player)
   if not h then return end
   local old = code.text
   local text, caret, step = undo.step(h, old, redo)
@@ -1567,14 +1665,6 @@ function M.undo(player, redo, set_current)
     for _, l in ipairs(back) do proc.breakpoints[l] = true end
   end
   put_text(player, code, text, proc)
-  if step.replaced then
-    local name, shared = M.library_current(player)
-    if step.name ~= name or (step.shared or false) ~= shared then
-      local there = step.name and library.get(shelf_of(player, step.shared), step.name)
-      set_current(player, there and step.name or nil, there and step.shared or false)
-    end
-    step.name, step.shared = name, shared
-  end
   M.refresh_undo_buttons(player)
   code.focus()
   code.select(caret + 1, caret)

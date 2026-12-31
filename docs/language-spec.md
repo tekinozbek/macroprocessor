@@ -12,10 +12,18 @@ editor does this by rewriting its text, so in multiplayer with lag, keys typed i
 be lost. The Editor auto-indent per-player setting turns it off.
 
 The Undo and Redo buttons, to the left of Save, take back your last edits and bring them back. Typing
-is undone word by word, and a pause of 2 seconds also starts a new step. Undo also takes back loading
-a library program, or pasting another program onto the processor while the editor is open. This
-changes only the text in the editor: the program that runs doesn't change until you press Run. Each
-player has their own undo steps, at most 500. They are gone when you close the editor.
+is undone word by word, and a pause of 2 seconds also starts a new step. This changes only the text in
+the editor: the program that runs doesn't change until you press Run.
+
+Every program has its own undo steps, so Undo never goes to another program. If you load another program and
+come back, you can still undo your edits. If you left without saving, the saved program is loaded, and Undo
+brings your changes back. Code without a name has its own steps too: to get it back, press + and then Undo.
+The steps stay with a program that you rename, share, or save under another name. If you delete the loaded
+program, its code stays in the editor as code without a name, with its steps.
+
+Each player has their own steps, at most 500 for a program and 2000 for all of them, with 512 KB of text. If
+there are too many, the programs you haven't used for the longest time lose theirs, and then Undo can't bring
+back their unsaved changes. So save code that you want to keep. All steps are gone when you close the editor.
 
 The console under the editor runs one line at a time against the live inputs, for example `help()`,
 `input.red.A * 2` or `sorted(input)`. A bare expression shows its `repr`, like the Python REPL. Each
@@ -623,7 +631,8 @@ pauses just before it runs a line with a breakpoint, and the console says so. `b
 code pauses there too (it does nothing in the console). Breakpoints belong to the processor and are
 kept in the save. They move with their lines as you edit, a line you delete loses its breakpoint
 (Undo brings it back),
-and loading other text into the editor or pasting another program onto the processor clears them. A breakpoint is checked when the program moves
+and loading another program into the editor or pasting one onto the processor clears them. If you load the
+program again before you close the editor, its breakpoints are back. A breakpoint is checked when the program moves
 onto its line, so a loop that stays on one line (`while x < 10: x += 1`) stops there only once.
 
 When a program stops on an error or a failed `assert`, the players of its force get an alert, like a
@@ -717,7 +726,8 @@ it when you open the editor again. Cancel goes back to the editor. If you open a
 window instead, the editor closes and the code stays as a draft too.
 
 The same window comes up when you load another program over unsaved code. There, "Don't save" removes the
-code from the editor (Undo brings it back), and Escape goes back to the editor.
+code from the editor, and Escape goes back to the editor. To get the code back, load its program again and
+press Undo, or press + and then Undo if it has no name.
 
 To take your own programs to other saves, press the book button next to **My blueprints**. It closes the
 editor and puts a blueprint book with all of them in your hand. Drop the book into My blueprints in the
