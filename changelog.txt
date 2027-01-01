@@ -1,4 +1,6 @@
 ---------------------------------------------------------------------------------------------------
+Version: 1.4.2
+Date: 2026-12-31
   Changes:
     - on_nonempty costs 1 step per 16 signals while the wire keeps its signals, as the help says. Before,
       every check cost as much as the one that calls your function, 5 steps for 16 signals. Programs that
@@ -6,6 +8,19 @@
     - Handlers that watch a whole wire need less script time while their condition stays true.
     - Programs with many output signals need less script time.
     - Programs that sleep in wait() need less script time.
+  Bugfixes:
+    - A program no longer stops forever when checking its handlers takes all steps of every tick, for
+      example with on_change on a wire with many signals. It now gets one or two ticks for itself
+      between the checks. A change that comes and goes in that time is missed.
+    - When you paste a program that doesn't compile, the Macroprocessor now gets its imports too.
+      If you paste it from a blueprint, you also become its owner.
+    - A new blueprint book keeps the text of imports that this save doesn't have.
+    - Copy all no longer replaces your programs without asking when you have a program called *.
+    - A changed blueprint in My blueprints can no longer stop the game with an error when you copy its
+      program.
+    - A running program now restarts when the parameters of an imported function change. Before, it
+      could carry on and then fail.
+    - The console keeps its text when a program compiles again after a mod update.
 ---------------------------------------------------------------------------------------------------
 Version: 1.4.1
 Date: 2026-12-31
