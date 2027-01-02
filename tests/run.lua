@@ -3529,6 +3529,16 @@ test("int: a text with many digits wraps like any other int", function()
   end
 end)
 
+test("steps: del of a list item costs 1 step per 4 items that move", function()
+  local function steps(i)
+    local prog = assert(compiler.compile("xs = [0, 1, 2, 3, 4]\ndel xs[" .. i .. "]\nwait()\n", resolve, { optimize = false }))
+    return vm_mod.run(vm_mod.new(prog), make_host(), 1000)
+  end
+  eq(steps(4), 12)
+  eq(steps(3), 12)
+  eq(steps(0), 13)
+end)
+
 test("steps: every operation costs the steps it always did, on the same ticks", function()
   -- Programs rely on how long they take. Each line: a program (after the setup below), the steps
   -- it takes in all, and the tick it ends on with 7 steps
@@ -3669,7 +3679,7 @@ s.remove(30) => 1225 174
 s.discard(1) => 1225 174
 s.pop() => 1224 174
 del xs[0] => 1223 174
-del xs[-1] => 1213 173
+del xs[-1] => 1214 173
 del xs[-1]; del xs[-1]; del xs[-1]; z=xs+xs => 1239 177
 del d[30] => 1224 174
 xs[1:3]=ys => 1245 177

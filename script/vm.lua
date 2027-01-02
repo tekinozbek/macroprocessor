@@ -433,10 +433,10 @@ local function del_item(obj, idx)
   if t == "list" then
     local i, e = seq_index(obj, idx, obj.n)
     if not i then return nil, e end
+    V.charge(floor((obj.n - i) / 4)) -- (the items after it move)
     for j = i, obj.n - 1 do obj[j] = obj[j + 1] end
     obj[obj.n] = nil
     obj.n = obj.n - 1
-    V.charge(floor((obj.n - i) / 4))
     return true
   elseif t == "dict" then
     local v, e = V.dict_del(obj, idx)
