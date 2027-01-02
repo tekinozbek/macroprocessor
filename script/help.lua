@@ -215,7 +215,8 @@ per 16 signals).
   1 per 4 signals       wait_change, ANY_SIGNAL, EVERY_SIGNAL: they read
                         the whole wire. Over a tick's budget, they check
                         less often than every tick.
-  all of f()            wait_until(f): f runs every tick, see help(wait_until)
+  all of f()            wait_until(f): f runs every tick, with one exception:
+                        see help(wait_until)
 When a wait ends, the program goes on in the same tick with the steps left.
 
 ## Which wait should I use?
@@ -425,6 +426,11 @@ The event waits (wait_gt, wait_eq, wait_any, wait_change ...) are checked
 by the engine and cost (almost) no steps while waiting. Use them when one
 signal or "anything changed" is enough, and keep wait_until for conditions
 they can't express, like wait_until(lambda: input.A > 5 and input.B == 0).
+The engine also checks a lambda that only compares one input signal with a
+whole number, and then waiting costs no steps:
+  wait_until(lambda: input.A > 5)
+Write the lambda in the call, all on one line, and don't use the result. A
+timeout has to be a number or a variable.
 See help(events).]],
   reversed = "reversed(seq): a new list in reverse order.",
   enumerate = "enumerate(iterable, start=0): a list of (index, item) pairs.\n"

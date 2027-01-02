@@ -49,7 +49,7 @@ def whole_wires():
         output.green = {"signal-A": i, "signal-B": i * 2, "iron-plate": 3}
         x = dict(input)
 
-PINNED = {"loop": 438, "calls": 37, "collections": 38, "strings": 19, "wires": 19, "whole_wires": 10}
+PINNED = {"loop": 438, "calls": 37, "collections": 38, "strings": 19, "wires": 19, "whole_wires": 9}
 for name, f in [("loop", loop), ("calls", calls), ("collections", collections),
                 ("strings", strings), ("wires", wires), ("whole_wires", whole_wires)]:
     n = ticks(f)

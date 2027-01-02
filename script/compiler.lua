@@ -7,12 +7,14 @@
 --
 -- resolve_signal(str) -> key, SignalID   or   nil, error message
 -- consts[i] = { key = "item:iron-plate@normal", signal = SignalID }
--- opts.repl: the console's line, which may call the internal _repl().
+-- opts.repl: the console's line, which may call the internal _repl(). It isn't optimized.
+-- opts.optimize = false: only the plain code, as script/optimizer.lua gets it.
 -- opts.quality_level(name) -> level | nil: checks literal names in w.quality(...) (optional).
 
 local lexer = require("script.lexer")
 local parser = require("script.parser")
 local builtins = require("script.builtins")
+local optimizer = require("script.optimizer")
 local err = lexer.err
 
 local M = {}
@@ -1757,7 +1759,12 @@ function M.compile(source, resolve_signal, opts)
     if linked then
       prog.modules, prog.imports = linked.modules, linked.imports
     end
-    return prog
+    if opts.repl or opts.optimize == false then return prog end
+    -- (a mistake in the optimizer must not stop anyone's program. M.strict: the tests want to see it)
+    local fine, best = pcall(optimizer.optimize, prog)
+    if fine then return best end
+    if M.strict then error(best, 0) end
+    return optimizer.plain(prog)
   end)
   if not ok then return nil, format_error(result, info) end
   return result

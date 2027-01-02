@@ -1,7 +1,8 @@
 -- This version against the released ones, whose code comes from git (the vX.Y.Z tags):
 --   * a game saved by any released version carries on in this one as it does in the last release
---   * every program the last release compiles still compiles, to the same bytecode, and does the same.
---     Its errors, breakpoints and Step still use the same lines.
+--   * every program the last release compiles still compiles, to the same plain bytecode, and that does the
+--     same in the same steps. Its errors, breakpoints and Step still use the same lines.
+--   * what script/optimizer.lua makes of it does the same too, and never needs more steps.
 -- A difference that is wanted goes in tests/approved.lua, and is in the changelog. Run by tests/run.lua.
 local T = ...
 local test, eq = T.test, T.eq
@@ -30,7 +31,8 @@ local NEWER = { ["v1.3.3"] = { ["tests/ingame/15_assert_display.py"] = true, ["t
   ["tests/ingame/17_timer.py"] = true },
   ["v1.4.0"] = { ["tests/ingame/16_library_mods.py"] = true, ["tests/ingame/17_timer.py"] = true,
   ["tests/ingame/18_import_names.py"] = true }, -- (it compiles there, but not from a blueprint)
-  ["v1.4.1"] = { ["tests/ingame/19_busy_wire.py"] = true } } -- (it never ends there)
+  ["v1.4.1"] = { ["tests/ingame/19_busy_wire.py"] = true }, -- (it never ends there)
+  ["v1.4.2"] = { ["tests/ingame/10_steps.py"] = true } } -- (it checks how many ticks things take)
 
 local function number(tag)
   local a, b, c = tag:match("(%d+)%.(%d+)%.(%d+)")
@@ -357,12 +359,62 @@ local function run_in(e, prog)
   return table.concat(out, "\n"), table.concat(timing, "\n")
 end
 
+-- What a program does when each tick has more than enough steps: everything a player can see of it after
+-- each tick, error texts too, and the steps of all ticks. Nil if it never waits or ends: then where a tick
+-- stops it depends on the steps.
+local function run_freely(e, prog)
+  local vm, host = e.vm.new(prog), host_at()
+  local seen, steps = {}, 0
+  for t = 0, TICKS do
+    host.set(t)
+    e.vm.wake(vm, t, host, 20000)
+    if vm.status == "running" then steps = steps + e.vm.run(vm, host, 20000) end
+    if vm.status == "running" and not vm.stepped then return nil end
+    vm.stepped = nil
+    seen[#seen + 1] = t .. ":" .. vm.status .. ":" .. World.serialize(vm.outputs):match("return (.*)")
+      .. (vm.status == "error" and "" or " sp " .. vm.sp)
+    if vm.status == "halted" or vm.status == "error" then break end
+  end
+  for _, line in ipairs(vm.log) do seen[#seen + 1] = line end
+  seen[#seen + 1] = tostring(vm.display) .. " " .. tostring(vm.error)
+  e.V.deref = function() return 0 end
+  for i, name in ipairs(vm.var_names) do
+    seen[#seen + 1] = name .. "=" .. (vm.vars[i] == nil and "-" or e.V.repr(vm.vars[i]))
+  end
+  e.V.deref = nil
+  return table.concat(seen, "\n"), steps
+end
+
+-- The lines where Step stops, one after the other.
+local function step_through(e, prog)
+  local vm, host = e.vm.new(prog), host_at()
+  local seen, t = {}, 0
+  e.vm.pause(vm, t)
+  while #seen < 150 and t < TICKS do
+    if vm.paused then e.vm.step(vm, t) end
+    e.vm.wake(vm, t, host, 20000)
+    if vm.status == "running" then e.vm.run(vm, host, 20000) end
+    if vm.stepped then
+      seen[#seen + 1] = vm.lines[vm.cur or vm.pc]
+      e.vm.pause(vm, t)
+    elseif vm.status == "halted" or vm.status == "error" then
+      seen[#seen + 1] = vm.status
+      break
+    else
+      t = t + 1
+      host.set(t)
+    end
+  end
+  return table.concat(seen, " ")
+end
+
 test("releases: every program the last release compiles does the same here", function()
   local old, new = engine(last_release), engine()
   local corpus = {}
   for _, p in ipairs(T.compiled) do corpus[#corpus + 1] = p end
   for _, p in ipairs(PROGRAMS) do corpus[#corpus + 1] = { source = p[2], imports = p.imports, path = p.since == "any" and p[1] } end
   local n, bad, first = 0, 0, {}
+  local compared = 0 -- with the optimizer and without
   local function differs(kind, p, a, b)
     local src = p.source
     if is_approved("programs", kind, src, a, b, p.imports or {}) then return end
@@ -391,6 +443,8 @@ test("releases: every program the last release compiles does the same here", fun
     if a then
       n = n + 1
       local b, err = compile(new)
+      local best = b
+      if b then b = b.base end
       if not b then differs("doesn't compile any more", p, "it compiles", err)
       elseif World.serialize({ a.code, a.consts }) ~= World.serialize({ b.code, b.consts }) then
         differs("the bytecode is different, so running programs restart", p, "", "")
@@ -402,9 +456,19 @@ test("releases: every program the last release compiles does the same here", fun
         if result ~= result2 then
           differs("the result is different", p, result, result2)
         elseif timing ~= timing2 then differs("it takes other steps or ticks", p, timing, timing2) end
+        local plain, steps = run_freely(new, b)
+        if plain and not (NEWER[LAST] or {})[p.path] then
+          compared = compared + 1
+          local quick, steps2 = run_freely(new, best)
+          if plain ~= quick then differs("the optimized code does something else", p, plain, quick or "it never waits")
+          elseif steps2 > steps then differs("the optimized code is slower", p, tostring(steps), tostring(steps2)) end
+        end
+        local stops, stops2 = step_through(new, b), step_through(new, best)
+        if stops ~= stops2 then differs("Step stops on other lines in the optimized code", p, stops, stops2) end
       end
     end
   end
   assert(n >= 1000, "only " .. n .. " programs compared")
+  assert(compared > n / 2, "only " .. compared .. " of " .. n .. " programs compared with the optimizer")
   if bad > 0 then error(bad .. " of " .. n .. " programs differ. The first ones:\n" .. table.concat(first, "\n\n"), 0) end
 end)

@@ -24,6 +24,7 @@ if not bit32 then
 end
 
 local compiler = require("script.compiler")
+compiler.strict = true -- (a mistake in the optimizer is an error)
 local vm_mod = require("script.vm")
 
 -- Every program the tests compile, for tests/releases.lua: { source, imports = the libraries it was
@@ -3467,10 +3468,11 @@ test("steps: every operation costs the steps it always did, on the same ticks", 
   -- per tick (never: it waits for something that doesn't happen). These are the counts from
   -- before the charging was moved to one place (script/values.lua, touch and charge). If one has
   -- to change, the timing of players' programs changes: ask first, and say so in the changelog.
+  -- These are the steps without script/optimizer.lua, which running programs of older versions still have.
   local setup = "xs=list(range(40))\nys=[str(i) for i in xs]\nfs=[i*1.5 for i in xs]\nd={i:i for i in xs}\n"
     .. "s=set(xs)\nt=tuple(xs)\nst='abc,'*200\nps=[(40-i,i) for i in xs]\nM=0\n"
   local function measure(src, budget)
-    local vm, host = vm_mod.new(assert(compiler.compile(setup .. src .. "\nM=1\n", resolve))), make_host()
+    local vm, host = vm_mod.new(assert(compiler.compile(setup .. src .. "\nM=1\n", resolve, { optimize = false }))), make_host()
     for i = 1, 60 do host.red["item:thing-" .. i] = i * 7 end
     host.red["virtual:signal-A"], host.green["virtual:signal-A"], host.green["item:w"] = 5, -5, 3
     local total = 0
@@ -3742,9 +3744,10 @@ test("bytecode: programs from before ref() compile to the bytecode they always h
   -- Saved programs keep their state over a mod update only when their bytecode is the same.
   -- This is the bytecode of 1.3.0. If it has to change, running programs restart: say so in
   -- the changelog.
+  -- (This is the plain bytecode, before script/optimizer.lua. That can change: see carry_on in control.lua.)
   local prog = assert(compiler.compile("on_lt(input.red.A, 5, lambda: 0)\nwait_gt('B', 1, input.green)\n"
     .. "wait_any('A', 'B', wire=input.red)\nx = input.red['A']\noutput.A = 1\nx += len([1, 'a'])\n"
-    .. "if x > 2:\n    print(x)\n", resolve))
+    .. "if x > 2:\n    print(x)\n", resolve)).base
   local out = {}
   for i, ins in ipairs(prog.code) do
     local words = {}
@@ -5484,7 +5487,7 @@ test("update: unchanged bytecode keeps a program's state; changed bytecode resta
     eq(var(p.vm, "n"), n + 1, "and it carries on")
     -- different bytecode (as after a compiler change): a fresh VM, still running, console kept
     vm_mod.log(p.vm, "a line from before")
-    p.vm.code[#p.vm.code + 1] = { "HALT" }
+    p.vm.id = "of other code"
     h.configuration_changed()
     assert(p.vm ~= vm)
     assert(p.vm.status == "running", p.vm.status)
@@ -5494,11 +5497,11 @@ test("update: unchanged bytecode keeps a program's state; changed bytecode resta
     -- a stopped program stays stopped, and so does a finished one
     local q = h.build({ player_index = 1, tags = { macroprocessor_source = LOOP } })
     api.stop(q.entity.unit_number)
-    q.vm.code[#q.vm.code + 1] = { "HALT" }
+    q.vm.id = "of other code"
     local f = h.build({ player_index = 1, tags = { macroprocessor_source = "x = 1\n" } })
     h.on_tick(8)
     eq(f.vm.status, "halted")
-    f.vm.code[#f.vm.code + 1] = { "HALT" }
+    f.vm.id = "of other code"
     h.configuration_changed()
     eq(q.vm.status, "halted")
     eq(q.vm.stopped, true)
@@ -5537,7 +5540,7 @@ test("update: a recompile uses the carried imports, never anyone's newer My prog
     api.set_source(p.entity.unit_number, "import helper\nimport shared.util\nwait(1000)\n", 1)
     lib.save(lib.private(1), "helper", "V = 'v2'\n", "P1", 0)
     lib.save(lib.shared(1), "util", "W = 'w2'\n", "P1", 0)
-    p.vm.code[#p.vm.code + 1] = { "HALT" } -- force a real recompile
+    p.vm.id = "of other code" -- force a real recompile
     h.configuration_changed()
     eq(p.compile_error, nil)
     eq(h.imported(p, "helper"), "V = 'v1'\n")
@@ -7051,7 +7054,7 @@ local T = { test = test, eq = eq, run = run, show = show, gshow = gshow, lines =
   make_host = make_host, resolve = resolve, quality_level = function(q) return QUALITY_LEVELS[q] end, limited = limited,
   py_files = py_files, compiled = compiled, World = dofile("tests/world.lua") }
 -- ("releases" is last: it runs every program the other tests have compiled)
-for _, name in ipairs({ "frozen", "language", "game", "releases" }) do
+for _, name in ipairs({ "frozen", "language", "optimizer", "game", "releases" }) do
   assert(loadfile("tests/" .. name .. ".lua"))(T)
 end
 

@@ -352,6 +352,7 @@ signal directly costs, and programs that don't call `ref()` don't pay anything f
 
 - Each processor runs at most N steps per tick, set by the `macroprocessor-instructions-per-tick`
   map setting (default 32). A step is one bytecode instruction, and a line is usually a few.
+  The compiler joins some of them (see 7), so a later version can need fewer steps for the same program.
   Operations on collections also charge about one step per 4 elements they touch (sorting charges
   one per element), so big data work is spread over several ticks instead of stalling the game.
   When the budget runs out, the program continues from the same place on the next tick.
@@ -400,6 +401,11 @@ often. The waits below are checked by the engine and cost no steps, so use them 
 "any change" is enough, and keep `wait_until` for combined conditions. The timeout holds even if
 `f()` is still running when it passes (because it is long, or is itself waiting). In that case the
 call is dropped and `wait_until` returns `None`.
+
+The engine also checks a `wait_until` whose function is a lambda on the same line that compares one
+input signal with a whole number, such as `wait_until(lambda: input.A > 5)` or
+`wait_until(lambda: not input.A)`. Then waiting costs no steps. The lambda has to be written in the call,
+the result must not be used, and a `timeout=` has to be a number, `None` or a variable.
 
 Most engine-checked waits below cost no steps while waiting. `wait_change` reads the whole wire
 each tick and pays 1 step per 4 signals out of that tick's budget (others that read the whole wire
@@ -894,9 +900,9 @@ processor that loaded that program's text into its editor. Only imports are link
 
 The pipeline is all Lua 5.2, runs in the control stage, and is deterministic: lexer (INDENT/DEDENT)
 -> recursive-descent parser (AST with line/col) -> compiler (scopes, slots, signal constants, flat
-code with absolute jumps, with functions appended after the main program) -> VM.
+code with absolute jumps, with functions appended after the main program) -> optimizer -> VM.
 
-Instructions are `{op, a, b, c}`, with a parallel `lines` array. The main groups are:
+Instructions are `{op, a, b, c, d}`, with a parallel `lines` array. The main groups are:
 
 ```
 PUSH v  PUSH_NONE  POP  DUP  DUP2  SWAP  ROT3
@@ -912,13 +918,35 @@ MKFUNC fi ncap  PUSH_FN name  LOAD_LN slot  CALLV argc  JSET target slot
 KEYS_BEGIN  KEYS_NEXT target  KEYS_STORE  KEYS_END name kw  WU_BEGIN  WU_CALL  WU_TEST target
 ```
 
+The optimizer (`script/optimizer.lua`) turns this plain code into code that does the same in fewer
+steps. It works out constant ints and bools (`60 * 5`), leaves out tests and jumps that aren't needed,
+tests a `while` again at the end of its loop, and lets the engine check simple `wait_until` calls
+(6.1). It also joins instructions of the same line into these:
+
+```
+BINC op const  BINC_I op const  CMPC op const      (the right side is a constant)
+JCMP target op when  JCMPC target op when const  JNZ target      (compare and jump)
+INC_L/INC_G slot op const inplace      (x = x + 1, x += 1)      COPY wire,sig sig,wire      (output.A = input.B)
+```
+
+Errors keep their text and line, and breakpoints and Step stop on the same lines. Only a `wait_until` that
+the engine checks is like the other engine waits here: they stop on its line when it starts, and not again
+each time an event handler has run. Floats are never
+worked out in advance, because their last digits can differ between computers.
+
+A program remembers a fingerprint of its plain code (`id`), and which plain instruction each of its
+instructions comes from (`origin`). The VM still runs every instruction that an older version made.
+
 Each processor's VM state is plain tables in `storage.processors[unit].vm` (code, consts, `pc`,
 value stack, globals, call frames with locals, iterators, outputs per wire, log, step debt). A
 loaded save continues mid-program exactly where it stopped. Values are Lua numbers, strings and
 booleans, or tables tagged with `t` (see `script/values.lua`).
 
-- Mod updates: `on_configuration_changed` recompiles every processor from its `source`. If the
-  bytecode or the parameters of a function changed, a running program restarts from the top, and any other is stopped. If the
+- Mod updates: `on_configuration_changed` recompiles every processor from its `source`. If the plain
+  bytecode and the parameters of its functions are the same, the program carries on with the code it
+  has, even if this version would optimize it differently. It gets the new code when it is compiled
+  again, for example with Run. Stop, Reset and Run by circuit signals keep the code it has. If they changed, a running program restarts from the top,
+  and any other is stopped. If the
   program no longer compiles, the editor shows the compile error.
 - Blueprints, copy-paste and clones carry the source and the imported programs' text (6.5), never
   the VM state. A copy starts from the top if the original was running or had finished (reached its

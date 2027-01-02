@@ -279,14 +279,14 @@ end)
 
 test("game: a program runs as many steps a tick as the map setting says", function()
   local w, p = with_inputs("n = 0\nwhile True:\n    n += 1\n", {}, {})
-  -- the loop is 7 steps: LOAD, PUSH, BIN, STORE and the JMP, and PUSH True, JZ for the test
+  -- the loop is 2 steps: INC_G and the JMP
   w.tick(100)
   local at_default = var(p, "n")
-  local steps = (100 * 32 - 2) / 7
+  local steps = (100 * 32 - 2) / 2
   assert(math.abs(at_default - steps) <= 1, at_default .. " rounds in 100 ticks of 32 steps, expected about " .. steps)
   w.env.settings.global["macroprocessor-instructions-per-tick"].value = 70
   w.tick(100)
-  eq(var(p, "n") - at_default, 1000, "70 steps a tick are 10 rounds")
+  eq(var(p, "n") - at_default, 3500, "70 steps a tick are 35 rounds")
 end)
 
 test("game: a program asleep in wait(n) still runs its handlers and its wait_until timeout", function()

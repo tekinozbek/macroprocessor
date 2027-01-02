@@ -41,6 +41,8 @@ function M.new(program)
     functions = program.functions or {},
     whole_waits = program.whole_waits,
     main_end = program.main_end, -- pc of the HALT that ends the main program
+    id = program.id, -- of the code before script/optimizer.lua, and where in it each instruction is from
+    origin = program.origin, -- (no id: a program from before the optimizer, or the console's)
     refs = program.uses_refs, -- the program uses ref(): builtins get references' values
     modules = program.modules, -- imported programs, for M.line_text (script/compiler.lua, link)
     pc = 1,
@@ -1040,6 +1042,35 @@ function M.run(vm, host, budget)
   return total
 end
 
+-- The error for a local variable without a value.
+local function unset_local(vm, frame, slot)
+  local fd = vm.functions[frame.fi]
+  local name = fd.local_names[slot]
+  if fd.ncaps and slot > fd.nparams and slot <= fd.nparams + fd.ncaps then
+    return "'" .. name .. "' had no value yet when this lambda was made (a lambda inside a def copies"
+      .. " the def's variables when it is made)"
+  end
+  return "local variable '" .. name .. "' used before it was assigned"
+end
+
+-- The value of a global variable that has none yet: a builtin, or nil and the error.
+local function unset_global(vm, slot)
+  -- a program's own global called unhook hides the builtin only once it is assigned (that of a
+  -- library program m is called "m.unhook" here)
+  local name = vm.var_names[slot]:match("[^.]+$")
+  if M.SOFT_BUILTINS[name] then return { t = "func", builtin = name } end
+  return nil, "name '" .. vm.var_names[slot] .. "' is not defined yet"
+end
+
+-- Comparisons and sums of two plain ints. Most comparisons and sums are about those, and
+-- this is much faster than V.compare and V.binop, which look at every type first.
+local INT_TESTS = {
+  ["<"] = function(a, b) return a < b end, [">"] = function(a, b) return a > b end,
+  ["<="] = function(a, b) return a <= b end, [">="] = function(a, b) return a >= b end,
+  ["=="] = function(a, b) return a == b end, ["!="] = function(a, b) return a ~= b end,
+}
+local INT_SUMS = { ["+"] = int32.add, ["-"] = int32.sub }
+
 run_inner = function(vm, host, budget)
   if vm.status ~= "running" then return 0 end
   budget = budget - (vm.debt or 0)
@@ -1106,55 +1137,57 @@ run_inner = function(vm, host, budget)
     end
     local op = ins[1]
 
+    -- In about the order of how often programs use them: each one is compared with all above it.
+    -- JCMPC, JCMP, JNZ, INC_L, INC_G, BINC, BINC_I, CMPC and COPY are only made by script/optimizer.lua: each
+    -- does the work of two to four others.
     if op == "PUSH" then
       sp = sp + 1
       stack[sp] = ins[2]
       pc = pc + 1
-    elseif op == "LOAD_L" then
-      local v = locals[ins[2]]
-      if v == nil then
-        local fd = vm.functions[frame.fi]
-        local name = fd.local_names[ins[2]]
-        if fd.ncaps and ins[2] > fd.nparams and ins[2] <= fd.nparams + fd.ncaps then
-          err_out("'" .. name .. "' had no value yet when this lambda was made (a lambda inside a def copies"
-            .. " the def's variables when it is made)")
-        else
-          err_out("local variable '" .. name .. "' used before it was assigned")
-        end
-        return executed
-      end
-      sp = sp + 1
-      stack[sp] = v
-      pc = pc + 1
     elseif op == "LOAD_G" then
       local v = vars[ins[2]]
       if v == nil then
-        -- a program's own global called unhook hides the builtin only once it is assigned (that of a
-        -- library program m is called "m.unhook" here)
-        local name = vm.var_names[ins[2]]:match("[^.]+$")
-        if M.SOFT_BUILTINS[name] then v = { t = "func", builtin = name } end
-      end
-      if v == nil then
-        err_out("name '" .. vm.var_names[ins[2]] .. "' is not defined yet")
-        return executed
+        local e
+        v, e = unset_global(vm, ins[2])
+        if v == nil then
+          err_out(e)
+          return executed
+        end
       end
       sp = sp + 1
       stack[sp] = v
       pc = pc + 1
-    elseif op == "STORE_L" then
-      locals[ins[2]] = stack[sp]
-      stack[sp] = nil
-      sp = sp - 1
+    elseif op == "LOAD_L" then
+      local v = locals[ins[2]]
+      if v == nil then
+        err_out(unset_local(vm, frame, ins[2]))
+        return executed
+      end
+      sp = sp + 1
+      stack[sp] = v
       pc = pc + 1
     elseif op == "STORE_G" then
       vars[ins[2]] = stack[sp]
       stack[sp] = nil
       sp = sp - 1
       pc = pc + 1
-    elseif op == "POP" then
+    elseif op == "STORE_L" then
+      locals[ins[2]] = stack[sp]
       stack[sp] = nil
       sp = sp - 1
       pc = pc + 1
+    elseif op == "JCMPC" then -- value -> ; jumps if (value op constant) is ins[4]
+      local a, b = stack[sp], ins[5]
+      local quick = type(a) == "number" and type(b) == "number" and INT_TESTS[ins[3]]
+      local r, e
+      if quick then r = quick(a, b) else r, e = V.compare(ins[3], a, b, ctx.resolve) end
+      if r == nil then
+        err_out(e)
+        return executed
+      end
+      stack[sp] = nil
+      sp = sp - 1
+      if r == ins[4] then pc = ins[2] else pc = pc + 1 end
     elseif op == "JMP" then
       pc = ins[2]
     elseif op == "JZ" then
@@ -1162,12 +1195,115 @@ run_inner = function(vm, host, budget)
       stack[sp] = nil
       sp = sp - 1
       if truthy(v) then pc = pc + 1 else pc = ins[2] end
+    elseif op == "INC_L" or op == "INC_G" then -- variable = variable op constant
+      local slot, v = ins[2], nil
+      if op == "INC_L" then
+        v = locals[slot]
+        if v == nil then
+          err_out(unset_local(vm, frame, slot))
+          return executed
+        end
+      else
+        v = vars[slot]
+        if v == nil then
+          local e
+          v, e = unset_global(vm, slot)
+          if v == nil then
+            err_out(e)
+            return executed
+          end
+        end
+      end
+      local before = V.steps
+      local quick = type(v) == "number" and type(ins[4]) == "number" and INT_SUMS[ins[3]]
+      local r, e
+      if quick then r = quick(v, ins[4])
+      elseif ins[5] then r, e = V.inplace(ins[3], v, ins[4]) else r, e = V.binop(ins[3], v, ins[4]) end
+      if r == nil then
+        err_out(e)
+        return executed
+      end
+      if V.steps ~= before then -- counts now, before the check of the budget
+        executed = executed + V.steps - before
+        V.steps = before
+      end
+      if op == "INC_L" then locals[slot] = r else vars[slot] = r end
+      pc = pc + 1
+    elseif op == "POP" then
+      stack[sp] = nil
+      sp = sp - 1
+      pc = pc + 1
+    elseif op == "READ" then
+      local c = consts[ins[3]]
+      sp = sp + 1
+      stack[sp] = host.read(ins[2], c.signal) or 0
+      pc = pc + 1
+    elseif op == "CALL" or op == "CALLM" then
+      local name, argc, kwnames = ins[2], ins[3], ins[4]
+      local nkw = kwnames and #kwnames or 0
+      local kw = kwnames and kw_from_stack(stack, sp, kwnames) or nil
+      local args = {}
+      local first = sp - nkw - argc
+      for i = 1, argc do args[i] = stack[first + i] end
+      local obj -- (can be False)
+      if op == "CALLM" then obj = stack[first] end
+      local r, e
+      ctx.kw_order = kwnames -- dict(a=1, b=2) and d.update(a=1, b=2) keep the order they were written in
+      if op == "CALL" then
+        if refs and not SEES_REFS[name] then
+          -- a builtin gets the values of references (abs(w.A), len(w)), not the references
+          for i = 1, argc do
+            local a = args[i]
+            if type(a) == "table" and (a.t == "sigref" or a.t == "wireref") then args[i] = deref(vm, host, a) end
+          end
+          if kw then
+            for k, a in pairs(kw) do
+              if type(a) == "table" and (a.t == "sigref" or a.t == "wireref") then kw[k] = deref(vm, host, a) end
+            end
+          end
+        end
+        r, e = builtins.FUNCS[name](ctx, args, argc, kw)
+      elseif refs and type(obj) == "table" and (obj.t == "sigref" or obj.t == "wireref") then
+        r, e = ref_method(ctx, obj, name, args, argc, kw)
+      else
+        r, e = builtins.call_method(ctx, obj, name, args, argc, kw)
+      end
+      ctx.kw_order = nil
+      if r == nil then
+        err_out(e or (name .. "() failed"))
+        return executed
+      end
+      local base = op == "CALLM" and first or first + 1
+      for i = base, sp do stack[i] = nil end
+      sp = base
+      stack[sp] = r
+      pc = pc + 1
+    elseif op == "BINC" or op == "BINC_I" then -- value -> value op constant
+      local before = V.steps
+      local a = stack[sp]
+      local quick = type(a) == "number" and type(ins[3]) == "number" and INT_SUMS[ins[2]]
+      local r, e
+      if quick then r = quick(a, ins[3])
+      elseif op == "BINC" then r, e = V.binop(ins[2], a, ins[3]) else r, e = V.inplace(ins[2], a, ins[3]) end
+      if r == nil then
+        err_out(e)
+        return executed
+      end
+      if V.steps ~= before then -- counts now, before the check of the budget
+        executed = executed + V.steps - before
+        V.steps = before
+      end
+      stack[sp] = r
+      pc = pc + 1
     elseif op == "BIN" then
       local b = stack[sp]
       stack[sp] = nil
       sp = sp - 1
       local before = V.steps
-      local r, e = V.binop(ins[2], stack[sp], b)
+      local a = stack[sp]
+      local quick = type(a) == "number" and type(b) == "number" and INT_SUMS[ins[2]]
+      local r, e
+      if quick then r = quick(a, b) else r, e = V.binop(ins[2], a, b) end
       if r == nil then
         err_out(e)
         return executed
@@ -1177,88 +1313,6 @@ run_inner = function(vm, host, budget)
         V.steps = before
       end
       stack[sp] = r
-      pc = pc + 1
-    elseif op == "BIN_I" then
-      -- augmented assignment: lists, sets and dicts change in place (a += [x])
-      local b = stack[sp]
-      stack[sp] = nil
-      sp = sp - 1
-      local before = V.steps
-      local r, e = V.inplace(ins[2], stack[sp], b)
-      if r == nil then
-        err_out(e)
-        return executed
-      end
-      if V.steps ~= before then -- counts now, before the check of the budget
-        executed = executed + V.steps - before
-        V.steps = before
-      end
-      stack[sp] = r
-      pc = pc + 1
-    elseif op == "CMP" then
-      local b = stack[sp]
-      stack[sp] = nil
-      sp = sp - 1
-      local r, e = V.compare(ins[2], stack[sp], b, ctx.resolve)
-      if r == nil then
-        err_out(e)
-        return executed
-      end
-      stack[sp] = r
-      pc = pc + 1
-    elseif op == "CMPK" then
-      -- a b -> b result
-      local a, b = stack[sp - 1], stack[sp]
-      local r, e = V.compare(ins[2], a, b, ctx.resolve)
-      if r == nil then
-        err_out(e)
-        return executed
-      end
-      stack[sp - 1] = b
-      stack[sp] = r
-      pc = pc + 1
-    elseif op == "UN" then
-      local r, e = V.unop(ins[2], stack[sp])
-      if r == nil then
-        err_out(e)
-        return executed
-      end
-      stack[sp] = r
-      pc = pc + 1
-    elseif op == "JZ_KEEP" then
-      if truthy(stack[sp]) then pc = pc + 1 else pc = ins[2] end
-    elseif op == "JNZ_KEEP" then
-      if truthy(stack[sp]) then pc = ins[2] else pc = pc + 1 end
-    elseif op == "DUP" then
-      sp = sp + 1
-      stack[sp] = stack[sp - 1]
-      pc = pc + 1
-    elseif op == "DUP2" then
-      stack[sp + 1] = stack[sp - 1]
-      stack[sp + 2] = stack[sp]
-      sp = sp + 2
-      pc = pc + 1
-    elseif op == "SWAP" then
-      stack[sp], stack[sp - 1] = stack[sp - 1], stack[sp]
-      pc = pc + 1
-    elseif op == "ROT3" then
-      -- a b c -> c a b
-      local c = stack[sp]
-      stack[sp] = stack[sp - 1]
-      stack[sp - 1] = stack[sp - 2]
-      stack[sp - 2] = c
-      pc = pc + 1
-    elseif op == "PUSH_NONE" then
-      sp = sp + 1
-      stack[sp] = V.none()
-      pc = pc + 1
-    elseif op == "GETITER" then
-      local it, e = make_iter(ctx, stack[sp])
-      if not it then
-        err_out(e)
-        return executed
-      end
-      stack[sp] = it
       pc = pc + 1
     elseif op == "FORITER" then
       local it = stack[sp]
@@ -1285,6 +1339,81 @@ run_inner = function(vm, host, budget)
         stack[sp] = v
         pc = pc + 1
       end
+    elseif op == "CMP" then
+      local b = stack[sp]
+      stack[sp] = nil
+      sp = sp - 1
+      local a = stack[sp]
+      local quick = type(a) == "number" and type(b) == "number" and INT_TESTS[ins[2]]
+      local r, e
+      if quick then r = quick(a, b) else r, e = V.compare(ins[2], a, b, ctx.resolve) end
+      if r == nil then
+        err_out(e)
+        return executed
+      end
+      stack[sp] = r
+      pc = pc + 1
+    elseif op == "CALLF" then
+      if #frames >= M.MAX_DEPTH then
+        err_out("maximum recursion depth exceeded")
+        return executed
+      end
+      local fi, n = ins[2], ins[3]
+      local new_locals = {}
+      for i = n, 1, -1 do
+        new_locals[i] = stack[sp]
+        stack[sp] = nil
+        sp = sp - 1
+      end
+      frame = { ret = pc + 1, locals = new_locals, base = sp, fi = fi }
+      frames[#frames + 1] = frame
+      locals = new_locals
+      pc = vm.functions[fi].entry
+    elseif op == "RET" then
+      local v = stack[sp]
+      local f = frames[#frames]
+      frames[#frames] = nil
+      for i = f.base + 1, sp do stack[i] = nil end
+      if f.handler then
+        -- an event handler returned: its value is dropped; run the next queued call
+        -- or go back to the main program
+        sp = f.base
+        vm.sp = sp
+        local h = find_handler(vm, f.handler)
+        if h then h.pending = nil end
+        local ok, epc, e = enter_handlers(vm, ctx)
+        if ok == nil then
+          fail(vm, epc, e, host)
+          return executed
+        end
+        frame = frames[#frames]
+        locals = frame and frame.locals
+        if ok then
+          pc, sp = vm.pc, vm.sp
+        else
+          restore_main(vm)
+          pc = vm.pc
+          vm.resume_main = vm.status == "waiting" or nil
+          break
+        end
+      else
+        sp = f.base + 1
+        stack[sp] = v
+        pc = f.ret
+        frame = frames[#frames]
+        locals = frame and frame.locals
+      end
+    elseif op == "WRITE" then
+      local c = consts[ins[2]]
+      local v, e = V.to_signal_int(stack[sp])
+      if v == nil then
+        err_out(e)
+        return executed
+      end
+      stack[sp] = nil
+      sp = sp - 1
+      write_signal(vm, ins[3], c.key, c.signal, v)
+      pc = pc + 1
     elseif op == "GETITEM" then
       local idx = stack[sp]
       stack[sp] = nil
@@ -1295,6 +1424,192 @@ run_inner = function(vm, host, budget)
         return executed
       end
       stack[sp] = r
+      pc = pc + 1
+    elseif op == "JCMP" then -- a b -> ; jumps if (a op b) is ins[4]
+      local a, b = stack[sp - 1], stack[sp]
+      local quick = type(a) == "number" and type(b) == "number" and INT_TESTS[ins[3]]
+      local r, e
+      if quick then r = quick(a, b) else r, e = V.compare(ins[3], a, b, ctx.resolve) end
+      if r == nil then
+        err_out(e)
+        return executed
+      end
+      stack[sp], stack[sp - 1] = nil, nil
+      sp = sp - 2
+      if r == ins[4] then pc = ins[2] else pc = pc + 1 end
+    elseif op == "JNZ" then
+      local v = stack[sp]
+      stack[sp] = nil
+      sp = sp - 1
+      if truthy(v) then pc = ins[2] else pc = pc + 1 end
+    elseif op == "BIN_I" then
+      -- augmented assignment: lists, sets and dicts change in place (a += [x])
+      local b = stack[sp]
+      stack[sp] = nil
+      sp = sp - 1
+      local before = V.steps
+      local r, e = V.inplace(ins[2], stack[sp], b)
+      if r == nil then
+        err_out(e)
+        return executed
+      end
+      if V.steps ~= before then -- counts now, before the check of the budget
+        executed = executed + V.steps - before
+        V.steps = before
+      end
+      stack[sp] = r
+      pc = pc + 1
+    elseif op == "JZ_KEEP" then
+      if truthy(stack[sp]) then pc = pc + 1 else pc = ins[2] end
+    elseif op == "JNZ_KEEP" then
+      if truthy(stack[sp]) then pc = ins[2] else pc = pc + 1 end
+    elseif op == "PUSH_NONE" then
+      sp = sp + 1
+      stack[sp] = V.none()
+      pc = pc + 1
+    elseif op == "OUT_READ" then
+      local wire_tbl = ins[3] == "green" and vm.outputs.green or vm.outputs.red
+      sp = sp + 1
+      stack[sp] = wire_tbl[consts[ins[2]].key] or 0
+      pc = pc + 1
+    elseif op == "COPY" then -- output signal = input signal
+      local c = consts[ins[4]]
+      write_signal(vm, ins[5], c.key, c.signal, host.read(ins[2], consts[ins[3]].signal) or 0)
+      pc = pc + 1
+    elseif op == "CMPC" then -- value -> (value op constant)
+      local r, e = V.compare(ins[2], stack[sp], ins[3], ctx.resolve)
+      if r == nil then
+        err_out(e)
+        return executed
+      end
+      stack[sp] = r
+      pc = pc + 1
+    elseif op == "UN" then
+      local r, e = V.unop(ins[2], stack[sp])
+      if r == nil then
+        err_out(e)
+        return executed
+      end
+      stack[sp] = r
+      pc = pc + 1
+    elseif op == "SETITEM" then
+      -- value obj idx
+      local idx, obj, value = stack[sp], stack[sp - 1], stack[sp - 2]
+      stack[sp], stack[sp - 1], stack[sp - 2] = nil, nil, nil
+      sp = sp - 3
+      local ok, e = set_item(obj, idx, value, ctx)
+      if not ok then
+        err_out(e)
+        return executed
+      end
+      pc = pc + 1
+    elseif op == "LIST_APPEND" then
+      local lst = stack[sp - ins[2]]
+      if lst.n >= 100000 then
+        err_out("list too long")
+        return executed
+      end
+      lst.n = lst.n + 1
+      lst[lst.n] = stack[sp]
+      stack[sp] = nil
+      sp = sp - 1
+      pc = pc + 1
+    elseif op == "CALLV" then
+      local argc = ins[2]
+      local first = sp - argc
+      local fv = stack[first]
+      if type(fv) ~= "table" or fv.t ~= "func" then
+        err_out("'" .. typename(fv) .. "' object is not callable")
+        return executed
+      end
+      if fv.builtin then
+        local args = {}
+        for i = 1, argc do args[i] = stack[first + i] end
+        if refs and not SEES_REFS[fv.builtin] then
+          for i = 1, argc do
+            local a = args[i]
+            if type(a) == "table" and (a.t == "sigref" or a.t == "wireref") then args[i] = deref(vm, host, a) end
+          end
+        end
+        local r, e = builtins.FUNCS[fv.builtin](ctx, args, argc, nil)
+        if r == nil then
+          err_out(e or (fv.builtin .. "() failed"))
+          return executed
+        end
+        for i = first + 1, sp do stack[i] = nil end
+        sp = first
+        stack[sp] = r
+        pc = pc + 1
+      else
+        if #frames >= M.MAX_DEPTH then
+          err_out("maximum recursion depth exceeded")
+          return executed
+        end
+        local fd = vm.functions[fv.fi]
+        local np = fd.nparams
+        if argc > np then
+          err_out(fd.name .. "() takes " .. np .. " argument(s), got " .. argc)
+          return executed
+        end
+        local entry = fd.entry
+        if argc < np then
+          for i = argc + 1, np do
+            if not (fd.defaults and fd.defaults[i]) then
+              err_out(fd.name .. "() missing argument '" .. fd.local_names[i] .. "'")
+              return executed
+            end
+          end
+          entry = fd.entry_v
+        end
+        local new_locals = {}
+        for i = 1, argc do new_locals[i] = stack[first + i] end
+        if fv.caps then
+          for i = 1, fv.caps.n do new_locals[np + i] = fv.caps[i] end
+        end
+        for i = first, sp do stack[i] = nil end
+        sp = first - 1
+        frame = { ret = pc + 1, locals = new_locals, base = sp, fi = fv.fi }
+        frames[#frames + 1] = frame
+        locals = new_locals
+        pc = entry
+      end
+    elseif op == "CMPK" then
+      -- a b -> b result
+      local a, b = stack[sp - 1], stack[sp]
+      local r, e = V.compare(ins[2], a, b, ctx.resolve)
+      if r == nil then
+        err_out(e)
+        return executed
+      end
+      stack[sp - 1] = b
+      stack[sp] = r
+      pc = pc + 1
+    elseif op == "DUP" then
+      sp = sp + 1
+      stack[sp] = stack[sp - 1]
+      pc = pc + 1
+    elseif op == "DUP2" then
+      stack[sp + 1] = stack[sp - 1]
+      stack[sp + 2] = stack[sp]
+      sp = sp + 2
+      pc = pc + 1
+    elseif op == "SWAP" then
+      stack[sp], stack[sp - 1] = stack[sp - 1], stack[sp]
+      pc = pc + 1
+    elseif op == "ROT3" then
+      -- a b c -> c a b
+      local c = stack[sp]
+      stack[sp] = stack[sp - 1]
+      stack[sp - 1] = stack[sp - 2]
+      stack[sp - 2] = c
+      pc = pc + 1
+    elseif op == "GETITER" then
+      local it, e = make_iter(ctx, stack[sp])
+      if not it then
+        err_out(e)
+        return executed
+      end
+      stack[sp] = it
       pc = pc + 1
     elseif op == "GETATTR" then
       -- w.A, w.red on a wire reference (spec 5.3), x.A on a signals value (5.2)
@@ -1343,17 +1658,6 @@ run_inner = function(vm, host, budget)
       if not V.is_ref(stack[sp]) then
         err_out("ref() takes a wire or a signal, e.g. ref(input.red) or ref(output.A), got "
           .. typename(stack[sp]))
-        return executed
-      end
-      pc = pc + 1
-    elseif op == "SETITEM" then
-      -- value obj idx
-      local idx, obj, value = stack[sp], stack[sp - 1], stack[sp - 2]
-      stack[sp], stack[sp - 1], stack[sp - 2] = nil, nil, nil
-      sp = sp - 3
-      local ok, e = set_item(obj, idx, value, ctx)
-      if not ok then
-        err_out(e)
         return executed
       end
       pc = pc + 1
@@ -1446,17 +1750,6 @@ run_inner = function(vm, host, budget)
       sp = base + 1
       stack[sp] = r
       pc = pc + 1
-    elseif op == "LIST_APPEND" then
-      local lst = stack[sp - ins[2]]
-      if lst.n >= 100000 then
-        err_out("list too long")
-        return executed
-      end
-      lst.n = lst.n + 1
-      lst[lst.n] = stack[sp]
-      stack[sp] = nil
-      sp = sp - 1
-      pc = pc + 1
     elseif op == "SET_ADD" then
       local ok, e = V.set_add(stack[sp - ins[2]], stack[sp])
       if not ok then
@@ -1475,11 +1768,6 @@ run_inner = function(vm, host, budget)
       stack[sp], stack[sp - 1] = nil, nil
       sp = sp - 2
       pc = pc + 1
-    elseif op == "READ" then
-      local c = consts[ins[3]]
-      sp = sp + 1
-      stack[sp] = host.read(ins[2], c.signal) or 0
-      pc = pc + 1
     elseif op == "READ_DYN" then
       local name = stack[sp]
       if type(name) ~= "string" then
@@ -1492,11 +1780,6 @@ run_inner = function(vm, host, budget)
         return executed
       end
       stack[sp] = host.read(ins[2], sig) or 0
-      pc = pc + 1
-    elseif op == "OUT_READ" then
-      local wire_tbl = ins[3] == "green" and vm.outputs.green or vm.outputs.red
-      sp = sp + 1
-      stack[sp] = wire_tbl[consts[ins[2]].key] or 0
       pc = pc + 1
     elseif op == "OUT_READ_DYN" then
       local name = stack[sp]
@@ -1511,17 +1794,6 @@ run_inner = function(vm, host, budget)
       end
       local wire_tbl = ins[2] == "green" and vm.outputs.green or vm.outputs.red
       stack[sp] = wire_tbl[key] or 0
-      pc = pc + 1
-    elseif op == "WRITE" then
-      local c = consts[ins[2]]
-      local v, e = V.to_signal_int(stack[sp])
-      if v == nil then
-        err_out(e)
-        return executed
-      end
-      stack[sp] = nil
-      sp = sp - 1
-      write_signal(vm, ins[3], c.key, c.signal, v)
       pc = pc + 1
     elseif op == "WRITE_DYN" then
       -- value name
@@ -1562,46 +1834,6 @@ run_inner = function(vm, host, budget)
       sp = sp + 1
       stack[sp] = V.none()
       pc = pc + 1
-    elseif op == "CALL" or op == "CALLM" then
-      local name, argc, kwnames = ins[2], ins[3], ins[4]
-      local nkw = kwnames and #kwnames or 0
-      local kw = kwnames and kw_from_stack(stack, sp, kwnames) or nil
-      local args = {}
-      local first = sp - nkw - argc
-      for i = 1, argc do args[i] = stack[first + i] end
-      local obj -- (can be False)
-      if op == "CALLM" then obj = stack[first] end
-      local r, e
-      ctx.kw_order = kwnames -- dict(a=1, b=2) and d.update(a=1, b=2) keep the order they were written in
-      if op == "CALL" then
-        if refs and not SEES_REFS[name] then
-          -- a builtin gets the values of references (abs(w.A), len(w)), not the references
-          for i = 1, argc do
-            local a = args[i]
-            if type(a) == "table" and (a.t == "sigref" or a.t == "wireref") then args[i] = deref(vm, host, a) end
-          end
-          if kw then
-            for k, a in pairs(kw) do
-              if type(a) == "table" and (a.t == "sigref" or a.t == "wireref") then kw[k] = deref(vm, host, a) end
-            end
-          end
-        end
-        r, e = builtins.FUNCS[name](ctx, args, argc, kw)
-      elseif refs and type(obj) == "table" and (obj.t == "sigref" or obj.t == "wireref") then
-        r, e = ref_method(ctx, obj, name, args, argc, kw)
-      else
-        r, e = builtins.call_method(ctx, obj, name, args, argc, kw)
-      end
-      ctx.kw_order = nil
-      if r == nil then
-        err_out(e or (name .. "() failed"))
-        return executed
-      end
-      local base = op == "CALLM" and first or first + 1
-      for i = base, sp do stack[i] = nil end
-      sp = base
-      stack[sp] = r
-      pc = pc + 1
     elseif op == "LOAD_LN" then
       -- may push nil: a lambda capturing a local that isn't assigned yet
       sp = sp + 1
@@ -1625,65 +1857,6 @@ run_inner = function(vm, host, budget)
       pc = pc + 1
     elseif op == "JSET" then
       if locals[ins[3]] ~= nil then pc = ins[2] else pc = pc + 1 end
-    elseif op == "CALLV" then
-      local argc = ins[2]
-      local first = sp - argc
-      local fv = stack[first]
-      if type(fv) ~= "table" or fv.t ~= "func" then
-        err_out("'" .. typename(fv) .. "' object is not callable")
-        return executed
-      end
-      if fv.builtin then
-        local args = {}
-        for i = 1, argc do args[i] = stack[first + i] end
-        if refs and not SEES_REFS[fv.builtin] then
-          for i = 1, argc do
-            local a = args[i]
-            if type(a) == "table" and (a.t == "sigref" or a.t == "wireref") then args[i] = deref(vm, host, a) end
-          end
-        end
-        local r, e = builtins.FUNCS[fv.builtin](ctx, args, argc, nil)
-        if r == nil then
-          err_out(e or (fv.builtin .. "() failed"))
-          return executed
-        end
-        for i = first + 1, sp do stack[i] = nil end
-        sp = first
-        stack[sp] = r
-        pc = pc + 1
-      else
-        if #frames >= M.MAX_DEPTH then
-          err_out("maximum recursion depth exceeded")
-          return executed
-        end
-        local fd = vm.functions[fv.fi]
-        local np = fd.nparams
-        if argc > np then
-          err_out(fd.name .. "() takes " .. np .. " argument(s), got " .. argc)
-          return executed
-        end
-        local entry = fd.entry
-        if argc < np then
-          for i = argc + 1, np do
-            if not (fd.defaults and fd.defaults[i]) then
-              err_out(fd.name .. "() missing argument '" .. fd.local_names[i] .. "'")
-              return executed
-            end
-          end
-          entry = fd.entry_v
-        end
-        local new_locals = {}
-        for i = 1, argc do new_locals[i] = stack[first + i] end
-        if fv.caps then
-          for i = 1, fv.caps.n do new_locals[np + i] = fv.caps[i] end
-        end
-        for i = first, sp do stack[i] = nil end
-        sp = first - 1
-        frame = { ret = pc + 1, locals = new_locals, base = sp, fi = fv.fi }
-        frames[#frames + 1] = frame
-        locals = new_locals
-        pc = entry
-      end
     elseif op == "KEYS_BEGIN" then
       -- stack: items(list) keyfn -> state
       local f = stack[sp]
@@ -1786,56 +1959,6 @@ run_inner = function(vm, host, budget)
         vm.until_wait = true
         break
       end
-    elseif op == "CALLF" then
-      if #frames >= M.MAX_DEPTH then
-        err_out("maximum recursion depth exceeded")
-        return executed
-      end
-      local fi, n = ins[2], ins[3]
-      local new_locals = {}
-      for i = n, 1, -1 do
-        new_locals[i] = stack[sp]
-        stack[sp] = nil
-        sp = sp - 1
-      end
-      frame = { ret = pc + 1, locals = new_locals, base = sp, fi = fi }
-      frames[#frames + 1] = frame
-      locals = new_locals
-      pc = vm.functions[fi].entry
-    elseif op == "RET" then
-      local v = stack[sp]
-      local f = frames[#frames]
-      frames[#frames] = nil
-      for i = f.base + 1, sp do stack[i] = nil end
-      if f.handler then
-        -- an event handler returned: its value is dropped; run the next queued call
-        -- or go back to the main program
-        sp = f.base
-        vm.sp = sp
-        local h = find_handler(vm, f.handler)
-        if h then h.pending = nil end
-        local ok, epc, e = enter_handlers(vm, ctx)
-        if ok == nil then
-          fail(vm, epc, e, host)
-          return executed
-        end
-        frame = frames[#frames]
-        locals = frame and frame.locals
-        if ok then
-          pc, sp = vm.pc, vm.sp
-        else
-          restore_main(vm)
-          pc = vm.pc
-          vm.resume_main = vm.status == "waiting" or nil
-          break
-        end
-      else
-        sp = f.base + 1
-        stack[sp] = v
-        pc = f.ret
-        frame = frames[#frames]
-        locals = frame and frame.locals
-      end
     elseif op == "DEL_L" then
       locals[ins[2]] = nil
       pc = pc + 1
@@ -1873,7 +1996,8 @@ run_inner = function(vm, host, budget)
       -- args: [names... | name [value]] timeout ; see M.check_wait
       local kind, chan, count = ins[2], ins[3], ins[4]
       if vm.hmain then
-        err_out("wait_" .. kind .. "() can't be used in an event handler (handlers can't wait)")
+        -- (ins[5]: the program says wait_until, see engine_waits in script/optimizer.lua)
+        err_out("wait_" .. (ins[5] or kind) .. "() can't be used in an event handler (handlers can't wait)")
         return executed
       end
       local timeout = stack[sp]

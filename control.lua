@@ -403,7 +403,7 @@ end
 local function program_of(vm)
   return { version = vm.version, code = vm.code, lines = vm.lines, consts = vm.consts,
     var_names = vm.var_names, functions = vm.functions, main_end = vm.main_end, whole_waits = vm.whole_waits, uses_refs = vm.refs,
-    modules = vm.modules }
+    modules = vm.modules, id = vm.id, origin = vm.origin }
 end
 
 local function deep_equal(a, b)
@@ -444,15 +444,34 @@ local function same_calls(old, new)
   return true
 end
 
--- If prog has the same bytecode as vm's program: vm carries on, with prog's line numbers and
--- names (errors and the Debug pane use them). Returns whether it did.
+-- If prog has the same plain bytecode (from before script/optimizer.lua) as vm's program: vm carries on
+-- with its own code, which another version may have optimized differently or not at all, and gets prog's
+-- line numbers and names (errors and the Debug pane use them). Returns whether it did.
 local function carry_on(vm, prog)
-  if not (vm.version == prog.version and deep_equal(vm.code, prog.code) and deep_equal(vm.consts, prog.consts)
-      and same_calls(vm.functions, prog.functions)) then
-    return false
+  local base, origin = prog.base, vm.origin
+  if vm.id then
+    if vm.version ~= prog.version or vm.id ~= prog.id then return false end
+    local lines, whole_waits = {}, nil
+    for pc, from in ipairs(origin) do
+      lines[pc] = base.lines[from]
+      if base.whole_waits and base.whole_waits[from] then
+        whole_waits = whole_waits or {}
+        whole_waits[pc] = true
+      end
+    end
+    vm.lines, vm.whole_waits = lines, whole_waits
+    for i, f in ipairs(vm.functions) do -- (where its functions start is its own)
+      f.name, f.local_names = base.functions[i].name, base.functions[i].local_names
+    end
+  else
+    -- saved by a version without the optimizer: its code is the plain code
+    if not (vm.version == base.version and deep_equal(vm.code, base.code) and deep_equal(vm.consts, base.consts)
+        and same_calls(vm.functions, base.functions)) then
+      return false
+    end
+    vm.lines, vm.functions, vm.whole_waits, vm.main_end = base.lines, base.functions, base.whole_waits, base.main_end
   end
-  vm.lines, vm.functions, vm.var_names, vm.main_end = prog.lines, prog.functions, prog.var_names, prog.main_end
-  vm.modules, vm.whole_waits = prog.modules, prog.whole_waits
+  vm.var_names, vm.modules = prog.var_names, prog.modules
   return true
 end
 

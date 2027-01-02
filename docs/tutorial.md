@@ -266,7 +266,8 @@ output.G = 1
 ```
 
 The function uses steps on every tick, so keep it short. A wait for one signal, such as `wait_gt`,
-uses no steps at all.
+uses no steps at all. `wait_until(lambda: input.A > 5)` uses none either, because its lambda only
+compares one input signal with a whole number.
 
 ## 5. Event handlers
 

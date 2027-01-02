@@ -25,10 +25,15 @@ missing). It takes about 30 seconds, and runs all of these:
 
 - `tests/run.lua`: the language, the VM, the library and the editor's text functions
 - `tests/frozen.lua`: names, limits, settings, prototypes and the bytecode version, which must not change
+- `tests/optimizer.lua`: `script/optimizer.lua`. Programs, random ones too, do the same with it as without
 - `tests/language.lua`: the results of expressions and programs, and the line of errors
 - `tests/game.lua`: `control.lua` and the editor in a stand-in for the game (`tests/world.lua`)
 - `tests/releases.lua`: this version against the released ones. Games saved by every release carry on,
   and every program in the tests does the same as in the last release.
+
+Running programs carry on after an update only if the plain bytecode, which `script/compiler.lua` makes, is
+still the same. So make programs faster in `script/optimizer.lua`, not in the compiler. Never remove an
+instruction from the VM: saves still have programs that use it.
 
 `tests/releases.lua` reads the old code from git, so it needs all version tags (`git fetch --tags`).
 GitHub runs the tests on Lua 5.2 and 5.4 on every push (`.github/workflows/tests.yml`).
