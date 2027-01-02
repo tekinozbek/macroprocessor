@@ -78,12 +78,13 @@ end
 -- run past MAX_OPS. Sorts of plain ints or strings, and sorts by int keys, use
 -- table.sort instead: it compares in C, about ten times faster, and needs no Lua
 -- comparison function.
-local TIE = 131072 -- 2^17 > MAX_LEN: an int key and a position packed into one exact number
+local TIE = 2097152 -- 2^21: an int key and a position packed into one exact number (below 2^53)
 local SORT_COMPARE = 4 -- work units per comparison in the merge sort (about 1 microsecond)
 
 local function sort_fast(arr, n, reverse, keys)
   local t = {}
   if keys then
+    if n > TIE then return false end -- (a position would not fit)
     -- int keys: sort key * TIE + position, which keeps equal keys in their order (stable)
     for i = 1, n do
       local k = keys[arr[i]]

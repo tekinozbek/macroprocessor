@@ -3462,6 +3462,24 @@ test("strings: reading short text stays free, long text costs steps", function()
   eq(p.log.seq, 5001)
 end)
 
+test("sort: a long list with int keys keeps every item, in order", function()
+  local builtins, V = require("script.builtins"), require("script.values")
+  for _, reverse in ipairs({ false, true }) do
+    for _, big in ipairs({ 0, 2147483647, -2147483648 }) do
+      local n, items, keys = 140003, {}, {}
+      for i = 1, n do items[i], keys[i] = i, big end
+      keys[n] = big == 0 and 1 or 0
+      local r = assert(builtins.keyed({}, "sort", V.list(items, n), V.list(keys, n), reverse and { reverse = true } or nil))
+      local last_first = (keys[n] < big) ~= reverse -- the last item has another key than all others
+      for i = 1, n do
+        local want = last_first and (i == 1 and n or i - 1) or i
+        if r[i] ~= want then error("item " .. i .. " is " .. tostring(r[i]) .. ", not " .. want) end
+      end
+    end
+  end
+  V.ops, V.steps = 0, 0
+end)
+
 test("steps: every operation costs the steps it always did, on the same ticks", function()
   -- Programs rely on how long they take. Each line: a program (after the setup below), the steps
   -- it takes in all, and the tick it ends on with 7 steps
