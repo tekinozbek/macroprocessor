@@ -3529,6 +3529,27 @@ test("int: a text with many digits wraps like any other int", function()
   end
 end)
 
+test("calls: an argument given twice is an error", function()
+  -- when it runs
+  for _, x in ipairs({ { "print('a', 'b', sep='1', sep='2')", "print", "sep" }, { "enumerate(['a'], 2, start=9)", "enumerate", "start" },
+      { "enumerate(['a'], start=2, start=9)", "enumerate", "start" }, { "sorted([1], reverse=True, reverse=False)", "sorted", "reverse" },
+      { "sorted([1], key=abs, reverse=True, reverse=False)", "sorted", "reverse" }, { "dict(a=1, a=2)", "dict", "a" },
+      { "{}.update(a=1, a=None)", "update", "a" }, { "'a-b'.split('-', sep='b')", "split", "sep" },
+      { "'a-b'.split(sep='-', sep='b')", "split", "sep" }, { "max([], default=1, default=2)", "max", "default" } }) do
+    local vm = run("x = 1\ny = " .. x[1] .. "\n")
+    eq(vm.status, "error", x[1])
+    eq(vm.error, "line 2: " .. x[2] .. "() got multiple values for argument '" .. x[3] .. "'", x[1])
+  end
+  -- when it compiles, for what the compiler handles itself
+  for _, x in ipairs({ { "wait_gt('A', 1, timeout=1, timeout=2)", "wait_gt", "timeout" },
+      { "wait_until(lambda: 1, timeout=1, timeout=2)", "wait_until", "timeout" }, { "sorted([1], key=abs, key=abs)", "sorted", "key" },
+      { "max([1], key=abs, key=abs)", "max", "key" }, { "[1].sort(key=abs, key=abs)", "sort", "key" } }) do
+    local prog, e = compiler.compile(x[1] .. "\n", resolve)
+    assert(not prog and e:find(x[2] .. "() got multiple values for argument '" .. x[3] .. "'", 1, true), x[1] .. ": " .. tostring(e))
+  end
+  eq(run("x = list(enumerate(['a'], start=2))\nprint('a', 'b', sep='-', end='.')\n").status, "halted")
+end)
+
 test("steps: del of a list item costs 1 step per 4 items that move", function()
   local function steps(i)
     local prog = assert(compiler.compile("xs = [0, 1, 2, 3, 4]\ndel xs[" .. i .. "]\nwait()\n", resolve, { optimize = false }))
@@ -3680,7 +3701,7 @@ s.discard(1) => 1225 174
 s.pop() => 1224 174
 del xs[0] => 1223 174
 del xs[-1] => 1214 173
-del xs[-1]; del xs[-1]; del xs[-1]; z=xs+xs => 1239 177
+del xs[-1]; del xs[-1]; del xs[-1]; z=xs+xs => 1242 177
 del d[30] => 1224 174
 xs[1:3]=ys => 1245 177
 random.seed(1); random.shuffle(xs) => 1227 175

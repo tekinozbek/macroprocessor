@@ -659,11 +659,15 @@ build_ctx = function(vm, host)
   return ctx
 end
 
-local function kw_from_stack(stack, sp, names)
+-- The keyword arguments on the stack, or nil and the error when one is given twice.
+local function kw_from_stack(stack, sp, names, fname)
   -- names[i] values are the top #names stack entries, in order
   local kw = {}
   local n = #names
-  for i = 1, n do kw[names[i]] = stack[sp - n + i] end
+  for i = 1, n do
+    if kw[names[i]] ~= nil then return nil, fname .. "() got multiple values for argument '" .. names[i] .. "'" end
+    kw[names[i]] = stack[sp - n + i]
+  end
   return kw
 end
 
@@ -1241,7 +1245,12 @@ run_inner = function(vm, host, budget)
     elseif op == "CALL" or op == "CALLM" then
       local name, argc, kwnames = ins[2], ins[3], ins[4]
       local nkw = kwnames and #kwnames or 0
-      local kw = kwnames and kw_from_stack(stack, sp, kwnames) or nil
+      local kw, twice
+      if kwnames then kw, twice = kw_from_stack(stack, sp, kwnames, name) end
+      if twice then
+        err_out(twice)
+        return executed
+      end
       local args = {}
       local first = sp - nkw - argc
       for i = 1, argc do args[i] = stack[first + i] end
@@ -1889,7 +1898,12 @@ run_inner = function(vm, host, budget)
       pc = pc + 1
     elseif op == "KEYS_END" then
       local name, kwnames = ins[2], ins[3]
-      local kw = kwnames and kw_from_stack(stack, sp, kwnames) or nil
+      local kw, twice
+      if kwnames then kw, twice = kw_from_stack(stack, sp, kwnames, name) end
+      if twice then
+        err_out(twice)
+        return executed
+      end
       if kwnames then
         for i = sp - #kwnames + 1, sp do stack[i] = nil end
         sp = sp - #kwnames

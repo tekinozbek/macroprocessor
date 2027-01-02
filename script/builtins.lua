@@ -424,6 +424,9 @@ end
 FUNCS.enumerate = function(ctx, args, nargs, kw)
   local e = argn("enumerate", nargs, 1, 2) or kw_only("enumerate", kw, { start = true })
   if e then return nil, e end
+  if nargs >= 2 and kw and kw.start ~= nil then
+    return nil, "enumerate() got multiple values for argument 'start'"
+  end
   local arr, err = array_of(ctx, args[1])
   if not arr then return nil, err end
   local start = 0

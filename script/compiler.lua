@@ -438,7 +438,9 @@ local function compile_ast(ast, resolve_signal, opts)
       if name == "wait_until" then
         local timeout
         for _, kw in ipairs(kwargs) do
-          if kw.name == "timeout" then timeout = kw.value
+          if kw.name == "timeout" then
+            if timeout then err_at(kw, name .. "() got multiple values for argument 'timeout'") end
+            timeout = kw.value
           else err_at(kw, "wait_until() got an unexpected keyword argument '" .. kw.name .. "'") end
         end
         if #args ~= 1 then err_at(n, "wait_until() takes a function, e.g. wait_until(lambda: input.A > 5)") end
@@ -454,7 +456,12 @@ local function compile_ast(ast, resolve_signal, opts)
       end
       local key_kw
       if name == "sorted" or name == "min" or name == "max" then
-        for _, kw in ipairs(kwargs) do if kw.name == "key" then key_kw = kw end end
+        for _, kw in ipairs(kwargs) do
+          if kw.name == "key" then
+            if key_kw then err_at(kw, name .. "() got multiple values for argument 'key'") end
+            key_kw = kw
+          end
+        end
       end
       if key_kw then
         -- key=: compute every key by calling the function from bytecode, then sort / pick
@@ -503,7 +510,9 @@ local function compile_ast(ast, resolve_signal, opts)
         end
         for _, kw in ipairs(kwargs) do
           if kw.name == "wire" then wire_arg(kw.value)
-          elseif kw.name == "timeout" and not is_on then timeout = kw.value
+          elseif kw.name == "timeout" and not is_on then
+            if timeout then err_at(kw, name .. "() got multiple values for argument 'timeout'") end
+            timeout = kw.value
           else err_at(kw, name .. "() got an unexpected keyword argument '" .. kw.name .. "'") end
         end
         local pos = {}
@@ -717,7 +726,12 @@ local function compile_ast(ast, resolve_signal, opts)
         -- xs.sort(key=f): sorted(xs, key=f), then put in xs
         local key_kw, rest = nil, {}
         for _, kw in ipairs(kwargs) do
-          if kw.name == "key" then key_kw = kw else rest[#rest + 1] = kw end
+          if kw.name == "key" then
+            if key_kw then err_at(kw, "sort() got multiple values for argument 'key'") end
+            key_kw = kw
+          else
+            rest[#rest + 1] = kw
+          end
         end
         if key_kw then
           expr(f.obj)
