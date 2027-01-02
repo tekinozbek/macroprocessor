@@ -15,15 +15,33 @@ local RESULT, TIMING = "the result is different", "it takes other steps or ticks
 local BYTECODE = "the bytecode is different, so running programs restart"
 local NO_COMPILE = "doesn't compile any more"
 
+-- Do the program or its imports have this pattern?
+local function any(pattern, source, imports)
+  if source:find(pattern) then return true end
+  for _, text in pairs(imports) do if text:find(pattern) then return true end end
+  return false
+end
+
 return {
-  ["v1.4.1"] = {
+  ["v1.4.2"] = {
     {
-      changelog = "on_nonempty costs 1 step per 16 signals while the wire keeps its signals",
-      programs = function(kind, source, before, now)
-        if not source:find("\non_nonempty(", 1, true) then return false end
-        return kind == TIMING or kind == RESULT and before:find("^running\n") and now:find("^running\n") -- (it gets further)
+      changelog = "Deleting the last item of a list with del costs 1 step more",
+      programs = function(kind, source, _, _, imports) return kind == TIMING and any("del [%w_]+%[", source, imports) end,
+    },
+    {
+      changelog = "When you give an argument twice",
+      programs = function(kind, source, _, now)
+        if not (source:find("([%w_]+)=[^()\n]*, %1=") or source:find("enumerate%(%b[], 2, start=")) then return false end
+        return kind == NO_COMPILE and now:find("got multiple values for argument", 1, true) ~= nil
+          or (kind == RESULT or kind == TIMING) and now:find("error", 1, true) ~= nil
       end,
-      saves = function(name) return name == "handlers_only" end, -- (it has an on_nonempty)
+    },
+    {
+      changelog = "int() of a text with more than 15 digits",
+      programs = function(kind, source)
+        return kind == RESULT and source:find("int%([^\n]*" .. ("%d"):rep(16)) ~= nil
+          or (kind == RESULT or kind == TIMING) and source:find("int%('%-?9?'[^\n]*%* %d%d") ~= nil
+      end,
     },
   },
 }

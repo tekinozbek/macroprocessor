@@ -1,4 +1,21 @@
 ---------------------------------------------------------------------------------------------------
+  Changes:
+    - Programs need fewer steps, so they do more in each tick. Loops, conditions and lines like i += 1 gain
+      the most. A program that was running before the update keeps its old speed until you press Run.
+    - wait_until costs no steps while it waits when it only compares one input signal with a whole number,
+      for example wait_until(lambda: input.A > 5).
+    - When you give an argument twice, as in print("a", "b", sep="1", sep="2"), the program now stops with
+      an error. Before, one of the two was ignored.
+    - Deleting the last item of a list with del costs 1 step more, the same as other items near the end.
+  Bugfixes:
+    - A new blueprint book could have an old version of an imported program inside the programs that
+      import it, when My blueprints had a newer one.
+    - Sorting more than 131,072 items with key= no longer loses items.
+    - list(), tuple(), sorted(), reversed(), enumerate(), zip() and the keys(), values() and items() of a
+      dict no longer make lists with more than 100,000 items. The program stops with an error, as it does
+      when you add too many items to a list.
+    - int() of a text with more than 15 digits could give a wrong number.
+---------------------------------------------------------------------------------------------------
 Version: 1.4.2
 Date: 2026-12-31
   Changes:
