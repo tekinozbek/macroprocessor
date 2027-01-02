@@ -3480,6 +3480,42 @@ test("sort: a long list with int keys keeps every item, in order", function()
   V.ops, V.steps = 0, 0
 end)
 
+test("limits: no list or tuple gets more than 100,000 items", function()
+  local function ends(n, line)
+    local prog = assert(compiler.compile("s = set(range(100000))\n" .. (n > 100000 and "s.add(-1)\n" or "") .. line .. "\n", resolve))
+    local vm, host = vm_mod.new(prog), make_host()
+    for now = 0, 400 do
+      host.now = now
+      if vm.status ~= "running" then break end
+      vm_mod.run(vm, host, 100000)
+    end
+    return vm
+  end
+  for _, e in ipairs({ "list(s)", "tuple(s)", "sorted(s)", "sorted(s, key=abs)", "enumerate(s)", "zip(s, s)",
+      "list(repr('a' * 99999) + '')", "reversed(repr('a' * 99999))", "DICT.keys()", "DICT.values()", "DICT.items()" }) do
+    for _, n in ipairs({ 100000, 100001 }) do
+      local line, size = "x = " .. e, n
+      if e:find("DICT", 1, true) then
+        line = "d = {}\nfor i in s: d[i] = i\n" .. line:gsub("DICT", "d")
+      elseif e:find("repr", 1, true) then
+        line = line:gsub("99999", n == 100000 and "99998" or "99999"):gsub(" %+ ''", "")
+      end
+      local vm = ends(size, line .. "\nprint(len(x))")
+      if n == 100000 then
+        eq(vm.status, "halted", e .. ": " .. tostring(vm.error))
+        eq(vm.log[1]:match("%] (.*)"), "100000", e)
+      else
+        eq(vm.status, "error", e)
+        assert(vm.error:find((e:find("tuple") and "tuple" or "list") .. " too long (over 100,000 items)", 1, true), e .. ": " .. vm.error)
+      end
+    end
+  end
+  -- going through a larger set is fine
+  local vm = ends(100001, "n = 0\nfor x in s: n += 1\nprint(n, len(s), sum(s), max(s))")
+  eq(vm.status, "halted", vm.error)
+  eq(vm.log[1]:match("%] (.*)"), "100001 100001 704982703 99999")
+end)
+
 test("steps: every operation costs the steps it always did, on the same ticks", function()
   -- Programs rely on how long they take. Each line: a program (after the setup below), the steps
   -- it takes in all, and the tick it ends on with 7 steps

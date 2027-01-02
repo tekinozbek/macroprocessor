@@ -60,7 +60,12 @@ local function array_of(ctx, x)
 end
 M.array_of = array_of
 
-local function list_from_array(arr)
+local TOO_LONG = "list too long (over 100,000 items)"
+
+-- A list (or tuple) of what array_of gives, or nil and the error. A set, a dict and repr() of a text can
+-- have more items than a list.
+local function list_from_array(arr, t)
+  if arr.n > V.MAX_LEN then return nil, (t or "list") .. " too long (over 100,000 items)" end
   local r = { t = "list", n = arr.n }
   for i = 1, arr.n do r[i] = arr[i] end
   return r
@@ -366,6 +371,7 @@ FUNCS.sorted = function(ctx, args, nargs, kw)
   if e then return nil, e end
   local arr, err = array_of(ctx, args[1])
   if not arr then return nil, err end
+  if arr.n > V.MAX_LEN then return nil, TOO_LONG end
   V.charge(arr.n)
   local serr = sort_values(arr, arr.n, kw and kw.reverse and V.truthy(kw.reverse))
   if serr then return nil, serr end
@@ -409,6 +415,7 @@ FUNCS.reversed = function(ctx, args, nargs, kw)
   if t == "dict" or t == "set" or t == "signals" then return nil, "'" .. t .. "' object is not reversible" end
   local arr, err = array_of(ctx, args[1])
   if not arr then return nil, err end
+  if arr.n > V.MAX_LEN then return nil, TOO_LONG end
   local r = { t = "list", n = arr.n }
   for i = 1, arr.n do r[i] = arr[arr.n - i + 1] end
   return r
@@ -423,6 +430,7 @@ FUNCS.enumerate = function(ctx, args, nargs, kw)
   if nargs >= 2 then start = args[2] elseif kw and kw.start ~= nil then start = kw.start end
   if not intlike(start) then return nil, "enumerate() start must be an int" end
   start = num(start)
+  if arr.n > V.MAX_LEN then return nil, TOO_LONG end
   local r = { t = "list", n = arr.n }
   for i = 1, arr.n do r[i] = V.tuple({ int32.wrap(start + i - 1), arr[i] }, 2) end
   return r
@@ -439,6 +447,7 @@ FUNCS.zip = function(ctx, args, nargs, kw)
     if n == nil or arr.n < n then n = arr.n end
   end
   n = n or 0
+  if n > V.MAX_LEN then return nil, TOO_LONG end
   local r = { t = "list", n = n }
   for i = 1, n do
     local tup = { t = "tuple", n = nargs }
@@ -478,7 +487,8 @@ FUNCS.tuple = function(ctx, args, nargs, kw)
   if nargs == 0 then return V.tuple() end
   local arr, err = array_of(ctx, args[1])
   if not arr then return nil, err end
-  local r = list_from_array(arr)
+  local r, long = list_from_array(arr, "tuple")
+  if not r then return nil, long end
   r.t = "tuple"
   return r
 end
@@ -1322,6 +1332,7 @@ METHODS.dict.get = function(ctx, self, args, nargs)
 end
 
 METHODS.dict.keys = function(ctx, self)
+  if self.n > V.MAX_LEN then return nil, TOO_LONG end
   local r = { t = "list", n = self.n }
   for i, en in ipairs(self.order) do r[i] = self.keys[en] end
   V.charge(floor(self.n / 4))
@@ -1329,6 +1340,7 @@ METHODS.dict.keys = function(ctx, self)
 end
 
 METHODS.dict.values = function(ctx, self)
+  if self.n > V.MAX_LEN then return nil, TOO_LONG end
   local r = { t = "list", n = self.n }
   for i, en in ipairs(self.order) do r[i] = self.vals[en] end
   V.charge(floor(self.n / 4))
@@ -1336,6 +1348,7 @@ METHODS.dict.values = function(ctx, self)
 end
 
 METHODS.dict.items = function(ctx, self)
+  if self.n > V.MAX_LEN then return nil, TOO_LONG end
   local r = { t = "list", n = self.n }
   for i, en in ipairs(self.order) do r[i] = V.tuple({ self.keys[en], self.vals[en] }, 2) end
   V.charge(floor(self.n / 4))

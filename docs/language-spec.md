@@ -64,7 +64,7 @@ error).
 Size limits:
 
 - Lists and tuples hold up to 100 000 items, strings up to 100 000 characters (counted in bytes,
-  like `len()`).
+  like `len()`). A set or dict can hold more, but not be made into a list or tuple then.
 - Call depth is 200.
 - Nesting depth is 100 for comparing, printing and hashing. Cycles print as `[...]`.
 - `str()`/`repr()` output of lists and other collections is cut at 100 000 characters, with `...` after it. The
