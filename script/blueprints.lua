@@ -158,8 +158,10 @@ end
 
 -- Puts a book in the player's hand, which must be empty. It replaces the one in My blueprints, so it has
 -- the player's own programs, and from My blueprints the ones that are only there or are newer there.
--- imports_of(source, saved): the texts that a program imports ({ [name] = source }), or nil. saved: the ones
--- that the program in My blueprints has, for those that aren't in this save. Raises errors.
+-- imports_of(source, saved, chosen, from_book): the texts that a program imports ({ [name] = source }), or nil.
+-- saved: the ones that the program in My blueprints has. chosen: the text of each program in the new book, so
+-- that a program never gets another text of one that is in the book too. from_book: this program is the one
+-- of My blueprints. Raises errors.
 -- Returns whether there is an older book, and the names of the programs that differ there (the new book has
 -- the player's own).
 function M.give_book(player, label, imports_of)
@@ -173,17 +175,24 @@ function M.give_book(player, label, imports_of)
   for name in pairs(there) do
     if not library.get(shelf, name) then names[#names + 1] = name end
   end
-  for _, name in ipairs(library.sort(names)) do
+  library.sort(names)
+  local states, chosen = {}, {}
+  for _, name in ipairs(names) do
+    states[name] = there[name] and M.state(player, name)
+    local from_book = states[name] == "new" or states[name] == "newer"
+    chosen[name] = (from_book and there[name] or library.get(shelf, name)).source
+  end
+  for _, name in ipairs(names) do
     local program = library.get(shelf, name)
-    local state = there[name] and M.state(player, name)
+    local state = states[name]
     if state == "differs" then differ[#differ + 1] = name end
     local source, imports, history
     if state == "new" or state == "newer" then
       program = there[name]
-      source, imports = program.source, program.imports
+      source, imports = program.source, program.imports and imports_of(program.source, program.imports, chosen, true)
       history = add_history(program.history, fingerprint(source))
     else
-      source, imports = program.source, imports_of(program.source, there[name] and there[name].imports)
+      source, imports = program.source, imports_of(program.source, there[name] and there[name].imports, chosen, false)
       program.history = add_history(program.history, fingerprint(source))
       history = program.history
     end

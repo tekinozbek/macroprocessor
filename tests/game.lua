@@ -2336,6 +2336,54 @@ test("blueprints: the list says which one is newer", function()
   eq(see(w3, p3, player3, book3), "a=differs b=same c=newer")
 end)
 
+test("blueprints: a program in the book has the same text of its imports as the book", function()
+  local MAIN = "import dep\nprint(dep.x)\n"
+  -- what each program of the book prints when its blueprint is built in a new game
+  local function prints(book, name)
+    for _, record in pairs(book.contents) do
+      if record.get_blueprint_entity_tag(1, "macroprocessor_program") == name then
+        local w = World.new()
+        local p = w.build({ player = 1, tags = { macroprocessor_source = record.get_blueprint_entity_tag(1, "macroprocessor_source"),
+          macroprocessor_imports = record.get_blueprint_entity_tag(1, "macroprocessor_imports") } })
+        w.tick(2)
+        return w.log(p)
+      end
+    end
+  end
+  local book1, a, playera = make_book({ dep = "x = 1\n", main = MAIN })
+  local b, pb, playerb = editor(LOOP)
+  playerb.blueprints = { book1 }
+  b.open(playerb, pb.entity)
+  b.press(playerb, "book_copy_all")
+  a.library.save(a.library.private(1), "dep", "x = 2\n", "P1", 0)
+  a.library.save(a.library.private(1), "top", "import main\n", "P1", 0)
+  playera.blueprints = { book1 }
+  a.open(playera, select(2, next(a.storage.processors)).entity)
+  a.press(playera, "book_save")
+  local book2 = World.record(playera.cursor_stack)
+  has(prints(book2, "main"), "started\n2\n")
+  -- dep is newer in My blueprints, main is the same, and top is only there
+  playerb.blueprints = { book2 }
+  b.open(playerb, pb.entity)
+  eq(book_rows(b, playerb), "dep=newer main=same top=new")
+  b.press(playerb, "book_save")
+  local book3 = World.record(playerb.cursor_stack)
+  has(prints(book3, "main"), "started\n2\n")
+  has(prints(book3, "top"), "started\n2\n")
+  -- the other way around: the player's own dep is the newer one, and top is only in My blueprints
+  local c, pc, playerc = editor(LOOP)
+  playerc.blueprints = { book2 }
+  c.open(playerc, pc.entity)
+  pick_book(c, playerc, "dep")
+  c.library.save(c.library.private(1), "dep", "x = 3\n", "P1", 0)
+  c.open(playerc, pc.entity)
+  eq(book_rows(c, playerc), "dep=older main=new top=new")
+  c.press(playerc, "book_save")
+  local book4 = World.record(playerc.cursor_stack)
+  has(prints(book4, "main"), "started\n3\n")
+  has(prints(book4, "top"), "started\n3\n")
+end)
+
 test("blueprints: a book without history still tells what changed since it was seen", function()
   local old = make_book({ a = "A = 1\n" })
   local tag = old.contents[1].get_blueprint_entity_tag

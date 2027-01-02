@@ -1843,8 +1843,20 @@ local function give_book(player, sure)
   if not player.clear_cursor() then
     return gui.library_message(player, { "macroprocessor.book-hand-full" })
   end
-  local ok, again, differ = pcall(blueprints.give_book, player, "Macroprocessor programs", function(source, saved)
-    local prog = compile(source, { modules = library_then(player.force.index, player.index, saved) })
+  local ok, again, differ = pcall(blueprints.give_book, player, "Macroprocessor programs", function(source, saved, chosen, from_book)
+    local function in_book(name) return not split_import(name) and chosen[name] or nil end
+    local modules
+    if from_book then
+      -- what it carries, but the programs that are in the book as they are there
+      local texts = {}
+      for name, text in pairs(saved) do texts[name] = in_book(name) or text end
+      local library = from_library(player.force.index, player.index)
+      modules = from_saved(texts, function(name) return in_book(name) or library(name) end)
+    else
+      local library = library_then(player.force.index, player.index, saved)
+      modules = function(name) return in_book(name) or library(name) end
+    end
+    local prog = compile(source, { modules = modules })
     if not prog then return saved end
     return next(prog.imports or {}) and prog.imports or nil
   end)
