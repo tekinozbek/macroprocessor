@@ -32,7 +32,8 @@ local NEWER = { ["v1.3.3"] = { ["tests/ingame/15_assert_display.py"] = true, ["t
   ["v1.4.0"] = { ["tests/ingame/16_library_mods.py"] = true, ["tests/ingame/17_timer.py"] = true,
   ["tests/ingame/18_import_names.py"] = true }, -- (it compiles there, but not from a blueprint)
   ["v1.4.1"] = { ["tests/ingame/19_busy_wire.py"] = true }, -- (it never ends there)
-  ["v1.4.2"] = { ["tests/ingame/10_steps.py"] = true } } -- (it checks how many ticks things take)
+  ["v1.4.2"] = { ["tests/ingame/10_steps.py"] = true, -- (it checks how many ticks things take)
+  ["tests/ingame/20_long_numbers.py"] = true } }
 
 local function number(tag)
   local a, b, c = tag:match("(%d+)%.(%d+)%.(%d+)")

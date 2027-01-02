@@ -572,8 +572,17 @@ function M.to_int(x)
   if is_float(x) then return trunc(x.v) end
   if type(x) == "string" then
     local s = text.trim((x:gsub("_", "")))
-    local v = tonumber(s, 10)
-    if s:match("^[+-]?%d+$") and v then return wrap(v) end
+    local sign, digits = s:match("^([+-]?)(%d+)$")
+    if digits then
+      -- a few digits at a time: a number with more than 15 doesn't fit in a Lua number exactly
+      local v = 0
+      for i = 1, #digits, 6 do
+        local part = digits:sub(i, i + 5)
+        v = (v * 10 ^ #part + tonumber(part, 10)) % 4294967296
+      end
+      M.charge_text(#digits)
+      return wrap(sign == "-" and -v or v)
+    end
     return nil, "invalid literal for int(): " .. repr(x)
   end
   return nil, "int() can't convert " .. typename(x)

@@ -3516,6 +3516,19 @@ test("limits: no list or tuple gets more than 100,000 items", function()
   eq(vm.log[1]:match("%] (.*)"), "100001 100001 704982703 99999")
 end)
 
+test("int: a text with many digits wraps like any other int", function()
+  for _, x in ipairs({ { "9007199254740993", 1 }, { "-9007199254740993", -1 }, { "2147483648", -2147483648 },
+      { "-2147483649", 2147483647 }, { "4294967296", 0 }, { "123456789012345678901234567890", 1312754386 },
+      { "1_000_000", 1000000 }, { "0000000000000000000000000000012", 12 }, { " +42 ", 42 } }) do
+    eq(expr_val("int('" .. x[1] .. "')"), x[2], x[1])
+  end
+  eq(expr_val("int('9' * 400) == int('9' * 32)"), true) -- (10 ** 32 is a multiple of 2 ** 32)
+  eq(expr_val("int('-' + '9' * 50000) + int('9' * 50000)"), 0)
+  for _, x in ipairs({ "", "-", "+-1", "1.5", "0x10", "1e3", "1 2" }) do
+    eq(run("x = int('" .. x .. "')\n").status, "error", x)
+  end
+end)
+
 test("steps: every operation costs the steps it always did, on the same ticks", function()
   -- Programs rely on how long they take. Each line: a program (after the setup below), the steps
   -- it takes in all, and the tick it ends on with 7 steps
